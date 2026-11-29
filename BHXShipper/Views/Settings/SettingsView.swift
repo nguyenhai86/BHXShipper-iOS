@@ -5,6 +5,7 @@ struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
 
     @State private var draftSettings: AppSettings = AppSettings.load()
+    @State private var showGeminiKey: Bool = false
     @State private var isTestingGemini = false
     @State private var geminiTestResult: String? = nil
 
@@ -20,9 +21,31 @@ struct SettingsView: View {
             Form {
                 // 1. Gemini AI Section
                 Section {
-                    SecureField("Dán Gemini API Key (Google AI Studio)", text: $draftSettings.geminiApiKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    HStack {
+                        if showGeminiKey {
+                            TextField("Dán Gemini API Key (bắt đầu bằng AIza...)", text: $draftSettings.geminiApiKey)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        } else {
+                            SecureField("Dán Gemini API Key (bắt đầu bằng AIza...)", text: $draftSettings.geminiApiKey)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        Button {
+                            showGeminiKey.toggle()
+                        } label: {
+                            Image(systemName: showGeminiKey ? "eye.slash" : "eye")
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    let cleanKey = draftSettings.geminiApiKey.components(separatedBy: .whitespacesAndNewlines).joined()
+                    if !cleanKey.isEmpty && !cleanKey.hasPrefix("AIza") {
+                        Text("Lưu ý: API Key từ Google AI Studio thường bắt đầu bằng 'AIza...'. Hãy kiểm tra tránh dán nhầm chữ khác vào ô API Key.")
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    }
 
                     Picker("Model AI", selection: $draftSettings.geminiModel) {
                         ForEach(GeminiModelOption.allCases) { opt in
@@ -31,7 +54,7 @@ struct SettingsView: View {
                     }
 
                     if draftSettings.geminiModel == GeminiModelOption.custom.rawValue {
-                        TextField("Nhập tên model (VD: gemini-2.5-flash)", text: $draftSettings.customGeminiModel)
+                        TextField("Nhập tên model (VD: gemini-3.8-flash)", text: $draftSettings.customGeminiModel)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
@@ -55,7 +78,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Trí tuệ nhân tạo Gemini API")
                 } footer: {
-                    Text("Khuyên dùng Gemini 2.5 Flash: miễn phí trên Google AI Studio (aistudio.google.com), 15 đơn/ngày rất dư dả token, cắt & đọc hóa đơn BHX trong 1–3 giây.")
+                    Text("Khuyên dùng Gemini 3.8 Flash: miễn phí trên Google AI Studio (aistudio.google.com), 15 đơn/ngày rất dư dả token, cắt & đọc hóa đơn BHX trong 1–3 giây.")
                 }
 
                 // 2. Supabase Cloud Sync Section (Bật sau khi sẵn sàng)

@@ -54,7 +54,7 @@ Dự án đã tích hợp sẵn **GitHub Actions** tự biên dịch trên máy 
 
 1. **Bật AI đọc hóa đơn (Miễn phí)**:
    - Truy cập [Google AI Studio](https://aistudio.google.com/apikey) → tạo 1 **API Key** miễn phí.
-   - Mở App → tab **Cài đặt** → dán API Key → chọn **`Gemini 2.5 Flash`** → bấm **Kiểm tra kết nối**.
+   - Mở App → tab **Cài đặt** → dán API Key → chọn **`Gemini 3.8 Flash`** → bấm **Kiểm tra kết nối**.
 2. **Bật đồng bộ Cloud Supabase (Khi bạn sẵn sàng)**:
    - Tạo dự án miễn phí tại [supabase.com](https://supabase.com).
    - Vào **SQL Editor** → dán toàn bộ nội dung file `supabase_schema.sql` (hoặc copy ngay trong tab Cài đặt của app) → bấm **Run**.

@@ -489,7 +489,35 @@ final class GeminiService {
         return offline
     }
 
-    // MARK: - 3. Test API Key
+    // MARK: - 3. Test API Key & Fetch Live Available Models
+
+    func fetchAvailableModels(apiKey: String) async throws -> [String] {
+        let trimmed = apiKey.components(separatedBy: .whitespacesAndNewlines).joined()
+        guard !trimmed.isEmpty else { throw GeminiError.missingApiKey }
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models") else {
+            throw GeminiError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(trimmed, forHTTPHeaderField: "x-goog-api-key")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let msg = String(data: data, encoding: .utf8) ?? ""
+            throw GeminiError.httpError(status, String(msg.prefix(500)))
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = json["models"] as? [[String: Any]] else {
+            return []
+        }
+        return models.compactMap { m in
+            guard let methods = m["supportedGenerationMethods"] as? [String],
+                  methods.contains("generateContent"),
+                  let name = m["name"] as? String else { return nil }
+            let short = name.replacingOccurrences(of: "models/", with: "")
+            return short.contains("gemini") ? short : nil
+        }
+    }
 
     func testConnection(settings: AppSettings) async -> Result<String, Error> {
         let apiKey = settings.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -510,12 +538,19 @@ final class GeminiService {
     // MARK: - Networking Helper
 
     private func sendGeminiRequest(model: String, apiKey: String, body: [String: Any]) async throws -> String {
-        let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(apiKey)"
+        let cleanModel = model
+            .components(separatedBy: .whitespacesAndNewlines).joined()
+            .replacingOccurrences(of: "models/", with: "")
+        let cleanKey = apiKey.components(separatedBy: .whitespacesAndNewlines).joined()
+        guard !cleanKey.isEmpty else { throw GeminiError.missingApiKey }
+
+        let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/\(cleanModel):generateContent"
         guard let url = URL(string: endpoint) else { throw GeminiError.invalidURL }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(cleanKey, forHTTPHeaderField: "x-goog-api-key")
         request.timeoutInterval = 60
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -526,7 +561,7 @@ final class GeminiService {
 
         if !(200...299).contains(http.statusCode) {
             let msg = String(data: data, encoding: .utf8) ?? "Unknown error"
-            throw GeminiError.httpError(http.statusCode, String(msg.prefix(240)))
+            throw GeminiError.httpError(http.statusCode, String(msg.prefix(600)))
         }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],

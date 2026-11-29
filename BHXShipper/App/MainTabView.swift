@@ -34,27 +34,30 @@ struct MainTabView: View {
                     .tag(3)
             }
 
-            // Nút chụp hóa đơn nổi bật ở góc dưới bên phải (1 chạm từ mọi màn hình)
-            HStack {
-                Spacer()
-                Button {
-                    showCaptureSheet = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "camera.viewfinder")
-                            .font(.title3.weight(.bold))
-                        Text("Chụp đơn")
-                            .font(.subheadline.weight(.bold))
+            // Chỉ hiện nút nổi Chụp đơn trên Tab Tổng quan & Đơn hàng (ẩn ở Cài đặt & Khách hàng để không che giao diện)
+            if selectedTab == 0 || selectedTab == 1 {
+                HStack {
+                    Spacer()
+                    Button {
+                        showCaptureSheet = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "camera.viewfinder")
+                                .font(.title3.weight(.bold))
+                            Text("Chụp đơn")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 13)
+                        .background(Color.accentColor)
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
+                        .shadow(color: Color.accentColor.opacity(0.45), radius: 8, y: 4)
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 13)
-                    .background(Color.accentColor)
-                    .foregroundColor(.white)
-                    .clipShape(Capsule())
-                    .shadow(color: Color.accentColor.opacity(0.45), radius: 8, y: 4)
+                    .padding(.trailing, 18)
+                    .padding(.bottom, 74)
                 }
-                .padding(.trailing, 18)
-                .padding(.bottom, 78)
+                .ignoresSafeArea(.keyboard)
             }
 
             // Global Toast Banner
