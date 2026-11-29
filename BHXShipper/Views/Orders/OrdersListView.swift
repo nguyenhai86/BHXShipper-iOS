@@ -320,8 +320,8 @@ struct OrderRowCard: View {
     let linkedCustomer: Customer?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            // Receipt Thumbnail
+        HStack(alignment: .center, spacing: 10) {
+            // Compact Receipt Thumbnail
             Group {
                 if let img = ImageStorageService.shared.loadImage(relativePath: order.localImagePath) {
                     Image(uiImage: img)
@@ -331,18 +331,20 @@ struct OrderRowCard: View {
                     ZStack {
                         Color(.tertiarySystemFill)
                         Image(systemName: order.orderType == .storePickup ? "building.2" : "doc.text")
+                            .font(.subheadline)
                             .foregroundColor(.secondary)
                     }
                 }
             }
-            .frame(width: 56, height: 74)
+            .frame(width: 46, height: 62)
             .clipped()
             .cornerRadius(8)
 
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
+                // Row 1: Code + Amount
                 HStack(alignment: .firstTextBaseline) {
-                    Text(!order.invoiceCode.isEmpty ? order.invoiceCode : (!order.deliveryCode.isEmpty ? "ĐGH: \(order.deliveryCode)" : "Đơn chưa có mã"))
-                        .font(.subheadline.weight(.bold))
+                    Text(!order.invoiceCode.isEmpty ? order.invoiceCode : (!order.deliveryCode.isEmpty ? "ĐGH: \(order.deliveryCode)" : "Đơn mới"))
+                        .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     Spacer()
                     Text(order.status == .paidOnline ? "CK 0đ" : order.collectAmount.vndFormatted)
@@ -350,64 +352,54 @@ struct OrderRowCard: View {
                         .foregroundColor(order.needsCashHandover ? .orange : (order.status == .paidOnline ? .blue : .primary))
                 }
 
-                if order.status == .paidOnline && order.totalAmount > 0 {
-                    Text("Tổng đơn: \(order.totalAmount.vndFormatted) (Khách đã CK siêu thị)")
-                        .font(.caption2.weight(.medium))
-                        .foregroundColor(.blue)
-                        .lineLimit(1)
-                }
-
-                if !order.summary.isEmpty {
-                    Text(order.summary)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-
-                HStack(spacing: 6) {
+                // Row 2: Customer + Time
+                HStack(spacing: 5) {
                     if let cust = linkedCustomer, cust.severity == .red || cust.severity == .amber {
                         Circle()
                             .fill(cust.severity.color)
-                            .frame(width: 8, height: 8)
+                            .frame(width: 7, height: 7)
                     }
                     let customerDisplay = linkedCustomer?.name.isEmpty == false
                         ? linkedCustomer!.name
                         : order.customerNameHint
-                    if !customerDisplay.isEmpty {
-                        Text(customerDisplay)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                    }
-                    if !order.deliverySlot.isEmpty {
-                        Text("• \(order.deliverySlot)")
-                            .font(.caption2)
+                    let secondaryLine = !customerDisplay.isEmpty ? customerDisplay : order.summary
+                    if !secondaryLine.isEmpty {
+                        Text(secondaryLine)
+                            .font(.caption)
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
                     Spacer()
-                    Text(order.deliveryTime.shortDateTimeVN)
+                    Text(order.deliveryTime.shortTimeVN)
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
 
+                // Row 3: Minimal Status + Cashier + Sync dot
                 HStack(spacing: 6) {
-                    OrderStatusBadge(status: order.status)
-                    if order.orderType == .delivery {
-                        PaymentBadge(method: order.paymentMethod)
+                    Text(order.status.displayName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(order.status.color)
+                    if order.status == .paidOnline && order.totalAmount > 0 {
+                        Text("• \(order.totalAmount.vndFormatted)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    if !order.cashierName.isEmpty {
+                        Text("• TN: \(order.cashierName)")
+                            .font(.caption2)
+                            .foregroundColor(.green)
+                            .lineLimit(1)
                     }
                     Spacer()
-                    if !order.cashierName.isEmpty {
-                        Text("TN: \(order.cashierName)")
-                            .font(.caption2.weight(.medium))
-                            .foregroundColor(.green)
-                    }
                     Image(systemName: order.syncStatus.iconName)
                         .font(.caption2)
-                        .foregroundColor(order.syncStatus.color)
+                        .foregroundColor(order.syncStatus.color.opacity(0.85))
                 }
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .background(Color(.secondarySystemGroupedBackground))
         .cornerRadius(12)
     }

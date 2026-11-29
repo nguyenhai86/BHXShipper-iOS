@@ -171,124 +171,95 @@ private struct CustomerRowCard: View {
     let onMapTap: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            // Left Severity Color Bar + House Photo Thumbnail / Avatar
+        HStack(alignment: .center, spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
                 if let firstPhoto = customer.houseImageLocalPaths.first,
                    let img = ImageStorageService.shared.loadImage(relativePath: firstPhoto) {
                     Image(uiImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .frame(width: 54, height: 54)
+                        .frame(width: 46, height: 46)
                         .clipped()
                         .cornerRadius(10)
                 } else {
                     ZStack {
-                        customer.severity.color.opacity(0.16)
+                        customer.severity.color.opacity(0.14)
                         Image(systemName: customer.severity.iconName)
-                            .font(.title3)
+                            .font(.subheadline)
                             .foregroundColor(customer.severity.color)
                     }
-                    .frame(width: 54, height: 54)
+                    .frame(width: 46, height: 46)
                     .cornerRadius(10)
                 }
 
                 if customer.severity != .neutral {
                     Circle()
                         .fill(customer.severity.color)
-                        .frame(width: 14, height: 14)
-                        .overlay(Circle().stroke(Color.white, lineWidth: 2))
-                        .offset(x: 3, y: 3)
+                        .frame(width: 11, height: 11)
+                        .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                        .offset(x: 2, y: 2)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text(customer.name.isEmpty ? "Khách chưa đặt tên" : customer.name)
-                        .font(.subheadline.weight(.bold))
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(customer.name.isEmpty ? "Khách \(customer.phoneLast4)" : customer.name)
+                        .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Spacer()
-                    Text("\(orderCount) đơn")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color(.tertiarySystemFill))
-                        .clipShape(Capsule())
-                }
-
-                HStack(spacing: 8) {
-                    if !customer.normalizedPhone.isEmpty {
-                        Text(customer.normalizedPhone)
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(.blue)
-                    }
-                    if !customer.zaloName.isEmpty {
-                        Text("• Zalo: \(customer.zaloName)")
+                    if orderCount > 0 {
+                        Text("\(orderCount) đơn")
                             .font(.caption2)
                             .foregroundColor(.secondary)
-                            .lineLimit(1)
                     }
                 }
 
-                if !customer.address.isEmpty || customer.hasCoordinates {
-                    HStack(spacing: 4) {
-                        Image(systemName: customer.hasCoordinates ? "mappin.and.ellipse" : "location")
-                            .font(.caption2)
-                            .foregroundColor(customer.hasCoordinates ? .green : .secondary)
-                        Text(!customer.address.isEmpty ? customer.address : (customer.coordinateDisplay ?? ""))
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
+                if !customer.normalizedPhone.isEmpty {
+                    Text(customer.normalizedPhone)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.blue)
                 }
 
-                if !customer.aiWarningSummary.isEmpty || !customer.note.isEmpty {
-                    Text(!customer.aiWarningSummary.isEmpty ? customer.aiWarningSummary : customer.note)
-                        .font(.caption2.weight(.semibold))
+                let subLine = !customer.aiWarningSummary.isEmpty
+                    ? customer.aiWarningSummary
+                    : (!customer.note.isEmpty ? customer.note : customer.address)
+                if !subLine.isEmpty {
+                    Text(subLine)
+                        .font(.caption2)
                         .foregroundColor(customer.severity == .neutral ? .secondary : customer.severity.color)
                         .lineLimit(1)
                 }
+            }
 
-                HStack(spacing: 8) {
-                    if !customer.tags.isEmpty {
-                        ForEach(customer.tags.prefix(2), id: \.self) { tag in
-                            Text(tag)
-                                .font(.caption2)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(customer.severity.color.opacity(0.14))
-                                .foregroundColor(customer.severity.color)
-                                .clipShape(Capsule())
-                        }
-                    }
-                    Spacer()
-                    if !customer.normalizedPhone.isEmpty {
-                        Button("Zalo", action: onZaloTap)
+            Spacer(minLength: 4)
+
+            HStack(spacing: 6) {
+                if !customer.normalizedPhone.isEmpty {
+                    Button(action: onZaloTap) {
+                        Text("Zalo")
                             .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(Color.blue.opacity(0.14))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.blue.opacity(0.12))
                             .foregroundColor(.blue)
                             .clipShape(Capsule())
-                            .buttonStyle(.plain)
                     }
-                    if customer.hasCoordinates || !customer.address.isEmpty {
-                        Button {
-                            onMapTap()
-                        } label: {
-                            Image(systemName: "map.fill")
-                                .font(.caption2)
-                                .padding(5)
-                                .background(Color.green.opacity(0.14))
-                                .foregroundColor(.green)
-                                .clipShape(Circle())
-                        }
-                        .buttonStyle(.plain)
+                    .buttonStyle(.plain)
+                }
+                if customer.hasCoordinates || !customer.address.isEmpty {
+                    Button(action: onMapTap) {
+                        Image(systemName: "map.fill")
+                            .font(.caption)
+                            .padding(6)
+                            .background(Color.green.opacity(0.12))
+                            .foregroundColor(.green)
+                            .clipShape(Circle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .background(Color(.secondarySystemGroupedBackground))
         .cornerRadius(12)
     }

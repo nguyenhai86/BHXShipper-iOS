@@ -117,6 +117,82 @@ final class DatabaseManager {
 
         exec(customersSQL)
         exec(ordersSQL)
+        deduplicateCustomersByPhoneInternal()
+        exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_phone_unique ON customers(phone) WHERE phone != '';")
+    }
+
+    /// Tự động gộp các khách hàng trùng SĐT (nếu có dữ liệu cũ trước khi áp dụng ràng buộc 1 SĐT = 1 khách hàng)
+    private func deduplicateCustomersByPhoneInternal() {
+        let all = fetchAllCustomers()
+        let withPhone = all.filter { !$0.normalizedPhone.isEmpty }
+        let grouped = Dictionary(grouping: withPhone, by: { $0.normalizedPhone })
+
+        for (phone, group) in grouped where group.count > 1 {
+            // Giữ bản ghi cũ nhất (hoặc bản ghi đã có tên đầy đủ đầu tiên) làm bản ghi chuẩn duy nhất
+            let sorted = group.sorted { a, b in
+                let aHasName = !a.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let bHasName = !b.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if aHasName != bHasName { return aHasName }
+                return a.createdAt < b.createdAt
+            }
+            guard var canonical = sorted.first else { continue }
+            canonical.phone = phone
+
+            for dup in sorted.dropFirst() {
+                if canonical.address.isEmpty && !dup.address.isEmpty { canonical.address = dup.address }
+                if canonical.zaloName.isEmpty && !dup.zaloName.isEmpty { canonical.zaloName = dup.zaloName }
+                if canonical.latitude == nil, let lat = dup.latitude, let lng = dup.longitude {
+                    canonical.latitude = lat
+                    canonical.longitude = lng
+                }
+                if canonical.note.isEmpty && !dup.note.isEmpty {
+                    canonical.note = dup.note
+                    canonical.severity = dup.severity
+                    canonical.aiWarningSummary = dup.aiWarningSummary
+                }
+                for tag in dup.tags where !canonical.tags.contains(tag) {
+                    canonical.tags.append(tag)
+                }
+                for path in dup.houseImageLocalPaths where !canonical.houseImageLocalPaths.contains(path) {
+                    canonical.houseImageLocalPaths.append(path)
+                }
+                for url in dup.houseImageCloudUrls where !canonical.houseImageCloudUrls.contains(url) {
+                    canonical.houseImageCloudUrls.append(url)
+                }
+
+                // Chuyển toàn bộ đơn hàng của bản ghi trùng về bản ghi chuẩn
+                relinkOrders(fromCustomerId: dup.id, toCustomerId: canonical.id)
+                deleteCustomerRowOnly(id: dup.id)
+            }
+            canonical.updatedAt = Date()
+            canonical.syncStatus = .pending
+            upsertCustomer(canonical)
+        }
+    }
+
+    func relinkOrders(fromCustomerId oldId: String, toCustomerId newId: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return }
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "UPDATE orders SET customer_id = ?, sync_status = 'PENDING' WHERE customer_id = ?;", -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, newId)
+            bindText(stmt, 2, oldId)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    private func deleteCustomerRowOnly(id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return }
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "DELETE FROM customers WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, id)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
     }
 
     // MARK: - Helpers

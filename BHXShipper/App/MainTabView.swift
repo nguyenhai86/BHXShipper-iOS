@@ -34,26 +34,22 @@ struct MainTabView: View {
                     .tag(3)
             }
 
-            // Chỉ hiện nút nổi Chụp đơn trên Tab Tổng quan & Đơn hàng (ẩn ở Cài đặt & Khách hàng để không che giao diện)
+            // Nút tròn tối giản Chụp đơn ở góc dưới phải (chỉ hiện trên Tổng quan & Đơn hàng)
             if selectedTab == 0 || selectedTab == 1 {
                 HStack {
                     Spacer()
                     Button {
                         showCaptureSheet = true
                     } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "camera.viewfinder")
-                                .font(.title3.weight(.bold))
-                            Text("Chụp đơn")
-                                .font(.subheadline.weight(.bold))
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 13)
-                        .background(Color.accentColor)
-                        .foregroundColor(.white)
-                        .clipShape(Capsule())
-                        .shadow(color: Color.accentColor.opacity(0.45), radius: 8, y: 4)
+                        Image(systemName: "camera.viewfinder")
+                            .font(.title2.weight(.semibold))
+                            .frame(width: 56, height: 56)
+                            .background(Color.accentColor)
+                            .foregroundColor(.white)
+                            .clipShape(Circle())
+                            .shadow(color: Color.accentColor.opacity(0.38), radius: 8, y: 4)
                     }
+                    .accessibilityLabel("Chụp đơn mới")
                     .padding(.trailing, 18)
                     .padding(.bottom, 74)
                 }

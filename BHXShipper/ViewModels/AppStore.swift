@@ -185,12 +185,56 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Kiểm tra xem SĐT đã thuộc về khách hàng khác chưa (Mỗi SĐT chỉ được có 1 tên khách hàng duy nhất)
+    func findDuplicatePhoneCustomer(phone: String, excludingId: String? = nil) -> Customer? {
+        let cleanPhone = phone.normalizedVNPhone
+        guard !cleanPhone.isEmpty else { return nil }
+        return customers.first { c in
+            c.normalizedPhone == cleanPhone && c.id != excludingId
+        }
+    }
+
     func saveCustomer(_ customer: Customer) {
         var updated = customer
         updated.phone = updated.phone.normalizedVNPhone
         if updated.zaloLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !updated.phone.isEmpty {
             updated.zaloLink = "https://zalo.me/\(updated.phone)"
         }
+
+        // Ràng buộc nghiệp vụ: Mỗi SĐT chỉ có duy nhất 1 khách hàng (1 tên duy nhất)
+        if !updated.phone.isEmpty,
+           var existing = findDuplicatePhoneCustomer(phone: updated.phone, excludingId: updated.id) {
+            // Gộp thông tin bổ sung vào khách hàng chuẩn của SĐT đó, KHÔNG tạo thêm bản ghi trùng SĐT
+            if existing.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !updated.name.isEmpty {
+                existing.name = updated.name
+            }
+            if existing.address.isEmpty && !updated.address.isEmpty { existing.address = updated.address }
+            if existing.zaloName.isEmpty && !updated.zaloName.isEmpty { existing.zaloName = updated.zaloName }
+            if existing.latitude == nil, let lat = updated.latitude, let lng = updated.longitude {
+                existing.latitude = lat
+                existing.longitude = lng
+            }
+            if !updated.note.isEmpty && existing.note.isEmpty {
+                existing.note = updated.note
+                existing.severity = updated.severity
+                existing.aiWarningSummary = updated.aiWarningSummary
+            }
+            for tag in updated.tags where !existing.tags.contains(tag) {
+                existing.tags.append(tag)
+            }
+            for path in updated.houseImageLocalPaths where !existing.houseImageLocalPaths.contains(path) {
+                existing.houseImageLocalPaths.append(path)
+            }
+            existing.updatedAt = Date()
+            existing.syncStatus = .pending
+            DatabaseManager.shared.upsertCustomer(existing)
+            DatabaseManager.shared.relinkOrders(fromCustomerId: updated.id, toCustomerId: existing.id)
+            reloadAll()
+            linkUnlinkedOrders(for: existing)
+            showToast("SĐT \(updated.phone) đã thuộc về \(existing.name) — đã tự gộp thông tin!")
+            return
+        }
+
         updated.updatedAt = Date()
         updated.syncStatus = .pending
         DatabaseManager.shared.upsertCustomer(updated)

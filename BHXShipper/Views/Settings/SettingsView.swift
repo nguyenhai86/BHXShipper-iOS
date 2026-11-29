@@ -315,6 +315,9 @@ private struct SupabaseSQLSheet: View {
       updated_at timestamptz not null default now()
     );
 
+    create unique index if not exists idx_customers_phone_unique
+    on public.customers(phone) where phone <> '';
+
     create table if not exists public.orders (
       id text primary key,
       customer_id text references public.customers(id) on delete set null,

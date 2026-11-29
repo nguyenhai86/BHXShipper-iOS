@@ -33,6 +33,10 @@ struct CustomerFormView: View {
         return list
     }
 
+    private var duplicatePhoneOwner: Customer? {
+        store.findDuplicatePhoneCustomer(phone: customer.phone, excludingId: customer.id)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -41,6 +45,25 @@ struct CustomerFormView: View {
                         .textInputAutocapitalization(.words)
                     TextField("Số điện thoại (đủ 10 số)", text: $customer.phone)
                         .keyboardType(.phonePad)
+
+                    if let owner = duplicatePhoneOwner {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(
+                                "SĐT \(owner.normalizedPhone) đã thuộc về khách \"\(owner.name)\". Mỗi số điện thoại chỉ được có 1 tên khách hàng duy nhất!",
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.red)
+
+                            Button("Mở & cập nhật hồ sơ \"\(owner.name)\"") {
+                                customer = owner
+                                mapLinkInput = owner.mapUrl
+                            }
+                            .font(.caption.weight(.bold))
+                        }
+                        .padding(.vertical, 4)
+                    }
+
                     TextField("Tên Zalo (tùy chọn)", text: $customer.zaloName)
                     if !customer.normalizedPhone.isEmpty {
                         HStack {
@@ -252,7 +275,10 @@ struct CustomerFormView: View {
                         saveWithOptionalAIUpgrade()
                     }
                     .fontWeight(.bold)
-                    .disabled(customer.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && customer.normalizedPhone.isEmpty)
+                    .disabled(
+                        (customer.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && customer.normalizedPhone.isEmpty)
+                        || duplicatePhoneOwner != nil
+                    )
                 }
             }
             .onAppear {

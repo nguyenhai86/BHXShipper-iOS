@@ -24,6 +24,7 @@ create table if not exists public.customers (
 );
 
 create index if not exists idx_customers_phone on public.customers(phone);
+create unique index if not exists idx_customers_phone_unique on public.customers(phone) where phone <> '';
 create index if not exists idx_customers_severity on public.customers(severity);
 
 -- 2. Bảng Đơn hàng (orders)
