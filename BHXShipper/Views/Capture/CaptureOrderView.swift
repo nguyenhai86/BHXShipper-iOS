@@ -336,7 +336,7 @@ struct CaptureOrderView: View {
         if store.settings.isGeminiConfigured {
             runGeminiAnalysis(on: normalized)
         } else {
-            createManualFallbackDraft(image: normalized)
+            analysisError = "Chưa nhập Gemini API Key trong tab Cài đặt nên AI chưa tự động điền hóa đơn. Hãy vào Cài đặt dán API Key miễn phí từ Google AI Studio, hoặc bấm 'Lưu ảnh & Nhập tay' bên dưới."
         }
     }
 
@@ -414,12 +414,28 @@ private struct DraftOrderCard: View {
                 }
                 .buttonStyle(.plain)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(!draft.invoiceCode.isEmpty ? draft.invoiceCode : (!draft.deliveryCode.isEmpty ? "ĐGH: \(draft.deliveryCode)" : "Đơn mới"))
                         .font(.subheadline.weight(.bold))
-                    Text("\(draft.orderType.shortLabel) • Thu khách: \(draft.collectAmount.vndFormatted)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(draft.orderType == .storePickup ? .teal : (draft.collectAmount > 0 ? .orange : .blue))
+                    HStack(spacing: 6) {
+                        OrderStatusBadge(status: draft.status)
+                        if draft.orderType == .delivery {
+                            PaymentBadge(method: draft.paymentMethod)
+                        }
+                    }
+                    if draft.status == .paidOnline {
+                        Text("Tổng đơn: \(draft.totalAmount.vndFormatted) • Thu khách: 0đ (Đã CK siêu thị)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.blue)
+                    } else if draft.orderType == .storePickup {
+                        Text("Nhận tại siêu thị • Tổng đơn: \(draft.totalAmount.vndFormatted) (Chỉ lưu vết)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.teal)
+                    } else {
+                        Text("Tổng đơn: \(draft.totalAmount.vndFormatted) • Thu khách: \(draft.collectAmount.vndFormatted)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.orange)
+                    }
                 }
 
                 Spacer()
@@ -511,13 +527,20 @@ private struct DraftOrderCard: View {
                     }
                 }
 
-                // Order Type & Payment Pickers
+                // Order Type, Payment & Auto Status Pickers
                 Picker("Loại đơn", selection: $draft.orderType) {
                     ForEach(OrderType.allCases) { type in
                         Text(type.displayName).tag(type)
                     }
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: draft.orderType) { newType in
+                    draft.status = Order.defaultStatus(
+                        orderType: newType,
+                        paymentMethod: draft.paymentMethod,
+                        collectAmount: draft.collectAmount
+                    )
+                }
 
                 if draft.orderType == .delivery {
                     Picker("Thanh toán", selection: $draft.paymentMethod) {
@@ -526,7 +549,40 @@ private struct DraftOrderCard: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .onChange(of: draft.paymentMethod) { newPM in
+                        if newPM == .bankTransferStore {
+                            draft.collectAmount = 0
+                            draft.status = .paidOnline
+                        } else {
+                            if draft.collectAmount == 0 && draft.totalAmount > 0 {
+                                draft.collectAmount = draft.totalAmount
+                            }
+                            draft.status = Order.defaultStatus(
+                                orderType: draft.orderType,
+                                paymentMethod: newPM,
+                                collectAmount: draft.collectAmount
+                            )
+                        }
+                    }
                 }
+
+                HStack {
+                    Text("Trạng thái tự điền")
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Picker("Trạng thái", selection: $draft.status) {
+                        ForEach(OrderStatus.allCases) { st in
+                            Text(st.displayName).tag(st)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .font(.caption.weight(.semibold))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Color(.tertiarySystemGroupedBackground))
+                .cornerRadius(8)
 
                 // Core Fields
                 Group {

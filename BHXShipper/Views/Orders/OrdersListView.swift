@@ -317,9 +317,16 @@ struct OrderRowCard: View {
                         .font(.subheadline.weight(.bold))
                         .lineLimit(1)
                     Spacer()
-                    Text(order.collectAmount.vndFormatted)
+                    Text(order.status == .paidOnline ? "CK 0đ" : order.collectAmount.vndFormatted)
                         .font(.subheadline.weight(.bold))
-                        .foregroundColor(order.needsCashHandover ? .orange : .primary)
+                        .foregroundColor(order.needsCashHandover ? .orange : (order.status == .paidOnline ? .blue : .primary))
+                }
+
+                if order.status == .paidOnline && order.totalAmount > 0 {
+                    Text("Tổng đơn: \(order.totalAmount.vndFormatted) (Khách đã CK siêu thị)")
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(.blue)
+                        .lineLimit(1)
                 }
 
                 if !order.summary.isEmpty {
@@ -357,7 +364,9 @@ struct OrderRowCard: View {
 
                 HStack(spacing: 6) {
                     OrderStatusBadge(status: order.status)
-                    PaymentBadge(method: order.paymentMethod)
+                    if order.orderType == .delivery {
+                        PaymentBadge(method: order.paymentMethod)
+                    }
                     Spacer()
                     if !order.cashierName.isEmpty {
                         Text("TN: \(order.cashierName)")

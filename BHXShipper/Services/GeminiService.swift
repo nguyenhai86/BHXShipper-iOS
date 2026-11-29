@@ -15,6 +15,7 @@ struct GeminiExtractedItem: Codable, Identifiable {
     let deliveryTimeText: String?
     let summary: String?
     let hasShippingFeeLine: Bool?
+    let hasBankTransferLine: Bool?
     let isStorePickup: Bool?
     let shippingFee: Int?
     let totalAmount: Int?
@@ -42,6 +43,7 @@ struct GeminiExtractedItem: Codable, Identifiable {
         case deliveryTimeText = "delivery_time_text"
         case summary
         case hasShippingFeeLine = "has_shipping_fee_line"
+        case hasBankTransferLine = "has_bank_transfer_line"
         case isStorePickup = "is_store_pickup"
         case shippingFee = "shipping_fee"
         case totalAmount = "total_amount"
@@ -69,6 +71,7 @@ struct GeminiExtractedItem: Codable, Identifiable {
         deliveryTimeText = try? c.decodeIfPresent(String.self, forKey: .deliveryTimeText)
         summary = try? c.decodeIfPresent(String.self, forKey: .summary)
         hasShippingFeeLine = try? c.decodeIfPresent(Bool.self, forKey: .hasShippingFeeLine)
+        hasBankTransferLine = try? c.decodeIfPresent(Bool.self, forKey: .hasBankTransferLine)
         isStorePickup = try? c.decodeIfPresent(Bool.self, forKey: .isStorePickup)
         shippingFee = Self.decodeFlexibleInt(c, forKey: .shippingFee)
         totalAmount = Self.decodeFlexibleInt(c, forKey: .totalAmount)
@@ -110,6 +113,17 @@ struct GeminiImageAnalysisResult: Codable {
     enum CodingKeys: String, CodingKey {
         case sourceType = "source_type"
         case items
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawType = (try? c.decodeIfPresent(String.self, forKey: .sourceType))?.lowercased() ?? "receipt_photo"
+        if rawType.contains("screenshot") || rawType.contains("app") {
+            sourceType = .appScreenshot
+        } else {
+            sourceType = .receiptPhoto
+        }
+        items = (try? c.decode([GeminiExtractedItem].self, forKey: .items)) ?? []
     }
 }
 
@@ -185,9 +199,10 @@ final class GeminiService {
              * shipping_fee: Số tiền phí giao hàng (số nguyên VNĐ, VD 15000 hoặc 0).
              * total_amount: Số tiền ở dòng "Tổng tiền:" (số nguyên VNĐ, VD 469500).
              * points_used: Số tiền ở dòng "Điểm sử dụng:" (số nguyên VNĐ, mặc định 0).
+             * has_bank_transfer_line: true nếu trên hóa đơn có chữ "Chuyển khoản" (VD: "Chuyển khoản (Tiết kiệm: ...) 446.000" hoặc "Chuyển khoản 183.000"); ngược lại false.
              * transfer_amount: Số tiền ở dòng "Chuyển khoản" (số nguyên VNĐ, mặc định 0).
-             * collect_amount: Số tiền ở dòng "Tổng tiền thu khách hàng:" (số nguyên VNĐ, VD 10000 hoặc 0 hoặc 101000). Nếu hóa đơn không có dòng "Tổng tiền thu khách hàng:" (đơn mua trực tiếp tại siêu thị), lấy theo dòng "Tiền mặt làm tròn" (hoặc total_amount).
-             * payment_method: "CHUYEN_KHOAN_ST" nếu có dòng "Chuyển khoản" và collect_amount == 0; ngược lại "TIEN_MAT".
+             * collect_amount: Số tiền ở dòng "Tổng tiền thu khách hàng:" (số nguyên VNĐ, VD 10000 hoặc 0 hoặc 101000). ĐẶC BIỆT: nếu dòng "Tổng tiền thu khách hàng:" ghi 0 -> BẮT BUỘC trả về 0! Nếu hóa đơn không có dòng "Tổng tiền thu khách hàng:" (đơn mua trực tiếp tại siêu thị), lấy theo dòng "Tiền mặt làm tròn" (hoặc total_amount).
+             * payment_method: BẮT BUỘC trả về "CHUYEN_KHOAN_ST" nếu có dòng "Chuyển khoản" (has_bank_transfer_line == true) HOẶC (transfer_amount > 0 và collect_amount == 0); ngược lại trả về "TIEN_MAT".
              * customer_name: Tên khách từ dòng cuối "Hóa đơn tích điểm cho A/C <Tên> ***<4 số>" (VD: "A/C Hồng").
              * customer_phone: "" (vì bill giấy che 6 số đầu).
              * customer_phone_last4: 4 chữ số cuối sau dấu *** (VD: "0004", "6677").
@@ -245,6 +260,64 @@ final class GeminiService {
         }
         """
 
+        let itemSchema: [String: Any] = [
+            "type": "OBJECT",
+            "properties": [
+                "invoice_code": ["type": "STRING"],
+                "delivery_code": ["type": "STRING"],
+                "delivery_slot": ["type": "STRING"],
+                "delivery_time_text": ["type": "STRING"],
+                "summary": ["type": "STRING"],
+                "has_shipping_fee_line": ["type": "BOOLEAN"],
+                "has_bank_transfer_line": ["type": "BOOLEAN"],
+                "is_store_pickup": ["type": "BOOLEAN"],
+                "shipping_fee": ["type": "INTEGER"],
+                "total_amount": ["type": "INTEGER"],
+                "collect_amount": ["type": "INTEGER"],
+                "transfer_amount": ["type": "INTEGER"],
+                "points_used": ["type": "INTEGER"],
+                "payment_method": ["type": "STRING", "enum": ["TIEN_MAT", "CHUYEN_KHOAN_ST"]],
+                "customer_name": ["type": "STRING"],
+                "customer_phone": ["type": "STRING"],
+                "customer_phone_last4": ["type": "STRING"],
+                "receiver_name": ["type": "STRING"],
+                "receiver_phone": ["type": "STRING"],
+                "delivery_address": ["type": "STRING"],
+                "note": ["type": "STRING"],
+                "staff_code": ["type": "STRING"],
+                "bounding_box": [
+                    "type": "ARRAY",
+                    "items": ["type": "NUMBER"],
+                    "nullable": true
+                ],
+                "rotation_degrees": ["type": "INTEGER"]
+            ],
+            "required": [
+                "invoice_code",
+                "summary",
+                "has_shipping_fee_line",
+                "has_bank_transfer_line",
+                "is_store_pickup",
+                "total_amount",
+                "collect_amount",
+                "transfer_amount",
+                "payment_method",
+                "customer_name"
+            ]
+        ]
+
+        let responseSchema: [String: Any] = [
+            "type": "OBJECT",
+            "properties": [
+                "source_type": ["type": "STRING", "enum": ["receipt_photo", "app_screenshot"]],
+                "items": [
+                    "type": "ARRAY",
+                    "items": itemSchema
+                ]
+            ],
+            "required": ["source_type", "items"]
+        ]
+
         let body: [String: Any] = [
             "contents": [
                 [
@@ -261,12 +334,13 @@ final class GeminiService {
             ],
             "generationConfig": [
                 "temperature": 0.1,
-                "responseMimeType": "application/json"
+                "responseMimeType": "application/json",
+                "responseSchema": responseSchema
             ]
         ]
 
         let text = try await sendGeminiRequest(model: model, apiKey: apiKey, body: body)
-        let cleaned = stripMarkdownCodeFences(text)
+        let cleaned = extractJSONObject(from: text)
         guard let data = cleaned.data(using: .utf8) else {
             throw GeminiError.decodingFailed("UTF-8 conversion error")
         }
@@ -404,7 +478,7 @@ final class GeminiService {
                 apiKey: settings.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines),
                 body: body
             )
-            let cleaned = stripMarkdownCodeFences(text)
+            let cleaned = extractJSONObject(from: text)
             if let data = cleaned.data(using: .utf8),
                let parsed = try? JSONDecoder().decode(NoteClassificationResult.self, from: data) {
                 return parsed
@@ -423,7 +497,7 @@ final class GeminiService {
 
         let body: [String: Any] = [
             "contents": [["parts": [["text": "Trả lời ngắn gọn 2 từ: OK BHX"]]]],
-            "generationConfig": ["maxOutputTokens": 16]
+            "generationConfig": ["maxOutputTokens": 256]
         ]
         do {
             let reply = try await sendGeminiRequest(model: settings.activeGeminiModel, apiKey: apiKey, body: body)
@@ -442,7 +516,7 @@ final class GeminiService {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 45
+        request.timeoutInterval = 60
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -459,11 +533,25 @@ final class GeminiService {
               let candidates = json["candidates"] as? [[String: Any]],
               let first = candidates.first,
               let content = first["content"] as? [String: Any],
-              let parts = content["parts"] as? [[String: Any]],
-              let text = parts.compactMap({ $0["text"] as? String }).joined().nilIfEmpty else {
+              let parts = content["parts"] as? [[String: Any]] else {
+            throw GeminiError.emptyResponse
+        }
+
+        // Lọc bỏ các phần "thought: true" của Gemini 2.5 Flash/Pro để không làm hỏng JSON kết quả
+        let nonThoughtParts = parts.filter { ($0["thought"] as? Bool) != true }
+        let candidateParts = nonThoughtParts.isEmpty ? parts : nonThoughtParts
+        guard let text = candidateParts.compactMap({ $0["text"] as? String }).joined().nilIfEmpty else {
             throw GeminiError.emptyResponse
         }
         return text
+    }
+
+    private func extractJSONObject(from input: String) -> String {
+        let stripped = stripMarkdownCodeFences(input)
+        if let start = stripped.firstIndex(of: "{"), let end = stripped.lastIndex(of: "}"), start <= end {
+            return String(stripped[start...end])
+        }
+        return stripped
     }
 
     private func stripMarkdownCodeFences(_ input: String) -> String {

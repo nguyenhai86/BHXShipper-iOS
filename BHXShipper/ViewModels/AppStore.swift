@@ -16,6 +16,7 @@ struct DraftScannedOrder: Identifiable {
 
     var orderType: OrderType = .delivery
     var paymentMethod: PaymentMethod = .cash
+    var status: OrderStatus = .pendingHandover
     var shippingFee: Int = 0
     var totalAmount: Int = 0
     var collectAmount: Int = 0
@@ -366,16 +367,47 @@ final class AppStore: ObservableObject {
             }
 
             let orderType: OrderType = isStorePickup ? .storePickup : .delivery
-            let totalAmt = item.totalAmount ?? item.collectAmount ?? 0
-            let collectAmt = item.collectAmount ?? totalAmt
             let transferAmt = item.transferAmount ?? 0
+            let rawPM = (item.paymentMethod ?? "").vietnameseNormalized
+
+            // Nhận diện 3 lớp cho đơn Chuyển khoản cho siêu thị (tránh nhầm sang Tiền mặt COD)
+            let isBankTransferStore: Bool = {
+                if rawPM.contains("chuyen") || rawPM.contains("transfer") || rawPM.contains("ck") {
+                    return true
+                }
+                if item.hasBankTransferLine == true {
+                    return true
+                }
+                if transferAmt > 0 && (item.collectAmount == nil || item.collectAmount == 0) {
+                    return true
+                }
+                return false
+            }()
+
+            let totalAmt = item.totalAmount ?? (transferAmt > 0 ? transferAmt : (item.collectAmount ?? 0))
+            let collectAmt: Int
+            if let explicitCollect = item.collectAmount {
+                collectAmt = explicitCollect
+            } else if isBankTransferStore {
+                collectAmt = 0
+            } else {
+                collectAmt = totalAmt
+            }
 
             let paymentMethod: PaymentMethod
-            if item.paymentMethod == PaymentMethod.bankTransferStore.rawValue || (transferAmt > 0 && collectAmt == 0) {
+            if isBankTransferStore && collectAmt == 0 {
+                paymentMethod = .bankTransferStore
+            } else if isBankTransferStore && transferAmt > 0 && collectAmt == 0 {
                 paymentMethod = .bankTransferStore
             } else {
                 paymentMethod = .cash
             }
+
+            let autoStatus = Order.defaultStatus(
+                orderType: orderType,
+                paymentMethod: paymentMethod,
+                collectAmount: collectAmt
+            )
 
             let parsedDate = Date.fromBHXString(item.deliveryTimeText) ?? Date()
             let cleanPhone = (item.customerPhone ?? "").normalizedVNPhone
@@ -429,6 +461,7 @@ final class AppStore: ObservableObject {
                 deliveryTime: parsedDate,
                 orderType: orderType,
                 paymentMethod: paymentMethod,
+                status: autoStatus,
                 shippingFee: item.shippingFee ?? 0,
                 totalAmount: totalAmt,
                 collectAmount: collectAmt,
@@ -597,18 +630,15 @@ final class AppStore: ObservableObject {
                     if let bPath = originalBatchPath { existing.originalBatchImagePath = bPath }
                     existing.ocrStatus = .done
                     if existing.status != .handedOver && existing.status != .cancelled {
-                        existing.status = Order.defaultStatus(
-                            orderType: existing.orderType,
-                            paymentMethod: existing.paymentMethod,
-                            collectAmount: existing.collectAmount,
-                            cashierName: existing.cashierName
-                        )
+                        existing.status = draft.status
                     }
                 } else {
-                    // Ảnh màn hình app giao hàng
-                    if existing.collectAmount == 0 && draft.collectAmount > 0 {
+                    // Ảnh màn hình app giao hàng (không ghi đè tiền thu khách nếu bill giấy đã xác nhận Chuyển khoản 0đ)
+                    if existing.status != .paidOnline && existing.collectAmount == 0 && draft.collectAmount > 0 {
                         existing.collectAmount = draft.collectAmount
-                        existing.totalAmount = draft.totalAmount
+                        if existing.totalAmount == 0 {
+                            existing.totalAmount = draft.totalAmount
+                        }
                     }
                 }
 
@@ -617,11 +647,7 @@ final class AppStore: ObservableObject {
                 DatabaseManager.shared.upsertOrder(existing)
                 mergedCount += 1
             } else {
-                let status = Order.defaultStatus(
-                    orderType: draft.orderType,
-                    paymentMethod: draft.paymentMethod,
-                    collectAmount: draft.collectAmount
-                )
+                let status = draft.status
                 let newOrder = Order(
                     id: UUID().uuidString,
                     customerId: resolvedCustomerId,

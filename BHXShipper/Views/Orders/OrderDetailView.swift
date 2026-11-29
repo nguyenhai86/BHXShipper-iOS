@@ -100,15 +100,16 @@ struct OrderDetailView: View {
                     }
                 }
 
-                // Re-scan AI button if saved offline
-                if order.ocrStatus == .pending, let img = receiptImage, store.settings.isGeminiConfigured {
+                // Re-scan AI button whenever a receipt photo exists & Gemini API Key is configured
+                if let img = receiptImage, store.settings.isGeminiConfigured,
+                   (order.ocrStatus == .pending || order.invoiceCode.isEmpty || order.totalAmount == 0) {
                     Button {
                         reScanWithGemini(order: order, image: img)
                     } label: {
                         if isReScanning {
                             ProgressView().frame(maxWidth: .infinity).padding(.vertical, 10)
                         } else {
-                            Label("Quét lại bằng Gemini AI", systemImage: "sparkles")
+                            Label("Quét AI tự điền lại thông tin hóa đơn", systemImage: "sparkles")
                                 .font(.subheadline.weight(.bold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
@@ -121,7 +122,9 @@ struct OrderDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         OrderStatusBadge(status: order.status)
-                        PaymentBadge(method: order.paymentMethod)
+                        if order.orderType == .delivery {
+                            PaymentBadge(method: order.paymentMethod)
+                        }
                         Spacer()
                         SyncStatusBadge(status: order.syncStatus)
                     }
@@ -467,8 +470,29 @@ private struct OrderEditSheet: View {
                     Picker("Loại đơn", selection: $order.orderType) {
                         ForEach(OrderType.allCases) { t in Text(t.displayName).tag(t) }
                     }
+                    .onChange(of: order.orderType) { newType in
+                        order.status = Order.defaultStatus(
+                            orderType: newType,
+                            paymentMethod: order.paymentMethod,
+                            collectAmount: order.collectAmount,
+                            cashierName: order.cashierName
+                        )
+                    }
                     Picker("Thanh toán", selection: $order.paymentMethod) {
                         ForEach(PaymentMethod.allCases) { p in Text(p.displayName).tag(p) }
+                    }
+                    .onChange(of: order.paymentMethod) { newPM in
+                        if newPM == .bankTransferStore {
+                            order.collectAmount = 0
+                            if order.orderType == .delivery {
+                                order.status = .paidOnline
+                            }
+                        } else if order.orderType == .delivery && order.status == .paidOnline {
+                            if order.collectAmount == 0 && order.totalAmount > 0 {
+                                order.collectAmount = order.totalAmount
+                            }
+                            order.status = .pendingHandover
+                        }
                     }
                     Picker("Trạng thái", selection: $order.status) {
                         ForEach(OrderStatus.allCases) { s in Text(s.displayName).tag(s) }
