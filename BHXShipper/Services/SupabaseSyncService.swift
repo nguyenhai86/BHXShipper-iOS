@@ -102,16 +102,15 @@ final class SupabaseSyncService {
 
     func testConnection(settings: AppSettings) async -> Result<String, Error> {
         let baseURL = normalizedBaseURL(settings.supabaseUrl)
-        let apiKey = settings.supabaseAnonKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let apiKey = settings.supabaseAnonKey.components(separatedBy: .whitespacesAndNewlines).joined()
         guard !baseURL.isEmpty, !apiKey.isEmpty,
               let url = URL(string: "\(baseURL)/rest/v1/orders?select=id&limit=1") else {
-            return .failure(NSError(domain: "Supabase", code: 400, userInfo: [NSLocalizedDescriptionKey: "Vui lòng nhập đầy đủ Supabase URL và Anon Key."]))
+            return .failure(NSError(domain: "Supabase", code: 400, userInfo: [NSLocalizedDescriptionKey: "Vui lòng nhập đầy đủ Supabase URL và Publishable / Anon Key."]))
         }
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.setValue(apiKey, forHTTPHeaderField: "apikey")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        applyAuthHeaders(to: &request, apiKey: apiKey)
         request.timeoutInterval = 15
 
         do {
@@ -123,7 +122,7 @@ final class SupabaseSyncService {
                 return .success("Kết nối Supabase thành công! Bảng dữ liệu đã sẵn sàng.")
             } else {
                 let body = String(data: data, encoding: .utf8) ?? ""
-                throw NSError(domain: "Supabase", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Lỗi HTTP \(http.statusCode): \(body.prefix(180))"])
+                throw NSError(domain: "Supabase", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Lỗi HTTP \(http.statusCode): \(body.prefix(240))"])
             }
         } catch {
             return .failure(error)
@@ -132,8 +131,27 @@ final class SupabaseSyncService {
 
     // MARK: - Private REST & Storage Calls
 
+    /// Hỗ trợ chuẩn cả Supabase Publishable Key mới (sb_publishable_...) lẫn Legacy Anon JWT Key (eyJ...)
+    private func applyAuthHeaders(to request: inout URLRequest, apiKey: String) {
+        let cleanKey = apiKey.components(separatedBy: .whitespacesAndNewlines).joined()
+        request.setValue(cleanKey, forHTTPHeaderField: "apikey")
+        // Chỉ gửi Authorization: Bearer nếu là JWT (bắt đầu bằng eyJ...), KHÔNG gửi cho sb_publishable_...
+        if cleanKey.hasPrefix("eyJ") {
+            request.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        }
+    }
+
+    /// Tự động chuẩn hóa URL về đúng dạng gốc https://<project-ref>.supabase.co
+    /// (tránh lỗi PGRST125 nếu người dùng dán kèm /rest/v1 hoặc đường dẫn phụ)
     private func normalizedBaseURL(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = raw.components(separatedBy: .whitespacesAndNewlines).joined()
+        if let components = URLComponents(string: cleaned),
+           let scheme = components.scheme,
+           let host = components.host,
+           !host.isEmpty {
+            return "\(scheme)://\(host)"
+        }
+        var s = cleaned
         while s.hasSuffix("/") { s.removeLast() }
         return s
     }
@@ -145,8 +163,7 @@ final class SupabaseSyncService {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue(apiKey, forHTTPHeaderField: "apikey")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        applyAuthHeaders(to: &request, apiKey: apiKey)
         request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
         request.setValue("true", forHTTPHeaderField: "x-upsert")
         request.timeoutInterval = 45
@@ -229,8 +246,7 @@ final class SupabaseSyncService {
     private func postUpsert(url: URL, payload: [String: Any], apiKey: String) async throws {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue(apiKey, forHTTPHeaderField: "apikey")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        applyAuthHeaders(to: &request, apiKey: apiKey)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("resolution=merge-duplicates,return=minimal", forHTTPHeaderField: "Prefer")
         request.timeoutInterval = 25
@@ -240,7 +256,7 @@ final class SupabaseSyncService {
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let msg = String(data: respData, encoding: .utf8) ?? ""
-            throw NSError(domain: "SupabaseREST", code: status, userInfo: [NSLocalizedDescriptionKey: "Lưu bảng thất bại (\(status)): \(msg.prefix(160))"])
+            throw NSError(domain: "SupabaseREST", code: status, userInfo: [NSLocalizedDescriptionKey: "Lưu bảng thất bại (\(status)): \(msg.prefix(240))"])
         }
     }
 }

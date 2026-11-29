@@ -6,6 +6,7 @@ struct SettingsView: View {
 
     @State private var draftSettings: AppSettings = AppSettings.load()
     @State private var showGeminiKey: Bool = false
+    @State private var showSupabaseKey: Bool = false
     @State private var isTestingGemini = false
     @State private var geminiTestResult: String? = nil
 
@@ -91,9 +92,24 @@ struct SettingsView: View {
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
 
-                        SecureField("Supabase Anon Key", text: $draftSettings.supabaseAnonKey)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        HStack {
+                            if showSupabaseKey {
+                                TextField("Publishable Key (sb_publishable_...) hoặc Anon Key", text: $draftSettings.supabaseAnonKey)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            } else {
+                                SecureField("Publishable Key (sb_publishable_...) hoặc Anon Key", text: $draftSettings.supabaseAnonKey)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            }
+                            Button {
+                                showSupabaseKey.toggle()
+                            } label: {
+                                Image(systemName: showSupabaseKey ? "eye.slash" : "eye")
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
 
                         Toggle("Chỉ đồng bộ khi có Wi-Fi", isOn: $draftSettings.syncWifiOnly)
                         Toggle("Tự chạy ngầm vào ban khuya (iOS BGTask)", isOn: $draftSettings.nightSyncEnabled)
