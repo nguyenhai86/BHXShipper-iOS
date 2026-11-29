@@ -1,6 +1,12 @@
 import Foundation
 import SQLite3
 
+struct PendingDeletion: Equatable {
+    let tableName: String
+    let recordId: String
+    let deletedAt: Date
+}
+
 final class DatabaseManager {
     static let shared = DatabaseManager()
 
@@ -115,8 +121,18 @@ final class DatabaseManager {
         CREATE INDEX IF NOT EXISTS idx_orders_sync ON orders(sync_status);
         """
 
+        let deletionsSQL = """
+        CREATE TABLE IF NOT EXISTS pending_deletions (
+            table_name TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            deleted_at REAL NOT NULL,
+            PRIMARY KEY (table_name, record_id)
+        );
+        """
+
         exec(customersSQL)
         exec(ordersSQL)
+        exec(deletionsSQL)
         deduplicateCustomersByPhoneInternal()
         exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_phone_unique ON customers(phone) WHERE phone != '';")
     }
@@ -163,6 +179,7 @@ final class DatabaseManager {
                 // Chuyển toàn bộ đơn hàng của bản ghi trùng về bản ghi chuẩn
                 relinkOrders(fromCustomerId: dup.id, toCustomerId: canonical.id)
                 deleteCustomerRowOnly(id: dup.id)
+                enqueueDeletion(table: "customers", recordId: dup.id)
             }
             canonical.updatedAt = Date()
             canonical.syncStatus = .pending
@@ -175,12 +192,71 @@ final class DatabaseManager {
         defer { lock.unlock() }
         guard let db = db else { return }
         var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "UPDATE orders SET customer_id = ?, sync_status = 'PENDING' WHERE customer_id = ?;", -1, &stmt, nil) == SQLITE_OK {
+        if sqlite3_prepare_v2(db, "UPDATE orders SET customer_id = ?, sync_status = 'PENDING', updated_at = ? WHERE customer_id = ?;", -1, &stmt, nil) == SQLITE_OK {
             bindText(stmt, 1, newId)
-            bindText(stmt, 2, oldId)
+            sqlite3_bind_double(stmt, 2, Date().timeIntervalSince1970)
+            bindText(stmt, 3, oldId)
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
+    }
+
+    // MARK: - Pending Deletions & Force Resync
+
+    func enqueueDeletion(table: String, recordId: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return }
+        let sql = "INSERT OR REPLACE INTO pending_deletions (table_name, record_id, deleted_at) VALUES (?, ?, ?);"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, table)
+            bindText(stmt, 2, recordId)
+            sqlite3_bind_double(stmt, 3, Date().timeIntervalSince1970)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    func fetchPendingDeletions() -> [PendingDeletion] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return [] }
+        var stmt: OpaquePointer?
+        var results: [PendingDeletion] = []
+        let sql = "SELECT table_name, record_id, deleted_at FROM pending_deletions ORDER BY deleted_at ASC;"
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                results.append(PendingDeletion(
+                    tableName: columnString(stmt, 0),
+                    recordId: columnString(stmt, 1),
+                    deletedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
+                ))
+            }
+        }
+        sqlite3_finalize(stmt)
+        return results
+    }
+
+    func removePendingDeletion(table: String, recordId: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return }
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "DELETE FROM pending_deletions WHERE table_name = ? AND record_id = ?;", -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, table)
+            bindText(stmt, 2, recordId)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    func markAllRecordsPendingSync() {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date().timeIntervalSince1970
+        exec("UPDATE customers SET sync_status = 'PENDING', updated_at = \(now);")
+        exec("UPDATE orders SET sync_status = 'PENDING', updated_at = \(now);")
     }
 
     private func deleteCustomerRowOnly(id: String) {
@@ -327,23 +403,25 @@ final class DatabaseManager {
 
     func deleteCustomer(id: String) {
         lock.lock()
-        defer { lock.unlock() }
-        guard let db = db else { return }
+        if let db = db {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM customers WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
+                bindText(stmt, 1, id)
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
 
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "DELETE FROM customers WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
-            bindText(stmt, 1, id)
-            sqlite3_step(stmt)
+            // Detach customer_id on linked orders AND mark them PENDING so Supabase updates too!
+            var detachStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "UPDATE orders SET customer_id = NULL, sync_status = 'PENDING', updated_at = ? WHERE customer_id = ?;", -1, &detachStmt, nil) == SQLITE_OK {
+                sqlite3_bind_double(detachStmt, 1, Date().timeIntervalSince1970)
+                bindText(detachStmt, 2, id)
+                sqlite3_step(detachStmt)
+            }
+            sqlite3_finalize(detachStmt)
         }
-        sqlite3_finalize(stmt)
-
-        // Detach customer_id on linked orders
-        var detachStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "UPDATE orders SET customer_id = NULL WHERE customer_id = ?;", -1, &detachStmt, nil) == SQLITE_OK {
-            bindText(detachStmt, 1, id)
-            sqlite3_step(detachStmt)
-        }
-        sqlite3_finalize(detachStmt)
+        lock.unlock()
+        enqueueDeletion(table: "customers", recordId: id)
     }
 
     private func parseCustomer(_ stmt: OpaquePointer?) -> Customer {
@@ -496,15 +574,16 @@ final class DatabaseManager {
 
     func deleteOrder(id: String) {
         lock.lock()
-        defer { lock.unlock() }
-        guard let db = db else { return }
-
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "DELETE FROM orders WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
-            bindText(stmt, 1, id)
-            sqlite3_step(stmt)
+        if let db = db {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM orders WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
+                bindText(stmt, 1, id)
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
         }
-        sqlite3_finalize(stmt)
+        lock.unlock()
+        enqueueDeletion(table: "orders", recordId: id)
     }
 
     private func parseOrder(_ stmt: OpaquePointer?) -> Order {

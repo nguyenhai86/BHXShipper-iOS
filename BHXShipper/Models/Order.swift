@@ -100,10 +100,10 @@ enum SyncStatus: String, Codable, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .pending: return "Chờ đồng bộ"
-        case .syncing: return "Đang đồng bộ..."
+        case .pending: return "Chờ cập nhật"
+        case .syncing: return "Đang cập nhật..."
         case .synced: return "Đã lên Cloud"
-        case .failed: return "Lỗi đồng bộ"
+        case .failed: return "Lỗi cập nhật"
         }
     }
 

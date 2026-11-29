@@ -60,6 +60,7 @@ struct CashierBreakdownItem: Identifiable {
 final class AppStore: ObservableObject {
     @Published var orders: [Order] = []
     @Published var customers: [Customer] = []
+    @Published var pendingDeletionCount: Int = 0
     @Published var settings: AppSettings = AppSettings.load()
 
     @Published var isSyncing: Bool = false
@@ -73,6 +74,7 @@ final class AppStore: ObservableObject {
     func reloadAll() {
         orders = DatabaseManager.shared.fetchAllOrders()
         customers = DatabaseManager.shared.fetchAllCustomers()
+        pendingDeletionCount = DatabaseManager.shared.fetchPendingDeletions().count
     }
 
     func updateSettings(_ newSettings: AppSettings) {
@@ -104,7 +106,14 @@ final class AppStore: ObservableObject {
     var pendingSyncCount: Int {
         let pendingOrders = orders.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
         let pendingCustomers = customers.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
-        return pendingOrders + pendingCustomers
+        return pendingOrders + pendingCustomers + pendingDeletionCount
+    }
+
+    /// Đánh dấu toàn bộ dữ liệu trên máy cần cập nhật lại lên Supabase (Force Re-sync)
+    func forceResyncAll() async {
+        DatabaseManager.shared.markAllRecordsPendingSync()
+        reloadAll()
+        await syncNow(silentIfNotConfigured: false)
     }
 
     // MARK: - Customer Lookup & Matching
@@ -778,17 +787,17 @@ final class AppStore: ObservableObject {
             var updated = settings
             updated.lastSyncDate = Date()
             updateSettings(updated)
-            let total = summary.syncedOrders + summary.syncedCustomers
+            let total = summary.syncedOrders + summary.syncedCustomers + summary.deletedCount
             lastSyncMessage = total > 0
-                ? "Đã đồng bộ \(summary.syncedOrders) đơn & \(summary.syncedCustomers) khách lên Supabase."
-                : "Tất cả dữ liệu đã đồng bộ mới nhất."
+                ? "Đã cập nhật \(summary.syncedOrders) đơn, \(summary.syncedCustomers) khách & \(summary.deletedCount) lệnh xóa lên Supabase."
+                : "Tất cả dữ liệu đã cập nhật mới nhất."
             if !silentIfNotConfigured {
-                showToast(lastSyncMessage ?? "Đồng bộ xong")
+                showToast(lastSyncMessage ?? "Cập nhật xong")
             }
         } else {
-            lastSyncMessage = "Đồng bộ \(summary.syncedOrders + summary.syncedCustomers) thành công, \(summary.failedCount) lỗi: \(summary.errorMessage ?? "")"
+            lastSyncMessage = "Cập nhật \(summary.syncedOrders + summary.syncedCustomers + summary.deletedCount) thành công, \(summary.failedCount) lỗi: \(summary.errorMessage ?? "")"
             if !silentIfNotConfigured {
-                showToast("Có \(summary.failedCount) mục chưa đồng bộ được, sẽ tự thử lại")
+                showToast("Có \(summary.failedCount) mục chưa cập nhật được, sẽ tự thử lại")
             }
         }
     }

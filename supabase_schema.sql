@@ -66,6 +66,10 @@ create index if not exists idx_orders_invoice_code on public.orders(invoice_code
 create index if not exists idx_orders_delivery_code on public.orders(delivery_code);
 create index if not exists idx_orders_customer_id on public.orders(customer_id);
 
+-- Tắt RLS trên 2 bảng cá nhân để cho phép INSERT / UPDATE / DELETE trực tiếp bằng Publishable Key
+alter table public.customers disable row level security;
+alter table public.orders disable row level security;
+
 -- 3. Tạo 2 Storage Bucket lưu ảnh hóa đơn & ảnh nhà khách hàng
 insert into storage.buckets (id, name, public)
 values

@@ -157,9 +157,18 @@ struct SettingsView: View {
                         } label: {
                             HStack {
                                 if store.isSyncing { ProgressView() }
-                                Label("Đồng bộ ngay lên Supabase", systemImage: "icloud.and.arrow.up")
+                                Label("Cập nhật ngay lên Supabase (\(store.pendingSyncCount) mục)", systemImage: "icloud.and.arrow.up")
                                     .fontWeight(.semibold)
                             }
+                        }
+                        .disabled(store.isSyncing)
+
+                        Button {
+                            saveSettings()
+                            Task { await store.forceResyncAll() }
+                        } label: {
+                            Label("Đẩy cập nhật lại toàn bộ dữ liệu", systemImage: "arrow.clockwise.icloud")
+                                .font(.subheadline)
                         }
                         .disabled(store.isSyncing)
 
@@ -350,6 +359,10 @@ private struct SupabaseSQLSheet: View {
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
     );
+
+    -- Đảm bảo cho phép INSERT / UPDATE / DELETE trên 2 bảng cá nhân
+    alter table public.customers disable row level security;
+    alter table public.orders disable row level security;
 
     -- Tạo 2 bucket lưu ảnh (receipts và house-photos)
     insert into storage.buckets (id, name, public)

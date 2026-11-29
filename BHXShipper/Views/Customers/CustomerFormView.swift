@@ -240,7 +240,12 @@ struct CustomerFormView: View {
                                                 .cornerRadius(10)
                                         }
                                         Button {
-                                            customer.houseImageLocalPaths.removeAll { $0 == path }
+                                            if let idx = customer.houseImageLocalPaths.firstIndex(of: path) {
+                                                customer.houseImageLocalPaths.remove(at: idx)
+                                                if idx < customer.houseImageCloudUrls.count {
+                                                    customer.houseImageCloudUrls.remove(at: idx)
+                                                }
+                                            }
                                             ImageStorageService.shared.deleteImage(relativePath: path)
                                         } label: {
                                             Image(systemName: "xmark.circle.fill")

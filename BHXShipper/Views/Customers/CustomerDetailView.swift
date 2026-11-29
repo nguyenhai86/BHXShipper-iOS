@@ -65,7 +65,10 @@ struct CustomerDetailView: View {
                             }
                         }
                         Spacer()
-                        CustomerSeverityBadge(severity: customer.severity)
+                        VStack(alignment: .trailing, spacing: 4) {
+                            CustomerSeverityBadge(severity: customer.severity)
+                            SyncStatusBadge(status: customer.syncStatus)
+                        }
                     }
 
                     HStack(spacing: 10) {
