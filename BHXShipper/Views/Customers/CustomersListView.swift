@@ -6,16 +6,25 @@ struct CustomersListView: View {
     @State private var searchText: String = ""
     @State private var selectedSeverity: CustomerSeverity? = nil
     @State private var selectedTag: String? = nil
+    @State private var onlyWithHousePhoto: Bool = false
+    @State private var onlyWithGPS: Bool = false
     @State private var showAddCustomer = false
+    @State private var showQuickSearch = false
 
     private var filteredCustomers: [Customer] {
         let normQuery = searchText.vietnameseNormalized
+        let digitsOnly = searchText.filter { $0.isNumber }
 
         return store.customers.filter { customer in
             if let sev = selectedSeverity, customer.severity != sev { return false }
             if let tag = selectedTag, !customer.tags.contains(tag) { return false }
+            if onlyWithHousePhoto && customer.houseImageLocalPaths.isEmpty { return false }
+            if onlyWithGPS && !customer.hasCoordinates { return false }
 
             if !normQuery.isEmpty {
+                if !digitsOnly.isEmpty && customer.normalizedPhone.contains(digitsOnly) {
+                    return true
+                }
                 let haystack = [
                     customer.name,
                     customer.phone,
@@ -28,23 +37,38 @@ struct CustomersListView: View {
                 if !haystack.contains(normQuery) { return false }
             }
             return true
+        }.sorted { a, b in
+            if !digitsOnly.isEmpty {
+                let aLast4 = a.phoneLast4 == digitsOnly
+                let bLast4 = b.phoneLast4 == digitsOnly
+                if aLast4 != bLast4 { return aLast4 }
+            }
+            return a.updatedAt > b.updatedAt
         }
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Filter by AI Color Severity
+                // Filter by AI Color Severity & Quick Attributes
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        filterChip("Tất cả (\(store.customers.count))", color: .accentColor, isSelected: selectedSeverity == nil && selectedTag == nil) {
+                        filterChip("Tất cả (\(store.customers.count))", color: .accentColor, isSelected: selectedSeverity == nil && selectedTag == nil && !onlyWithHousePhoto && !onlyWithGPS) {
                             selectedSeverity = nil
                             selectedTag = nil
+                            onlyWithHousePhoto = false
+                            onlyWithGPS = false
                         }
                         ForEach([CustomerSeverity.red, .amber, .green], id: \.self) { sev in
                             filterChip(sev.shortName, color: sev.color, isSelected: selectedSeverity == sev) {
                                 selectedSeverity = (selectedSeverity == sev) ? nil : sev
                             }
+                        }
+                        filterChip("Có ảnh nhà", color: .teal, isSelected: onlyWithHousePhoto) {
+                            onlyWithHousePhoto.toggle()
+                        }
+                        filterChip("Có GPS", color: .blue, isSelected: onlyWithGPS) {
+                            onlyWithGPS.toggle()
                         }
                         ForEach(["Hay bùng hàng", "Khó tính", "Yêu cầu bỏ bọc"], id: \.self) { tag in
                             filterChip(tag, color: .secondary, isSelected: selectedTag == tag) {
@@ -102,9 +126,14 @@ struct CustomersListView: View {
                 }
             }
             .navigationTitle("Khách hàng")
-            .searchable(text: $searchText, prompt: "Tìm tên, SĐT, 4 số cuối, Zalo, địa chỉ...")
+            .searchable(text: $searchText, prompt: "Gõ 4 số cuối SĐT, tên, Zalo, địa chỉ...")
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
+                        showQuickSearch = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
                     Button {
                         showAddCustomer = true
                     } label: {
@@ -114,6 +143,9 @@ struct CustomersListView: View {
             }
             .sheet(isPresented: $showAddCustomer) {
                 CustomerFormView(existingCustomer: nil)
+            }
+            .sheet(isPresented: $showQuickSearch) {
+                QuickSearchView(initialMode: .customers)
             }
         }
     }

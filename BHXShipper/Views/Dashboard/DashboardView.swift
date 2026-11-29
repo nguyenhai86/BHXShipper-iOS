@@ -7,6 +7,10 @@ struct DashboardView: View {
     @State private var showDatePicker = false
     @State private var showHandoverSheet = false
     @State private var handoverAllPending = false
+    @State private var showDailyCollageSheet = false
+    @State private var showQuickSearch = false
+    @State private var quickSearchMode: QuickSearchMode = .all
+    @State private var cashierCollageTarget: CashierBreakdownItem? = nil
 
     private var dayOrders: [Order] {
         store.orders(on: selectedDate)
@@ -48,8 +52,10 @@ struct DashboardView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    quickSearchLauncherBar
                     dateSelectorBar
                     cashHoldingCard
+                    dailyCollageActionCard
                     statsGrid
                     cashierBreakdownSection
                     cloudSyncStatusCard
@@ -61,6 +67,14 @@ struct DashboardView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("BHX Shipper")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        quickSearchMode = .all
+                        showQuickSearch = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         Task { await store.syncNow() }
@@ -78,10 +92,105 @@ struct DashboardView: View {
                 let target = handoverAllPending ? allPendingOrders : pendingDayOrders
                 CashierHandoverSheet(ordersToHandover: target)
             }
+            .sheet(isPresented: $showDailyCollageSheet) {
+                ReceiptCollageSheet(
+                    orders: dayOrders,
+                    title: "TỔNG HỢP HÓA ĐƠN BHX — \(selectedDate.shortDateVN)",
+                    subtitle: "Tổng hợp cuối ngày • \(dayOrders.count) đơn",
+                    allowScopeFilter: true
+                )
+            }
+            .sheet(item: $cashierCollageTarget) { item in
+                let cashierOrders = dayOrders.filter { $0.status == .handedOver && $0.cashierName == item.cashierName }
+                ReceiptCollageSheet(
+                    orders: cashierOrders,
+                    title: "BÀN GIAO THU NGÂN — \(selectedDate.shortDateVN)",
+                    cashierName: item.cashierName,
+                    allowScopeFilter: false
+                )
+            }
+            .sheet(isPresented: $showQuickSearch) {
+                QuickSearchView(initialMode: quickSearchMode)
+            }
         }
     }
 
     // MARK: - Subviews
+
+    private var quickSearchLauncherBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                quickSearchMode = .all
+                showQuickSearch = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(.accentColor)
+                    Text("Tìm nhanh đơn, mã OV, 4 số cuối...")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color(.secondarySystemGroupedBackground))
+                .cornerRadius(12)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                quickSearchMode = .customers
+                showQuickSearch = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.text.rectangle.fill")
+                    Text("Khách")
+                        .font(.caption.weight(.bold))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color.accentColor.opacity(0.14))
+                .foregroundColor(.accentColor)
+                .cornerRadius(12)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var dailyCollageActionCard: some View {
+        Button {
+            showDailyCollageSheet = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(.title2)
+                    .foregroundColor(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Color.accentColor)
+                    .cornerRadius(10)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Ghép ảnh hóa đơn cuối ngày (\(dayOrders.count) đơn)")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.primary)
+                    Text("Ghép gọn ảnh hóa đơn, đánh số 1, 2, 3... & tải 1 click")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.title2)
+                    .foregroundColor(.accentColor)
+            }
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground))
+            .cornerRadius(14)
+        }
+        .buttonStyle(.plain)
+        .disabled(dayOrders.isEmpty)
+        .opacity(dayOrders.isEmpty ? 0.55 : 1.0)
+    }
 
     private var dateSelectorBar: some View {
         HStack(spacing: 8) {
@@ -268,9 +377,19 @@ struct DashboardView: View {
                                     .foregroundColor(.secondary)
                             }
                             Spacer()
-                            Text(item.totalAmount.vndFormatted)
-                                .font(.subheadline.weight(.bold))
-                                .foregroundColor(.green)
+                            VStack(alignment: .trailing, spacing: 3) {
+                                Text(item.totalAmount.vndFormatted)
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundColor(.green)
+                                Button {
+                                    cashierCollageTarget = item
+                                } label: {
+                                    Label("Ghép ảnh", systemImage: "photo.stack")
+                                        .font(.caption2.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
                         }
                         .padding(12)
                         if item.id != cashierBreakdown.last?.id {

@@ -44,6 +44,8 @@
 	<string>Ứng dụng cần quyền Camera để chụp ảnh hóa đơn giao hàng Bách Hóa Xanh và trích xuất thông tin bằng AI.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Ứng dụng cần quyền Thư viện ảnh để chọn ảnh hóa đơn đã chụp sẵn để lưu đối chiếu.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Ứng dụng cần quyền Lưu ảnh để tải ảnh ghép tổng hợp hóa đơn cuối ngày và nộp gộp về Thư viện ảnh iPhone chỉ với 1 chạm.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Ứng dụng cần quyền Vị trí để lưu tọa độ GPS nhà khách hàng không có địa chỉ cụ thể và mở chỉ đường Google Maps.</string>
 	<key>LSApplicationQueriesSchemes</key>

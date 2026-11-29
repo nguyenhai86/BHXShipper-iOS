@@ -10,6 +10,8 @@ struct CashierHandoverSheet: View {
     var onCompleted: (() -> Void)? = nil
 
     @State private var cashierName: String = ""
+    @State private var showCollagePreview: Bool = false
+    @State private var didConfirmHandover: Bool = false
 
     private var totalCash: Int {
         ordersToHandover.reduce(0) { $0 + $1.collectAmount }
@@ -81,9 +83,38 @@ struct CashierHandoverSheet: View {
                     }
                 }
 
+                Section("Tổng hợp hình hóa đơn nộp gộp") {
+                    Button {
+                        showCollagePreview = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "photo.stack.fill")
+                                .foregroundColor(.accentColor)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Ghép ảnh \(ordersToHandover.count) hóa đơn (đánh số 1, 2, 3...)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.primary)
+                                Text("Tải xuống 1 click về Ảnh iPhone hoặc gửi Zalo thu ngân")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.down.circle.fill")
+                                .foregroundColor(.accentColor)
+                        }
+                    }
+                }
+
                 Section("Danh sách đơn bàn giao") {
-                    ForEach(ordersToHandover) { order in
+                    ForEach(Array(ordersToHandover.enumerated()), id: \.element.id) { index, order in
                         HStack {
+                            Text("#\(index + 1)")
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.orange.opacity(0.16))
+                                .foregroundColor(.orange)
+                                .clipShape(Capsule())
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(order.invoiceCode.isEmpty ? (order.deliveryCode.isEmpty ? "Đơn không mã" : order.deliveryCode) : order.invoiceCode)
                                     .font(.subheadline.weight(.semibold))
@@ -118,6 +149,14 @@ struct CashierHandoverSheet: View {
                     .fontWeight(.bold)
                     .disabled(cashierName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+            }
+            .sheet(isPresented: $showCollagePreview) {
+                ReceiptCollageSheet(
+                    orders: ordersToHandover,
+                    title: "NỘP GỘP HÓA ĐƠN BHX — \(Date().shortDateVN)",
+                    cashierName: cashierName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : cashierName,
+                    allowScopeFilter: false
+                )
             }
         }
     }

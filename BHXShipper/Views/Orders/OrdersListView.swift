@@ -21,6 +21,8 @@ struct OrdersListView: View {
     @State private var isBatchMode: Bool = false
     @State private var selectedIdsForHandover: Set<String> = []
     @State private var showBatchHandoverSheet: Bool = false
+    @State private var showBatchCollageSheet: Bool = false
+    @State private var showQuickSearch: Bool = false
 
     private var filteredOrders: [Order] {
         let normQuery = searchText.vietnameseNormalized
@@ -190,6 +192,15 @@ struct OrdersListView: View {
 
                         Spacer()
 
+                        Button {
+                            showBatchCollageSheet = true
+                        } label: {
+                            Image(systemName: "photo.stack")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(chosenOrders.isEmpty)
+
                         Button("Giao thu ngân") {
                             showBatchHandoverSheet = true
                         }
@@ -204,7 +215,7 @@ struct OrdersListView: View {
                 }
             }
             .navigationTitle("Đơn hàng")
-            .searchable(text: $searchText, prompt: "Tìm Số CT (OV...), mã ĐGH, khách, thu ngân...")
+            .searchable(text: $searchText, prompt: "Tìm Số CT (OV...), mã ĐGH, 4 số cuối, thu ngân...")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button(isBatchMode ? "Xong" : "Nộp gộp") {
@@ -215,7 +226,12 @@ struct OrdersListView: View {
                     }
                     .fontWeight(.semibold)
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
+                        showQuickSearch = true
+                    } label: {
+                        Image(systemName: "magnifyingglass.circle.fill")
+                    }
                     Button {
                         showFilterSheet = true
                     } label: {
@@ -241,6 +257,18 @@ struct OrdersListView: View {
                     isBatchMode = false
                     selectedIdsForHandover.removeAll()
                 }
+            }
+            .sheet(isPresented: $showBatchCollageSheet) {
+                let chosen = batchEligibleOrders.filter { selectedIdsForHandover.contains($0.id) }
+                ReceiptCollageSheet(
+                    orders: chosen,
+                    title: "HÓA ĐƠN NỘP GỘP — \(Date().shortDateVN)",
+                    subtitle: "Đã chọn \(chosen.count) đơn chờ nộp thu ngân",
+                    allowScopeFilter: false
+                )
+            }
+            .sheet(isPresented: $showQuickSearch) {
+                QuickSearchView(initialMode: .orders)
             }
         }
     }
