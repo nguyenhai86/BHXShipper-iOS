@@ -1,0 +1,305 @@
+import SwiftUI
+import UIKit
+
+struct CustomerDetailView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    let customerId: String
+
+    @State private var showEditSheet = false
+    @State private var showDeleteConfirm = false
+    @State private var showHouseCamera = false
+    @State private var showHouseLibrary = false
+    @State private var zoomImage: UIImage? = nil
+    @State private var zoomTitle: String = "Hình nhà khách"
+
+    private var customer: Customer? {
+        store.customers.first { $0.id == customerId }
+    }
+
+    var body: some View {
+        Group {
+            if let customer = customer {
+                content(customer)
+            } else {
+                Text("Không tìm thấy khách hàng.")
+                    .foregroundColor(.secondary)
+            }
+        }
+        .navigationTitle("Hồ sơ khách hàng")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func content(_ customer: Customer) -> some View {
+        let customerOrders = store.orders(for: customer)
+        let totalSpent = customerOrders.filter { $0.status != .cancelled }.reduce(0) { $0 + $1.totalAmount }
+        let cancelledCount = customerOrders.filter { $0.status == .cancelled }.count
+
+        return ScrollView {
+            VStack(spacing: 16) {
+                // 1. Header & Quick Actions (Call / Zalo / Maps)
+                VStack(spacing: 12) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            customer.severity.color.opacity(0.16)
+                            Image(systemName: customer.severity.iconName)
+                                .font(.title2)
+                                .foregroundColor(customer.severity.color)
+                        }
+                        .frame(width: 56, height: 56)
+                        .clipShape(Circle())
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(customer.name.isEmpty ? "Khách chưa đặt tên" : customer.name)
+                                .font(.title3.weight(.bold))
+                            if !customer.normalizedPhone.isEmpty {
+                                Text(customer.normalizedPhone)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.blue)
+                            }
+                            if !customer.zaloName.isEmpty {
+                                Text("Zalo: \(customer.zaloName)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        Spacer()
+                        CustomerSeverityBadge(severity: customer.severity)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            ExternalAppsHelper.callPhone(customer.phone)
+                        } label: {
+                            Label("Gọi điện", systemImage: "phone.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .disabled(customer.normalizedPhone.isEmpty)
+
+                        Button {
+                            ExternalAppsHelper.openZalo(phone: customer.phone, customLink: customer.effectiveZaloURL)
+                            store.showToast("Đã copy \(customer.normalizedPhone) & mở Zalo")
+                        } label: {
+                            Label("Tìm Zalo", systemImage: "message.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.blue)
+                        .disabled(customer.effectiveZaloURL.isEmpty)
+
+                        Button {
+                            ExternalAppsHelper.openGoogleMaps(
+                                latitude: customer.latitude,
+                                longitude: customer.longitude,
+                                address: customer.address
+                            )
+                        } label: {
+                            Label("Maps", systemImage: "map.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .disabled(!customer.hasCoordinates && customer.address.isEmpty)
+                    }
+                }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground))
+                .cornerRadius(14)
+
+                // 2. AI Severity Warning & Notes Card
+                if customer.hasWarning {
+                    CustomerWarningBanner(customer: customer)
+                }
+
+                // 3. Address & GPS Card
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Địa chỉ & Tọa độ Google Maps")
+                        .font(.headline)
+                    if !customer.address.isEmpty {
+                        Label(customer.address, systemImage: "house.fill")
+                            .font(.subheadline)
+                    } else {
+                        Text("Chưa có địa chỉ cụ thể")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                    if let coord = customer.coordinateDisplay {
+                        HStack {
+                            Label("Tọa độ GPS: \(coord)", systemImage: "mappin.and.ellipse")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.green)
+                            Spacer()
+                            Button("Copy") {
+                                UIPasteboard.general.string = coord
+                                store.showToast("Đã copy tọa độ GPS")
+                            }
+                            .font(.caption.weight(.bold))
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground))
+                .cornerRadius(14)
+
+                // 4. House Photos Gallery (Hình nhà khách)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label("Hình ảnh nhà khách (\(customer.houseImageLocalPaths.count))", systemImage: "house.and.flag.fill")
+                            .font(.headline)
+                        Spacer()
+                        Menu {
+                            Button {
+                                showHouseCamera = true
+                            } label: {
+                                Label("Chụp ảnh nhà ngay", systemImage: "camera")
+                            }
+                            Button {
+                                showHouseLibrary = true
+                            } label: {
+                                Label("Chọn từ Thư viện", systemImage: "photo.on.rectangle")
+                            }
+                        } label: {
+                            Label("Thêm ảnh", systemImage: "plus.circle.fill")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+
+                    if customer.houseImageLocalPaths.isEmpty {
+                        Text("Chưa có ảnh nhà khách. Chụp mặt tiền nhà hoặc đầu hẻm để các lần giao sau tìm nhà cực nhanh!")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(customer.houseImageLocalPaths, id: \.self) { path in
+                                    if let img = ImageStorageService.shared.loadImage(relativePath: path) {
+                                        Button {
+                                            zoomTitle = "Nhà \(customer.name)"
+                                            zoomImage = img
+                                        } label: {
+                                            Image(uiImage: img)
+                                                .resizable()
+                                                .aspectRatio(contentMode: .fill)
+                                                .frame(width: 120, height: 120)
+                                                .clipped()
+                                                .cornerRadius(12)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground))
+                .cornerRadius(14)
+
+                // 5. Full Order History of this Customer
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Lịch sử đơn hàng (\(customerOrders.count))")
+                            .font(.headline)
+                        Spacer()
+                        Text("Tổng: \(totalSpent.vndFormatted)")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.accentColor)
+                    }
+
+                    if cancelledCount > 0 {
+                        Text("Khách này có \(cancelledCount) đơn bị hủy / hoàn đơn.")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.red)
+                    }
+
+                    if customerOrders.isEmpty {
+                        Text("Chưa có đơn hàng nào liên kết với khách này.")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(.secondarySystemGroupedBackground))
+                            .cornerRadius(12)
+                    } else {
+                        VStack(spacing: 10) {
+                            ForEach(customerOrders) { order in
+                                NavigationLink {
+                                    OrderDetailView(orderId: order.id)
+                                } label: {
+                                    OrderRowCard(order: order, linkedCustomer: customer)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                // Delete Customer
+                Button(role: .destructive) {
+                    showDeleteConfirm = true
+                } label: {
+                    Label("Xóa hồ sơ khách hàng", systemImage: "trash")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+            }
+            .padding(16)
+        }
+        .background(Color(.systemGroupedBackground))
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("Sửa") { showEditSheet = true }
+            }
+        }
+        .sheet(isPresented: $showEditSheet) {
+            CustomerFormView(existingCustomer: customer)
+        }
+        .sheet(isPresented: $showHouseCamera) {
+            ImagePicker(sourceType: .camera) { img in
+                addHousePhoto(img, to: customer)
+            }
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showHouseLibrary) {
+            ImagePicker(sourceType: .photoLibrary) { img in
+                addHousePhoto(img, to: customer)
+            }
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: Binding(
+            get: { zoomImage != nil },
+            set: { if !$0 { zoomImage = nil } }
+        )) {
+            if let img = zoomImage {
+                ZoomableImageView(image: img, title: zoomTitle)
+            }
+        }
+        .confirmationDialog("Xóa khách hàng này? (Các đơn hàng cũ vẫn được giữ lại)", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("Xóa khách hàng", role: .destructive) {
+                store.deleteCustomer(customer)
+                dismiss()
+            }
+            Button("Hủy", role: .cancel) {}
+        }
+    }
+
+    private func addHousePhoto(_ image: UIImage, to customer: Customer) {
+        if let saved = ImageStorageService.shared.saveImage(image, folder: .housePhotos, maxDimension: 1600, quality: 0.78) {
+            var updated = customer
+            updated.houseImageLocalPaths.append(saved)
+            store.saveCustomer(updated)
+            store.showToast("Đã lưu ảnh nhà khách trên máy!")
+        }
+    }
+}

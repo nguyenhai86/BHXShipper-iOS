@@ -1,0 +1,736 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+/// Dữ liệu nháp cho từng đơn được AI bóc tách (hỗ trợ 1 hoặc nhiều đơn trong 1 ảnh, kèm gợi ý tự ghép)
+struct DraftScannedOrder: Identifiable {
+    let id = UUID()
+    var isSelected: Bool = true
+    var sourceType: GeminiImageSourceType
+
+    var invoiceCode: String = ""
+    var deliveryCode: String = ""
+    var deliverySlot: String = ""
+    var summary: String = ""
+    var deliveryTime: Date = Date()
+
+    var orderType: OrderType = .delivery
+    var paymentMethod: PaymentMethod = .cash
+    var shippingFee: Int = 0
+    var totalAmount: Int = 0
+    var collectAmount: Int = 0
+    var transferAmount: Int = 0
+    var pointsUsed: Int = 0
+
+    var customerNameHint: String = ""
+    var customerPhoneHint: String = ""
+    var customerPhoneLast4: String = ""
+    var receiverName: String = ""
+    var receiverPhone: String = ""
+    var deliveryAddress: String = ""
+    var note: String = ""
+    var staffCode: String = ""
+
+    /// Ảnh đã cắt + xoay thẳng đứng (cho hóa đơn giấy)
+    var croppedImage: UIImage? = nil
+    /// Có dùng ảnh cắt hay giữ ảnh gốc
+    var useCroppedImage: Bool = true
+
+    /// Tự động ghép với đơn có sẵn (giữa hóa đơn giấy <-> ảnh chụp màn hình app BHX)
+    var matchedExistingOrderId: String? = nil
+    var matchReason: String? = nil
+    var mergeWithExisting: Bool = false
+
+    /// Cảnh báo trùng hóa đơn giấy
+    var duplicateWarning: String? = nil
+
+    /// Khách hàng khớp trong danh bạ (để bật cảnh báo màu Đỏ / Cam / Xanh ngay khi quét)
+    var matchedCustomerId: String? = nil
+}
+
+struct CashierBreakdownItem: Identifiable {
+    var id: String { cashierName }
+    let cashierName: String
+    let orderCount: Int
+    let totalAmount: Int
+}
+
+@MainActor
+final class AppStore: ObservableObject {
+    @Published var orders: [Order] = []
+    @Published var customers: [Customer] = []
+    @Published var settings: AppSettings = AppSettings.load()
+
+    @Published var isSyncing: Bool = false
+    @Published var lastSyncMessage: String? = nil
+    @Published var toastMessage: String? = nil
+
+    init() {
+        reloadAll()
+    }
+
+    func reloadAll() {
+        orders = DatabaseManager.shared.fetchAllOrders()
+        customers = DatabaseManager.shared.fetchAllCustomers()
+    }
+
+    func updateSettings(_ newSettings: AppSettings) {
+        let syncConfigChanged =
+            settings.cloudSyncEnabled != newSettings.cloudSyncEnabled ||
+            settings.nightSyncEnabled != newSettings.nightSyncEnabled ||
+            settings.nightSyncHour != newSettings.nightSyncHour ||
+            settings.nightSyncMinute != newSettings.nightSyncMinute ||
+            settings.supabaseUrl != newSettings.supabaseUrl
+        settings = newSettings
+        settings.save()
+        if syncConfigChanged {
+            BackgroundSyncManager.shared.scheduleNightSync(settings: settings)
+        }
+    }
+
+    func showToast(_ message: String) {
+        toastMessage = message
+        Task {
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            if self.toastMessage == message {
+                self.toastMessage = nil
+            }
+        }
+    }
+
+    // MARK: - Pending Sync Count
+
+    var pendingSyncCount: Int {
+        let pendingOrders = orders.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
+        let pendingCustomers = customers.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
+        return pendingOrders + pendingCustomers
+    }
+
+    // MARK: - Customer Lookup & Matching
+
+    func customer(forId id: String?) -> Customer? {
+        guard let id = id, !id.isEmpty else { return nil }
+        return customers.first { $0.id == id }
+    }
+
+    /// Tìm khách hàng theo SĐT đủ 10 số, hoặc theo 4 số cuối + tên gợi ý trên bill giấy (VD: A/C Tuyết ***6677)
+    func findMatchingCustomer(phone: String, last4: String, nameHint: String) -> Customer? {
+        let cleanPhone = phone.normalizedVNPhone
+        if cleanPhone.count >= 9 {
+            if let exact = customers.first(where: { $0.normalizedPhone == cleanPhone }) {
+                return exact
+            }
+        }
+
+        let targetLast4 = last4.count == 4 ? last4 : cleanPhone.phoneLast4
+        guard targetLast4.count == 4 else { return nil }
+
+        let candidates = customers.filter { $0.phoneLast4 == targetLast4 }
+        if candidates.count == 1 {
+            return candidates.first
+        }
+        if candidates.count > 1 && !nameHint.isEmpty {
+            let normHint = nameHint.vietnameseNormalized
+                .replacingOccurrences(of: "a/c ", with: "")
+                .replacingOccurrences(of: "anh ", with: "")
+                .replacingOccurrences(of: "chi ", with: "")
+            if let nameMatch = candidates.first(where: {
+                $0.name.vietnameseNormalized.contains(normHint) || normHint.contains($0.name.vietnameseNormalized)
+            }) {
+                return nameMatch
+            }
+        }
+        return candidates.first
+    }
+
+    /// Tạo hoặc cập nhật hồ sơ khách hàng khi có SĐT đủ 10 số từ ảnh chụp màn hình hoặc nhập tay
+    @discardableResult
+    func upsertCustomerFromOrderInfo(
+        name: String,
+        phone: String,
+        address: String
+    ) -> Customer? {
+        let cleanPhone = phone.normalizedVNPhone
+        guard cleanPhone.count >= 9 else { return nil }
+
+        if var existing = customers.first(where: { $0.normalizedPhone == cleanPhone }) {
+            var changed = false
+            if existing.name.isEmpty && !name.isEmpty {
+                existing.name = name
+                changed = true
+            }
+            if existing.address.isEmpty && !address.isEmpty {
+                existing.address = address
+                changed = true
+            }
+            if changed {
+                existing.updatedAt = Date()
+                existing.syncStatus = .pending
+                saveCustomer(existing)
+            }
+            return existing
+        } else {
+            let newCustomer = Customer(
+                name: name.isEmpty ? "Khách \(cleanPhone.phoneLast4)" : name,
+                phone: cleanPhone,
+                zaloLink: "https://zalo.me/\(cleanPhone)",
+                address: address,
+                syncStatus: .pending,
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+            saveCustomer(newCustomer)
+            return newCustomer
+        }
+    }
+
+    func saveCustomer(_ customer: Customer) {
+        var updated = customer
+        updated.phone = updated.phone.normalizedVNPhone
+        if updated.zaloLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !updated.phone.isEmpty {
+            updated.zaloLink = "https://zalo.me/\(updated.phone)"
+        }
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertCustomer(updated)
+        reloadAll()
+
+        // Tự động liên kết các đơn cũ có trùng SĐT hoặc 4 số cuối chưa có customerId
+        linkUnlinkedOrders(for: updated)
+    }
+
+    private func linkUnlinkedOrders(for customer: Customer) {
+        let phone = customer.normalizedPhone
+        let last4 = customer.phoneLast4
+        guard !phone.isEmpty else { return }
+
+        var anyChanged = false
+        for var order in orders where order.customerId == nil {
+            let phoneMatch = (!order.customerPhoneHint.isEmpty && order.customerPhoneHint.normalizedVNPhone == phone)
+            let last4Match = (order.customerPhoneLast4 == last4 && last4.count == 4)
+            if phoneMatch || last4Match {
+                order.customerId = customer.id
+                if order.customerPhoneHint.isEmpty { order.customerPhoneHint = phone }
+                if order.deliveryAddress.isEmpty && !customer.address.isEmpty {
+                    order.deliveryAddress = customer.address
+                }
+                order.updatedAt = Date()
+                order.syncStatus = .pending
+                DatabaseManager.shared.upsertOrder(order)
+                anyChanged = true
+            }
+        }
+        if anyChanged {
+            reloadAll()
+        }
+    }
+
+    func deleteCustomer(_ customer: Customer) {
+        for path in customer.houseImageLocalPaths {
+            ImageStorageService.shared.deleteImage(relativePath: path)
+        }
+        DatabaseManager.shared.deleteCustomer(id: customer.id)
+        reloadAll()
+    }
+
+    func orders(for customer: Customer) -> [Order] {
+        let cleanPhone = customer.normalizedPhone
+        let last4 = customer.phoneLast4
+        return orders.filter { order in
+            if order.customerId == customer.id { return true }
+            if !cleanPhone.isEmpty && order.customerPhoneHint.normalizedVNPhone == cleanPhone { return true }
+            if last4.count == 4 && order.customerPhoneLast4 == last4 && !order.customerNameHint.isEmpty {
+                let cName = customer.name.vietnameseNormalized
+                let oName = order.customerNameHint.vietnameseNormalized
+                    .replacingOccurrences(of: "a/c ", with: "")
+                if !oName.isEmpty && (cName.contains(oName) || oName.contains(cName)) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    // MARK: - Order CRUD & Cashier Handover
+
+    func saveOrder(_ order: Order) {
+        var updated = order
+        updated.invoiceCode = updated.invoiceCode.normalizedOVCode
+        updated.customerPhoneHint = updated.customerPhoneHint.normalizedVNPhone
+        if updated.customerPhoneLast4.isEmpty && !updated.customerPhoneHint.isEmpty {
+            updated.customerPhoneLast4 = updated.customerPhoneHint.phoneLast4
+        }
+        updated.receiverPhone = updated.receiverPhone.normalizedVNPhone
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+
+        // Liên kết khách hàng nếu có SĐT đầy đủ
+        if updated.customerId == nil && updated.customerPhoneHint.count >= 9 {
+            if let linked = upsertCustomerFromOrderInfo(
+                name: updated.customerNameHint,
+                phone: updated.customerPhoneHint,
+                address: updated.deliveryAddress
+            ) {
+                updated.customerId = linked.id
+            }
+        } else if updated.customerId == nil {
+            if let matched = findMatchingCustomer(
+                phone: updated.customerPhoneHint,
+                last4: updated.customerPhoneLast4,
+                nameHint: updated.customerNameHint
+            ) {
+                updated.customerId = matched.id
+            }
+        }
+
+        DatabaseManager.shared.upsertOrder(updated)
+        reloadAll()
+    }
+
+    func deleteOrder(_ order: Order) {
+        ImageStorageService.shared.deleteImage(relativePath: order.localImagePath)
+        DatabaseManager.shared.deleteOrder(id: order.id)
+        reloadAll()
+    }
+
+    /// Giao tiền cho thu ngân (hỗ trợ 1 đơn lẻ hoặc nhiều đơn nộp gộp cùng lúc)
+    /// Tự động khóa thời gian giao tiền = đúng thời điểm cập nhật tên thu ngân!
+    func handoverOrders(orderIds: [String], cashierName: String, customTimestamp: Date = Date()) {
+        let trimmedCashier = cashierName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCashier.isEmpty else { return }
+
+        // Lưu tên thu ngân vào danh sách gợi ý 1 chạm
+        if !settings.savedCashierNames.contains(where: { $0.caseInsensitiveCompare(trimmedCashier) == .orderedSame }) {
+            var newSettings = settings
+            newSettings.savedCashierNames.insert(trimmedCashier, at: 0)
+            updateSettings(newSettings)
+        }
+
+        let now = customTimestamp
+        for id in orderIds {
+            if var order = orders.first(where: { $0.id == id }) {
+                order.cashierName = trimmedCashier
+                order.handoverTime = now
+                order.status = .handedOver
+                order.updatedAt = now
+                order.syncStatus = .pending
+                DatabaseManager.shared.upsertOrder(order)
+            }
+        }
+        reloadAll()
+        showToast("Đã ghi nhận giao tiền cho \(trimmedCashier) lúc \(now.shortTimeVN)")
+    }
+
+    /// Hủy / Hoàn đơn về siêu thị
+    func cancelOrder(_ order: Order, reason: String = "") {
+        var updated = order
+        updated.status = .cancelled
+        if !reason.isEmpty {
+            updated.note = updated.note.isEmpty ? "Hủy: \(reason)" : "\(updated.note)\nHủy: \(reason)"
+        }
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertOrder(updated)
+        reloadAll()
+    }
+
+    // MARK: - 2-Way Auto-Match & Merge Engine (Bill giấy <-> Ảnh chụp màn hình App BHX)
+
+    func buildReviewDrafts(
+        from analysis: GeminiImageAnalysisResult,
+        originalImage: UIImage
+    ) -> [DraftScannedOrder] {
+        var drafts: [DraftScannedOrder] = []
+
+        for item in analysis.items {
+            // Tách chuỗi Mã OV nếu có dạng OV214355611103957_SOOL_127154490310
+            var invCode = (item.invoiceCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var delCode = (item.deliveryCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if invCode.uppercased().contains("_SOOL_") {
+                let parts = invCode.components(separatedBy: "_SOOL_")
+                invCode = parts.first ?? invCode
+                if delCode.isEmpty, parts.count > 1 {
+                    delCode = parts[1]
+                }
+            }
+            invCode = invCode.normalizedOVCode
+
+            let isStorePickup: Bool
+            if let pickup = item.isStorePickup {
+                isStorePickup = pickup
+            } else if let hasShipLine = item.hasShippingFeeLine {
+                isStorePickup = !hasShipLine
+            } else {
+                isStorePickup = false
+            }
+
+            let orderType: OrderType = isStorePickup ? .storePickup : .delivery
+            let totalAmt = item.totalAmount ?? item.collectAmount ?? 0
+            let collectAmt = item.collectAmount ?? totalAmt
+            let transferAmt = item.transferAmount ?? 0
+
+            let paymentMethod: PaymentMethod
+            if item.paymentMethod == PaymentMethod.bankTransferStore.rawValue || (transferAmt > 0 && collectAmt == 0) {
+                paymentMethod = .bankTransferStore
+            } else {
+                paymentMethod = .cash
+            }
+
+            let parsedDate = Date.fromBHXString(item.deliveryTimeText) ?? Date()
+            let cleanPhone = (item.customerPhone ?? "").normalizedVNPhone
+            let last4 = (item.customerPhoneLast4?.filter({ $0.isNumber })).flatMap({ $0.count == 4 ? $0 : nil })
+                ?? (cleanPhone.count >= 4 ? cleanPhone.phoneLast4 : "")
+
+            let custName = (item.customerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            // Cắt & xoay thẳng đứng nếu là hóa đơn giấy
+            let cropped: UIImage?
+            if analysis.sourceType == .receiptPhoto {
+                cropped = ImageStorageService.shared.cropAndRotateReceipt(
+                    from: originalImage,
+                    boundingBox: item.boundingBox,
+                    rotationDegrees: item.rotationDegrees ?? 0
+                )
+            } else {
+                cropped = nil
+            }
+
+            // Tìm đơn có sẵn để tự động so sánh & ghép thông tin
+            let (matchedOrder, reason) = findExistingOrderToMerge(
+                sourceType: analysis.sourceType,
+                invoiceCode: invCode,
+                deliveryCode: delCode,
+                phoneLast4: last4,
+                customerName: custName,
+                collectAmount: collectAmt,
+                deliveryTime: parsedDate
+            )
+
+            // Kiểm tra cảnh báo trùng nếu cả hai đều là hóa đơn giấy có ảnh rồi
+            var dupWarning: String? = nil
+            if let existing = matchedOrder,
+               analysis.sourceType == .receiptPhoto,
+               existing.localImagePath != nil,
+               !invCode.isEmpty {
+                dupWarning = "Hóa đơn \(invCode) đã có trong máy rồi! Kiểm tra tránh lưu trùng."
+            }
+
+            // Tìm khách hàng cũ trong danh bạ để bật cảnh báo màu
+            let matchedCustomer = findMatchingCustomer(phone: cleanPhone, last4: last4, nameHint: custName)
+
+            let draft = DraftScannedOrder(
+                isSelected: dupWarning == nil,
+                sourceType: analysis.sourceType,
+                invoiceCode: invCode,
+                deliveryCode: delCode,
+                deliverySlot: item.deliverySlot ?? "",
+                summary: item.summary ?? "",
+                deliveryTime: parsedDate,
+                orderType: orderType,
+                paymentMethod: paymentMethod,
+                shippingFee: item.shippingFee ?? 0,
+                totalAmount: totalAmt,
+                collectAmount: collectAmt,
+                transferAmount: transferAmt,
+                pointsUsed: item.pointsUsed ?? 0,
+                customerNameHint: custName,
+                customerPhoneHint: cleanPhone,
+                customerPhoneLast4: last4,
+                receiverName: item.receiverName ?? "",
+                receiverPhone: (item.receiverPhone ?? "").normalizedVNPhone,
+                deliveryAddress: item.deliveryAddress ?? "",
+                note: item.note ?? "",
+                staffCode: item.staffCode ?? "",
+                croppedImage: cropped,
+                useCroppedImage: true,
+                matchedExistingOrderId: matchedOrder?.id,
+                matchReason: reason,
+                mergeWithExisting: matchedOrder != nil && dupWarning == nil,
+                duplicateWarning: dupWarning,
+                matchedCustomerId: matchedCustomer?.id
+            )
+            drafts.append(draft)
+        }
+
+        return drafts
+    }
+
+    private func findExistingOrderToMerge(
+        sourceType: GeminiImageSourceType,
+        invoiceCode: String,
+        deliveryCode: String,
+        phoneLast4: String,
+        customerName: String,
+        collectAmount: Int,
+        deliveryTime: Date
+    ) -> (Order?, String?) {
+        // Ưu tiên 1: Khớp chính xác Số CT (OV...)
+        if !invoiceCode.isEmpty {
+            if let exact = orders.first(where: { $0.invoiceCode.normalizedOVCode == invoiceCode }) {
+                return (exact, "Khớp Số CT \(invoiceCode)")
+            }
+        }
+
+        // Ưu tiên 2: Khớp chính xác Mã đơn giao hàng
+        if !deliveryCode.isEmpty {
+            if let exact = orders.first(where: { $0.deliveryCode == deliveryCode }) {
+                return (exact, "Khớp Mã ĐGH \(deliveryCode)")
+            }
+        }
+
+        // Ưu tiên 3: Khớp 4 số cuối SĐT trong vòng 48h (đặc biệt hữu ích khi ghép màn hình Quản lý đơn hàng chưa hiện Mã OV với bill giấy!)
+        if phoneLast4.count == 4 {
+            let candidates = orders.filter { order in
+                let sameLast4 = (order.customerPhoneLast4 == phoneLast4 || order.customerPhoneHint.phoneLast4 == phoneLast4)
+                let within48h = abs(order.deliveryTime.timeIntervalSince(deliveryTime)) <= 48 * 3600
+                // Chỉ ghép 2 chiều (1 bên có ảnh bill, 1 bên chưa có ảnh bill hoặc chưa có mã ĐGH/địa chỉ)
+                let complementary: Bool
+                if sourceType == .appScreenshot {
+                    complementary = (order.deliveryAddress.isEmpty || order.customerPhoneHint.isEmpty || order.deliveryCode.isEmpty)
+                } else {
+                    complementary = (order.localImagePath == nil)
+                }
+                return sameLast4 && within48h && complementary
+            }
+
+            if let best = candidates.first(where: { order in
+                if collectAmount > 0 && order.collectAmount > 0 && abs(order.collectAmount - collectAmount) <= 1000 {
+                    return true
+                }
+                let n1 = order.customerNameHint.vietnameseNormalized
+                let n2 = customerName.vietnameseNormalized
+                if !n1.isEmpty && !n2.isEmpty && (n1.contains(n2) || n2.contains(n1)) {
+                    return true
+                }
+                return false
+            }) ?? candidates.first {
+                return (best, "Khớp 4 số cuối SĐT ***\(phoneLast4)")
+            }
+        }
+
+        return (nil, nil)
+    }
+
+    /// Lưu tất cả đơn đã chọn (tự gộp vào đơn cũ nếu bật mergeWithExisting, hoặc tạo đơn mới)
+    func commitReviewDrafts(_ drafts: [DraftScannedOrder], originalImage: UIImage) -> (savedNew: Int, merged: Int) {
+        let selected = drafts.filter { $0.isSelected }
+        guard !selected.isEmpty else { return (0, 0) }
+
+        let batchId = selected.count > 1 ? UUID().uuidString : nil
+        var originalBatchPath: String? = nil
+        if selected.count > 1 && selected.first?.sourceType == .receiptPhoto {
+            originalBatchPath = ImageStorageService.shared.saveImage(
+                originalImage,
+                folder: .receipts,
+                fileName: "batch_\(batchId ?? UUID().uuidString)",
+                maxDimension: 2000,
+                quality: 0.78
+            )
+        }
+
+        var savedNew = 0
+        var mergedCount = 0
+
+        for draft in selected {
+            // Lưu ảnh hóa đơn giấy đã cắt (nếu là ảnh hóa đơn giấy)
+            var savedReceiptPath: String? = nil
+            if draft.sourceType == .receiptPhoto {
+                let imageToSave = (draft.useCroppedImage ? draft.croppedImage : nil) ?? originalImage
+                savedReceiptPath = ImageStorageService.shared.saveImage(
+                    imageToSave,
+                    folder: .receipts,
+                    fileName: "receipt_\(UUID().uuidString)",
+                    maxDimension: 1800,
+                    quality: 0.82
+                )
+            }
+
+            // Tạo/cập nhật hồ sơ khách hàng nếu có SĐT 10 số
+            var resolvedCustomerId = draft.matchedCustomerId
+            if draft.customerPhoneHint.count >= 9 {
+                if let cust = upsertCustomerFromOrderInfo(
+                    name: draft.customerNameHint,
+                    phone: draft.customerPhoneHint,
+                    address: draft.deliveryAddress
+                ) {
+                    resolvedCustomerId = cust.id
+                }
+            }
+
+            if draft.mergeWithExisting,
+               let existingId = draft.matchedExistingOrderId,
+               var existing = orders.first(where: { $0.id == existingId }) {
+                // SMART MERGE: Kết hợp tinh hoa từ cả 2 nguồn mà không mất dữ liệu
+                if !draft.invoiceCode.isEmpty { existing.invoiceCode = draft.invoiceCode.normalizedOVCode }
+                if !draft.deliveryCode.isEmpty { existing.deliveryCode = draft.deliveryCode }
+                if !draft.deliverySlot.isEmpty { existing.deliverySlot = draft.deliverySlot }
+                if !draft.customerNameHint.isEmpty && (existing.customerNameHint.isEmpty || draft.sourceType == .appScreenshot) {
+                    existing.customerNameHint = draft.customerNameHint
+                }
+                if !draft.customerPhoneHint.isEmpty { existing.customerPhoneHint = draft.customerPhoneHint }
+                if !draft.customerPhoneLast4.isEmpty { existing.customerPhoneLast4 = draft.customerPhoneLast4 }
+                if !draft.receiverName.isEmpty { existing.receiverName = draft.receiverName }
+                if !draft.receiverPhone.isEmpty { existing.receiverPhone = draft.receiverPhone }
+                if !draft.deliveryAddress.isEmpty { existing.deliveryAddress = draft.deliveryAddress }
+                if !draft.note.isEmpty {
+                    existing.note = existing.note.isEmpty ? draft.note : "\(existing.note)\n\(draft.note)"
+                }
+                if let cid = resolvedCustomerId { existing.customerId = cid }
+
+                if draft.sourceType == .receiptPhoto {
+                    // Hóa đơn giấy là nguồn chuẩn cho mặt hàng, ảnh bill, và tiền thu khách hàng
+                    if !draft.summary.isEmpty { existing.summary = draft.summary }
+                    existing.deliveryTime = draft.deliveryTime
+                    existing.orderType = draft.orderType
+                    existing.paymentMethod = draft.paymentMethod
+                    existing.shippingFee = draft.shippingFee
+                    existing.totalAmount = draft.totalAmount
+                    existing.collectAmount = draft.collectAmount
+                    existing.transferAmount = draft.transferAmount
+                    existing.pointsUsed = draft.pointsUsed
+                    if !draft.staffCode.isEmpty { existing.staffCode = draft.staffCode }
+                    if let newImg = savedReceiptPath {
+                        existing.localImagePath = newImg
+                        existing.cloudImageUrl = nil // Cần upload ảnh mới lên Supabase
+                    }
+                    if let bPath = originalBatchPath { existing.originalBatchImagePath = bPath }
+                    existing.ocrStatus = .done
+                    if existing.status != .handedOver && existing.status != .cancelled {
+                        existing.status = Order.defaultStatus(
+                            orderType: existing.orderType,
+                            paymentMethod: existing.paymentMethod,
+                            collectAmount: existing.collectAmount,
+                            cashierName: existing.cashierName
+                        )
+                    }
+                } else {
+                    // Ảnh màn hình app giao hàng
+                    if existing.collectAmount == 0 && draft.collectAmount > 0 {
+                        existing.collectAmount = draft.collectAmount
+                        existing.totalAmount = draft.totalAmount
+                    }
+                }
+
+                existing.updatedAt = Date()
+                existing.syncStatus = .pending
+                DatabaseManager.shared.upsertOrder(existing)
+                mergedCount += 1
+            } else {
+                let status = Order.defaultStatus(
+                    orderType: draft.orderType,
+                    paymentMethod: draft.paymentMethod,
+                    collectAmount: draft.collectAmount
+                )
+                let newOrder = Order(
+                    id: UUID().uuidString,
+                    customerId: resolvedCustomerId,
+                    batchCaptureId: batchId,
+                    orderType: draft.orderType,
+                    paymentMethod: draft.paymentMethod,
+                    status: status,
+                    invoiceCode: draft.invoiceCode.normalizedOVCode,
+                    deliveryCode: draft.deliveryCode,
+                    deliverySlot: draft.deliverySlot,
+                    summary: draft.summary,
+                    deliveryTime: draft.deliveryTime,
+                    shippingFee: draft.shippingFee,
+                    totalAmount: draft.totalAmount,
+                    collectAmount: draft.collectAmount,
+                    transferAmount: draft.transferAmount,
+                    pointsUsed: draft.pointsUsed,
+                    customerNameHint: draft.customerNameHint,
+                    customerPhoneHint: draft.customerPhoneHint,
+                    customerPhoneLast4: draft.customerPhoneLast4,
+                    receiverName: draft.receiverName,
+                    receiverPhone: draft.receiverPhone,
+                    deliveryAddress: draft.deliveryAddress,
+                    cashierName: "",
+                    handoverTime: nil,
+                    localImagePath: savedReceiptPath,
+                    cloudImageUrl: nil,
+                    originalBatchImagePath: originalBatchPath,
+                    ocrStatus: .done,
+                    syncStatus: .pending,
+                    note: draft.note,
+                    staffCode: draft.staffCode,
+                    createdAt: Date(),
+                    updatedAt: Date()
+                )
+                DatabaseManager.shared.upsertOrder(newOrder)
+                savedNew += 1
+            }
+        }
+
+        reloadAll()
+        BackgroundSyncManager.shared.scheduleNightSync(settings: settings)
+        return (savedNew, mergedCount)
+    }
+
+    // MARK: - Analytics for Dashboard
+
+    func orders(on date: Date) -> [Order] {
+        let cal = Calendar.current
+        return orders.filter { cal.isDate($0.deliveryTime, inSameDayAs: date) }
+    }
+
+    func cashierBreakdown(for dayOrders: [Order]) -> [CashierBreakdownItem] {
+        let handedOver = dayOrders.filter { $0.status == .handedOver && !$0.cashierName.isEmpty }
+        let grouped = Dictionary(grouping: handedOver, by: { $0.cashierName })
+        return grouped.map { name, list in
+            CashierBreakdownItem(
+                cashierName: name,
+                orderCount: list.count,
+                totalAmount: list.reduce(0) { $0 + $1.collectAmount }
+            )
+        }.sorted { $0.totalAmount > $1.totalAmount }
+    }
+
+    // MARK: - Sync Orchestration
+
+    func syncNow(silentIfNotConfigured: Bool = false) async {
+        guard settings.isSupabaseConfigured else {
+            if !silentIfNotConfigured {
+                lastSyncMessage = "Chưa bật đồng bộ Supabase trong Cài đặt."
+                showToast("Chưa bật Supabase — dữ liệu đang lưu an toàn trên máy")
+            }
+            return
+        }
+        guard !isSyncing else { return }
+
+        isSyncing = true
+        defer { isSyncing = false }
+
+        let summary = await SupabaseSyncService.shared.syncPending(settings: settings)
+        reloadAll()
+
+        if summary.failedCount == 0 {
+            var updated = settings
+            updated.lastSyncDate = Date()
+            updateSettings(updated)
+            let total = summary.syncedOrders + summary.syncedCustomers
+            lastSyncMessage = total > 0
+                ? "Đã đồng bộ \(summary.syncedOrders) đơn & \(summary.syncedCustomers) khách lên Supabase."
+                : "Tất cả dữ liệu đã đồng bộ mới nhất."
+            if !silentIfNotConfigured {
+                showToast(lastSyncMessage ?? "Đồng bộ xong")
+            }
+        } else {
+            lastSyncMessage = "Đồng bộ \(summary.syncedOrders + summary.syncedCustomers) thành công, \(summary.failedCount) lỗi: \(summary.errorMessage ?? "")"
+            if !silentIfNotConfigured {
+                showToast("Có \(summary.failedCount) mục chưa đồng bộ được, sẽ tự thử lại")
+            }
+        }
+    }
+
+    /// Tự động đồng bộ nhẹ khi mở app / vào nền nếu đang kết nối Wi-Fi và có dữ liệu chờ
+    func triggerIdleWiFiSyncIfEligible() {
+        guard settings.isSupabaseConfigured, pendingSyncCount > 0 else { return }
+        if settings.syncWifiOnly && !BackgroundSyncManager.shared.isOnWiFi {
+            return
+        }
+        Task {
+            await syncNow(silentIfNotConfigured: true)
+        }
+    }
+}

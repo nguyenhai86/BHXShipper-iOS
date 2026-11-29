@@ -1,0 +1,487 @@
+import Foundation
+import UIKit
+
+enum GeminiImageSourceType: String, Codable {
+    case receiptPhoto = "receipt_photo"
+    case appScreenshot = "app_screenshot"
+}
+
+struct GeminiExtractedItem: Codable, Identifiable {
+    var id: String { UUID().uuidString }
+
+    let invoiceCode: String?
+    let deliveryCode: String?
+    let deliverySlot: String?
+    let deliveryTimeText: String?
+    let summary: String?
+    let hasShippingFeeLine: Bool?
+    let isStorePickup: Bool?
+    let shippingFee: Int?
+    let totalAmount: Int?
+    let collectAmount: Int?
+    let transferAmount: Int?
+    let pointsUsed: Int?
+    let paymentMethod: String?
+    let customerName: String?
+    let customerPhone: String?
+    let customerPhoneLast4: String?
+    let receiverName: String?
+    let receiverPhone: String?
+    let deliveryAddress: String?
+    let note: String?
+    let staffCode: String?
+    /// [ymin, xmin, ymax, xmax] thang 0...1000
+    let boundingBox: [Double]?
+    /// Góc cần xoay thêm theo chiều kim đồng hồ (0, 90, 180, 270) để hóa đơn thẳng đứng
+    let rotationDegrees: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case invoiceCode = "invoice_code"
+        case deliveryCode = "delivery_code"
+        case deliverySlot = "delivery_slot"
+        case deliveryTimeText = "delivery_time_text"
+        case summary
+        case hasShippingFeeLine = "has_shipping_fee_line"
+        case isStorePickup = "is_store_pickup"
+        case shippingFee = "shipping_fee"
+        case totalAmount = "total_amount"
+        case collectAmount = "collect_amount"
+        case transferAmount = "transfer_amount"
+        case pointsUsed = "points_used"
+        case paymentMethod = "payment_method"
+        case customerName = "customer_name"
+        case customerPhone = "customer_phone"
+        case customerPhoneLast4 = "customer_phone_last4"
+        case receiverName = "receiver_name"
+        case receiverPhone = "receiver_phone"
+        case deliveryAddress = "delivery_address"
+        case note
+        case staffCode = "staff_code"
+        case boundingBox = "bounding_box"
+        case rotationDegrees = "rotation_degrees"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        invoiceCode = try? c.decodeIfPresent(String.self, forKey: .invoiceCode)
+        deliveryCode = try? c.decodeIfPresent(String.self, forKey: .deliveryCode)
+        deliverySlot = try? c.decodeIfPresent(String.self, forKey: .deliverySlot)
+        deliveryTimeText = try? c.decodeIfPresent(String.self, forKey: .deliveryTimeText)
+        summary = try? c.decodeIfPresent(String.self, forKey: .summary)
+        hasShippingFeeLine = try? c.decodeIfPresent(Bool.self, forKey: .hasShippingFeeLine)
+        isStorePickup = try? c.decodeIfPresent(Bool.self, forKey: .isStorePickup)
+        shippingFee = Self.decodeFlexibleInt(c, forKey: .shippingFee)
+        totalAmount = Self.decodeFlexibleInt(c, forKey: .totalAmount)
+        collectAmount = Self.decodeFlexibleInt(c, forKey: .collectAmount)
+        transferAmount = Self.decodeFlexibleInt(c, forKey: .transferAmount)
+        pointsUsed = Self.decodeFlexibleInt(c, forKey: .pointsUsed)
+        paymentMethod = try? c.decodeIfPresent(String.self, forKey: .paymentMethod)
+        customerName = try? c.decodeIfPresent(String.self, forKey: .customerName)
+        customerPhone = try? c.decodeIfPresent(String.self, forKey: .customerPhone)
+        customerPhoneLast4 = try? c.decodeIfPresent(String.self, forKey: .customerPhoneLast4)
+        receiverName = try? c.decodeIfPresent(String.self, forKey: .receiverName)
+        receiverPhone = try? c.decodeIfPresent(String.self, forKey: .receiverPhone)
+        deliveryAddress = try? c.decodeIfPresent(String.self, forKey: .deliveryAddress)
+        note = try? c.decodeIfPresent(String.self, forKey: .note)
+        staffCode = try? c.decodeIfPresent(String.self, forKey: .staffCode)
+        boundingBox = try? c.decodeIfPresent([Double].self, forKey: .boundingBox)
+        rotationDegrees = Self.decodeFlexibleInt(c, forKey: .rotationDegrees)
+    }
+
+    private static func decodeFlexibleInt(_ container: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys) -> Int? {
+        if let intVal = try? container.decodeIfPresent(Int.self, forKey: key) {
+            return intVal
+        }
+        if let doubleVal = try? container.decodeIfPresent(Double.self, forKey: key) {
+            return Int(doubleVal.rounded())
+        }
+        if let strVal = try? container.decodeIfPresent(String.self, forKey: key) {
+            let digits = strVal.filter { $0.isNumber }
+            return Int(digits)
+        }
+        return nil
+    }
+}
+
+struct GeminiImageAnalysisResult: Codable {
+    let sourceType: GeminiImageSourceType
+    let items: [GeminiExtractedItem]
+
+    enum CodingKeys: String, CodingKey {
+        case sourceType = "source_type"
+        case items
+    }
+}
+
+struct NoteClassificationResult: Codable {
+    let severity: CustomerSeverity
+    let suggestedTags: [String]
+    let shortWarning: String
+
+    enum CodingKeys: String, CodingKey {
+        case severity
+        case suggestedTags = "suggested_tags"
+        case shortWarning = "short_warning"
+    }
+}
+
+enum GeminiError: LocalizedError {
+    case missingApiKey
+    case invalidImage
+    case invalidURL
+    case httpError(Int, String)
+    case emptyResponse
+    case decodingFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingApiKey:
+            return "Chưa nhập Gemini API Key trong Cài đặt."
+        case .invalidImage:
+            return "Không thể xử lý dữ liệu ảnh để gửi AI."
+        case .invalidURL:
+            return "Đường dẫn Gemini API không hợp lệ."
+        case .httpError(let code, let msg):
+            return "Lỗi Gemini API (\(code)): \(msg)"
+        case .emptyResponse:
+            return "Gemini không trả về kết quả."
+        case .decodingFailed(let detail):
+            return "Không đọc được JSON từ Gemini: \(detail)"
+        }
+    }
+}
+
+final class GeminiService {
+    static let shared = GeminiService()
+
+    private init() {}
+
+    // MARK: - 1. Analyze Receipt Photo(s) OR BHX App Screenshot(s)
+
+    func analyzeImage(_ image: UIImage, settings: AppSettings) async throws -> GeminiImageAnalysisResult {
+        let apiKey = settings.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !apiKey.isEmpty else { throw GeminiError.missingApiKey }
+        guard let jpegData = ImageStorageService.shared.prepareJPEGForGemini(image) else {
+            throw GeminiError.invalidImage
+        }
+
+        let base64Image = jpegData.base64EncodedString()
+        let model = settings.activeGeminiModel
+
+        let prompt = """
+        Bạn là hệ thống OCR chuyên trích xuất dữ liệu cho nhân viên giao hàng Bách Hóa Xanh (BHX) tại Việt Nam.
+        Hãy phân tích ảnh này. Ảnh thuộc 1 trong 2 loại:
+        1) "receipt_photo": Ảnh chụp 1 HOẶC NHIỀU tờ hóa đơn giấy "PHIẾU THANH TOÁN BÁCH HÓA XANH" đặt cạnh nhau (có thể bị xoay ngang 90 độ).
+           - Bỏ qua các mảnh giấy hóa đơn thừa bị che khuất/cắt mất ở nền không đọc được mã chứng từ.
+           - Với MỖI hóa đơn đọc được, trích xuất:
+             * invoice_code: Số CT luôn bắt đầu bằng "OV" (VD: "OV214355611103957"). Nếu OCR đọc nhầm "0V" thì sửa thành "OV".
+             * delivery_code: "" (trừ khi in rõ mã đơn giao hàng riêng).
+             * delivery_time_text: Ngày giờ ngay dưới Số CT theo định dạng "dd/MM/yyyy HH:mm" (VD: "27/11/2026 16:23").
+             * staff_code: Mã NV sau "NV:" (VD: "274931").
+             * summary: Tóm tắt ngắn gọn 3-5 mặt hàng chính (VD: "Chuối già, bưởi da xanh, sữa chua, mì chay...").
+             * has_shipping_fee_line: true nếu có BẤT KỲ dòng nào chứa "phí giao hàng" (bao gồm cả "phí giao hàng siêu tốc 15.000/19.000" LẪN "quà tặng: phí giao hàng (khung dài 4h / khung ngắn 30 phút / tiết kiệm 24h) = 0"). Nếu KHÔNG có dòng phí giao hàng nào -> false.
+             * is_store_pickup: true nếu has_shipping_fee_line == false; ngược lại false.
+             * delivery_slot: Tên khung giao nếu có (VD: "Siêu tốc", "Khung dài 4h", "Khung ngắn 30 phút", "Tiết kiệm 24h").
+             * shipping_fee: Số tiền phí giao hàng (số nguyên VNĐ, VD 15000 hoặc 0).
+             * total_amount: Số tiền ở dòng "Tổng tiền:" (số nguyên VNĐ, VD 469500).
+             * points_used: Số tiền ở dòng "Điểm sử dụng:" (số nguyên VNĐ, mặc định 0).
+             * transfer_amount: Số tiền ở dòng "Chuyển khoản" (số nguyên VNĐ, mặc định 0).
+             * collect_amount: Số tiền ở dòng "Tổng tiền thu khách hàng:" (số nguyên VNĐ, VD 10000 hoặc 0 hoặc 101000). Nếu hóa đơn không có dòng "Tổng tiền thu khách hàng:" (đơn mua trực tiếp tại siêu thị), lấy theo dòng "Tiền mặt làm tròn" (hoặc total_amount).
+             * payment_method: "CHUYEN_KHOAN_ST" nếu có dòng "Chuyển khoản" và collect_amount == 0; ngược lại "TIEN_MAT".
+             * customer_name: Tên khách từ dòng cuối "Hóa đơn tích điểm cho A/C <Tên> ***<4 số>" (VD: "A/C Hồng").
+             * customer_phone: "" (vì bill giấy che 6 số đầu).
+             * customer_phone_last4: 4 chữ số cuối sau dấu *** (VD: "0004", "6677").
+             * bounding_box: Khung bao chính xác của TỜ HÓA ĐƠN NÀY dạng [ymin, xmin, ymax, xmax] chuẩn hóa từ 0 đến 1000 (trọn vẹn tờ giấy trắng từ trên xuống dưới).
+             * rotation_degrees: Số độ cần xoay thêm theo chiều kim đồng hồ (0, 90, 180, hoặc 270) để tờ hóa đơn dựng thẳng đứng đọc xuôi bình thường (VD nếu đầu hóa đơn đang quay sang phải thì cần xoay 270 độ; đầu quay sang trái cần xoay 90 độ; thẳng đứng rồi thì 0).
+
+        2) "app_screenshot": Ảnh chụp màn hình App giao hàng nội bộ Bách Hóa Xanh ("Giao hàng" hoặc "Quản lý đơn hàng"), có thể chứa 1 HOẶC NHIỀU thẻ đơn hàng.
+           - Với MỖI thẻ đơn hàng nhìn thấy trong ảnh:
+             * Nếu có dòng "Mã OV:" dạng "OV214355611103957_SOOL_127154490310": tách phần trước "_SOOL_" làm invoice_code ("OV214355611103957") và phần sau "_SOOL_" làm delivery_code ("127154490310").
+             * Nếu không có Mã OV (như màn hình Quản lý đơn hàng): lấy dãy số xanh lớn ở góc thẻ làm delivery_code (VD: "126966057211"), invoice_code = "".
+             * delivery_slot: Dòng mốc giao (VD: "Hôm nay 12:00 - 16:00", "Trước 14:44 24/11/2026", "Hôm nay 07:00 - 08:00").
+             * is_store_pickup: true nếu có chữ "nhận tại siêu thị" hoặc icon ngôi nhà siêu thị; ngược lại false.
+             * has_shipping_fee_line: !is_store_pickup.
+             * customer_name: Giá trị sau "Tên khách hàng:". NẾU bị che bởi biểu tượng con mắt gạch chéo -> trả về "". TUYỆT ĐỐI KHÔNG BỊA DỮ LIỆU.
+             * customer_phone: Giá trị sau "Số điện thoại:" (chỉ chữ số, VD "0703070004"). Nếu bị che mắt -> "".
+             * customer_phone_last4: 4 số cuối của customer_phone nếu có, ngược lại "".
+             * receiver_name: Giá trị sau "Tên người nhận:" (nếu có và không bị che mắt).
+             * receiver_phone: Giá trị sau "Số điện thoại người nhận:" (nếu có và không bị che mắt).
+             * delivery_address: Giá trị sau "Địa chỉ:" (nếu có và không bị che mắt).
+             * collect_amount: Số tiền ở "Tổng tiền phải thu:" nếu có (VD 601500), nếu không hiển thị thì null.
+             * total_amount: giống collect_amount nếu có, không thì null.
+             * note: Giá trị sau "Ghi chú:" nếu có.
+             * bounding_box: null, rotation_degrees: 0.
+
+        Trả về DUY NHẤT 1 JSON hợp lệ đúng cấu trúc sau (không thêm markdown ```json):
+        {
+          "source_type": "receipt_photo" | "app_screenshot",
+          "items": [
+            {
+              "invoice_code": "OV...",
+              "delivery_code": "",
+              "delivery_slot": "",
+              "delivery_time_text": "",
+              "summary": "",
+              "has_shipping_fee_line": true,
+              "is_store_pickup": false,
+              "shipping_fee": 0,
+              "total_amount": 0,
+              "collect_amount": 0,
+              "transfer_amount": 0,
+              "points_used": 0,
+              "payment_method": "TIEN_MAT",
+              "customer_name": "",
+              "customer_phone": "",
+              "customer_phone_last4": "",
+              "receiver_name": "",
+              "receiver_phone": "",
+              "delivery_address": "",
+              "note": "",
+              "staff_code": "",
+              "bounding_box": [0, 0, 1000, 1000],
+              "rotation_degrees": 0
+            }
+          ]
+        }
+        """
+
+        let body: [String: Any] = [
+            "contents": [
+                [
+                    "parts": [
+                        ["text": prompt],
+                        [
+                            "inline_data": [
+                                "mime_type": "image/jpeg",
+                                "data": base64Image
+                            ]
+                        ]
+                    ]
+                ]
+            ],
+            "generationConfig": [
+                "temperature": 0.1,
+                "responseMimeType": "application/json"
+            ]
+        ]
+
+        let text = try await sendGeminiRequest(model: model, apiKey: apiKey, body: body)
+        let cleaned = stripMarkdownCodeFences(text)
+        guard let data = cleaned.data(using: .utf8) else {
+            throw GeminiError.decodingFailed("UTF-8 conversion error")
+        }
+        do {
+            return try JSONDecoder().decode(GeminiImageAnalysisResult.self, from: data)
+        } catch {
+            throw GeminiError.decodingFailed("\(error.localizedDescription)\nRaw: \(cleaned.prefix(300))")
+        }
+    }
+
+    // MARK: - 2. Auto Classify Customer Note (Offline Instant + Gemini Semantic)
+
+    /// Phân tích tức thì trên máy (0ms, chạy offline hoàn hảo)
+    func classifyCustomerNoteOffline(_ note: String) -> NoteClassificationResult {
+        let norm = note.vietnameseNormalized
+        guard !norm.isEmpty else {
+            return NoteClassificationResult(severity: .neutral, suggestedTags: [], shortWarning: "")
+        }
+
+        var tags: [String] = []
+        var scoreRed = 0
+        var scoreAmber = 0
+        var scoreGreen = 0
+
+        let redKeywords: [(String, String?)] = [
+            ("bung hang", "Hay bùng hàng"),
+            ("bom hang", "Hay bùng hàng"),
+            ("hay bom", "Hay bùng hàng"),
+            ("hay bung", "Hay bùng hàng"),
+            ("khong nhan", "Hay bùng hàng"),
+            ("huy don", "Hay bùng hàng"),
+            ("tat may", "Hay bùng hàng"),
+            ("chan so", "Hay bùng hàng"),
+            ("cho du", "Nhà chó dữ"),
+            ("cho can", "Nhà chó dữ"),
+            ("chui", "Khó tính"),
+            ("coc can", "Khó tính"),
+            ("quat", "Khó tính"),
+            ("lua dao", "Hay bùng hàng")
+        ]
+
+        let amberKeywords: [(String, String?)] = [
+            ("kho tinh", "Khó tính"),
+            ("bo boc", "Yêu cầu bỏ bọc"),
+            ("them boc", "Yêu cầu bỏ bọc"),
+            ("tui ni long", "Yêu cầu bỏ bọc"),
+            ("goi truoc", "Gọi trước khi giao"),
+            ("kiem hang", "Kiểm hàng kỹ"),
+            ("soi ky", "Kiểm hàng kỹ"),
+            ("gio hanh chinh", "Giao giờ hành chính"),
+            ("khong goi trua", "Gọi trước khi giao"),
+            ("hem sau", nil),
+            ("kho tim", nil),
+            ("doi lau", "Khó tính"),
+            ("nhay cam", "Khó tính")
+        ]
+
+        let greenKeywords: [(String, String?)] = [
+            ("de tinh", "Dễ tính"),
+            ("khach quen", "Khách quen"),
+            ("than thien", "Dễ tính"),
+            ("hay bo", "Khách quen"),
+            ("bo them", "Khách quen"),
+            ("chuyen khoan nhanh", "Hay chuyển khoản"),
+            ("hay chuyen khoan", "Hay chuyển khoản"),
+            ("de truoc cua", "Dễ tính"),
+            ("vui ve", "Dễ tính")
+        ]
+
+        for (kw, tag) in redKeywords where norm.contains(kw) {
+            scoreRed += 1
+            if let tag = tag, !tags.contains(tag) { tags.append(tag) }
+        }
+        for (kw, tag) in amberKeywords where norm.contains(kw) {
+            scoreAmber += 1
+            if let tag = tag, !tags.contains(tag) { tags.append(tag) }
+        }
+        for (kw, tag) in greenKeywords where norm.contains(kw) {
+            scoreGreen += 1
+            if let tag = tag, !tags.contains(tag) { tags.append(tag) }
+        }
+
+        let severity: CustomerSeverity
+        if scoreRed > 0 {
+            severity = .red
+        } else if scoreAmber > 0 {
+            severity = .amber
+        } else if scoreGreen > 0 {
+            severity = .green
+        } else {
+            severity = .amber // Có ghi chú nhưng chưa khớp từ khóa -> mặc định cần chú ý nhẹ
+        }
+
+        let shortWarning = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        return NoteClassificationResult(severity: severity, suggestedTags: tags, shortWarning: shortWarning)
+    }
+
+    /// Phân tích ngữ nghĩa bằng Gemini AI (tự động fallback về bản offline nếu không có mạng / API key)
+    func classifyCustomerNoteAI(_ note: String, settings: AppSettings) async -> NoteClassificationResult {
+        let offline = classifyCustomerNoteOffline(note)
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, settings.isGeminiConfigured else {
+            return offline
+        }
+
+        let prompt = """
+        Bạn là trợ lý cho nhân viên giao hàng Bách Hóa Xanh. Hãy đọc ghi chú lưu ý về khách hàng sau và đánh giá mức độ màu cảnh báo:
+        Ghi chú: "\(trimmed)"
+
+        Quy tắc chọn "severity":
+        - "red": Rủi ro cao (hay bùng/bom hàng, đặt không nhận, tắt máy, hủy ngang, thái độ gắt/chửi bới, nhà chó dữ nguy hiểm).
+        - "amber": Cần chú ý khi giao (khách khó tính, yêu cầu bỏ bọc/túi, kiểm hàng kỹ, yêu cầu giờ giao cụ thể, gọi trước, hẻm khó tìm).
+        - "green": Khách tốt (khách quen, dễ tính, vui vẻ, hay bo, chuyển khoản nhanh).
+        - "neutral": Thông tin bình thường không mang tính cảnh báo hay khen.
+
+        Trả về DUY NHẤT JSON:
+        {
+          "severity": "red" | "amber" | "green" | "neutral",
+          "suggested_tags": ["tối đa 3 nhãn ngắn tiếng Việt, VD: Hay bùng hàng, Yêu cầu bỏ bọc, Khó tính, Dễ tính..."],
+          "short_warning": "Tóm tắt cảnh báo/lưu ý trong tối đa 8 từ tiếng Việt"
+        }
+        """
+
+        let body: [String: Any] = [
+            "contents": [["parts": [["text": prompt]]]],
+            "generationConfig": [
+                "temperature": 0.1,
+                "responseMimeType": "application/json"
+            ]
+        ]
+
+        do {
+            let text = try await sendGeminiRequest(
+                model: settings.activeGeminiModel,
+                apiKey: settings.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                body: body
+            )
+            let cleaned = stripMarkdownCodeFences(text)
+            if let data = cleaned.data(using: .utf8),
+               let parsed = try? JSONDecoder().decode(NoteClassificationResult.self, from: data) {
+                return parsed
+            }
+        } catch {
+            print("[GeminiService] Note classify fallback to offline: \(error.localizedDescription)")
+        }
+        return offline
+    }
+
+    // MARK: - 3. Test API Key
+
+    func testConnection(settings: AppSettings) async -> Result<String, Error> {
+        let apiKey = settings.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !apiKey.isEmpty else { return .failure(GeminiError.missingApiKey) }
+
+        let body: [String: Any] = [
+            "contents": [["parts": [["text": "Trả lời ngắn gọn 2 từ: OK BHX"]]]],
+            "generationConfig": ["maxOutputTokens": 16]
+        ]
+        do {
+            let reply = try await sendGeminiRequest(model: settings.activeGeminiModel, apiKey: apiKey, body: body)
+            return .success("Kết nối thành công (\(settings.activeGeminiModel)): \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    // MARK: - Networking Helper
+
+    private func sendGeminiRequest(model: String, apiKey: String, body: [String: Any]) async throws -> String {
+        let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(apiKey)"
+        guard let url = URL(string: endpoint) else { throw GeminiError.invalidURL }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 45
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw GeminiError.emptyResponse
+        }
+
+        if !(200...299).contains(http.statusCode) {
+            let msg = String(data: data, encoding: .utf8) ?? "Unknown error"
+            throw GeminiError.httpError(http.statusCode, String(msg.prefix(240)))
+        }
+
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let candidates = json["candidates"] as? [[String: Any]],
+              let first = candidates.first,
+              let content = first["content"] as? [String: Any],
+              let parts = content["parts"] as? [[String: Any]],
+              let text = parts.compactMap({ $0["text"] as? String }).joined().nilIfEmpty else {
+            throw GeminiError.emptyResponse
+        }
+        return text
+    }
+
+    private func stripMarkdownCodeFences(_ input: String) -> String {
+        var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("```json") {
+            s = String(s.dropFirst(7))
+        } else if s.hasPrefix("```") {
+            s = String(s.dropFirst(3))
+        }
+        if s.hasSuffix("```") {
+            s = String(s.dropLast(3))
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        self.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self
+    }
+}
