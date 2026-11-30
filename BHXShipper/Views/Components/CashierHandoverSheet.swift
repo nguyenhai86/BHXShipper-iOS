@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Popup Giao tiền cho thu ngân (dùng chung cho nộp 1 đơn lẻ hoặc nộp gộp nhiều đơn)
-/// Thời gian giao tiền tự động khóa theo đúng thời điểm bấm Xác nhận!
+/// Popup Giao tiền thu ngân / Đưa két siêu gọn (2 chạm):
+/// - Hiện ngay Tổng tiền lớn + Chọn 1 chạm ("Đưa két" / Thu ngân quen) + Ghép ảnh (1, 2, 3...)
+/// - Tự động khóa Thời gian giao tiền = thời điểm bấm Xác nhận
 struct CashierHandoverSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -11,149 +12,137 @@ struct CashierHandoverSheet: View {
 
     @State private var cashierName: String = ""
     @State private var showCollagePreview: Bool = false
-    @State private var didConfirmHandover: Bool = false
 
     private var totalCash: Int {
         ordersToHandover.reduce(0) { $0 + $1.collectAmount }
     }
 
+    private var quickCashierOptions: [String] {
+        var list = ["Đưa két"]
+        for name in store.settings.savedCashierNames where name.caseInsensitiveCompare("Đưa két") != .orderedSame {
+            list.append(name)
+        }
+        return list
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Tóm tắt bàn giao tiền") {
-                    HStack {
-                        Text("Số lượng đơn")
-                        Spacer()
-                        Text("\(ordersToHandover.count) đơn")
-                            .fontWeight(.semibold)
-                    }
-                    HStack {
-                        Text("Tổng tiền giao thu ngân")
-                        Spacer()
-                        Text(totalCash.vndFormatted)
-                            .font(.title3.weight(.bold))
-                            .foregroundColor(.orange)
-                    }
-                    HStack {
-                        Text("Thời gian giao tiền")
-                        Spacer()
-                        Text("Tự động ghi lúc bấm Xác nhận")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-
-                Section("Tên thu ngân nhận tiền") {
-                    TextField("Nhập tên thu ngân (VD: Chị Lan)", text: $cashierName)
-                        .textInputAutocapitalization(.words)
-
-                    if !store.settings.savedCashierNames.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Chọn nhanh thu ngân đã giao trước đó:")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(store.settings.savedCashierNames, id: \.self) { name in
-                                        Button {
-                                            cashierName = name
-                                        } label: {
-                                            Text(name)
-                                                .font(.subheadline.weight(.medium))
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 7)
-                                                .background(
-                                                    cashierName.caseInsensitiveCompare(name) == .orderedSame
-                                                    ? Color.accentColor
-                                                    : Color(.secondarySystemBackground)
-                                                )
-                                                .foregroundColor(
-                                                    cashierName.caseInsensitiveCompare(name) == .orderedSame
-                                                    ? .white
-                                                    : .primary
-                                                )
-                                                .clipShape(Capsule())
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
-
-                Section("Tổng hợp hình hóa đơn nộp gộp") {
-                    Button {
-                        showCollagePreview = true
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "photo.stack.fill")
-                                .foregroundColor(.accentColor)
+            VStack(spacing: 0) {
+                Form {
+                    // 1. Prominent Amount + Quick 1-Tap Cashier / Safe Selector
+                    Section {
+                        HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Ghép ảnh \(ordersToHandover.count) hóa đơn (đánh số 1, 2, 3...)")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(.primary)
-                                Text("Tải xuống 1 click về Ảnh iPhone hoặc gửi Zalo thu ngân")
+                                Text("Tổng tiền giao (\(ordersToHandover.count) đơn)")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
+                                Text(totalCash.vndFormatted)
+                                    .font(.title.weight(.bold))
+                                    .foregroundColor(.orange)
                             }
                             Spacer()
-                            Image(systemName: "arrow.down.circle.fill")
-                                .foregroundColor(.accentColor)
+                            Button {
+                                showCollagePreview = true
+                            } label: {
+                                Label("Ghép ảnh", systemImage: "photo.stack")
+                                    .font(.caption.weight(.bold))
+                            }
+                            .buttonStyle(.bordered)
+                        }
+
+                        TextField("Nhập tên thu ngân hoặc chọn Đưa két", text: $cashierName)
+                            .textInputAutocapitalization(.words)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(quickCashierOptions, id: \.self) { name in
+                                    let selected = cashierName.caseInsensitiveCompare(name) == .orderedSame
+                                    Button {
+                                        cashierName = name
+                                    } label: {
+                                        Text(name)
+                                            .font(.subheadline.weight(.medium))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(selected ? Color.accentColor : Color(.secondarySystemBackground))
+                                            .foregroundColor(selected ? .white : .primary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    } footer: {
+                        Text("Thời gian giao tiền sẽ tự động lưu theo đúng lúc bạn bấm Xác nhận.")
+                    }
+
+                    // 2. Compact 1-line numbered list (1, 2, 3...)
+                    Section("Danh sách đơn (\(ordersToHandover.count))") {
+                        ForEach(Array(ordersToHandover.enumerated()), id: \.element.id) { idx, order in
+                            HStack(spacing: 8) {
+                                Text("\(idx + 1)")
+                                    .font(.caption2.weight(.bold))
+                                    .frame(width: 22, height: 22)
+                                    .background(Color.orange.opacity(0.16))
+                                    .foregroundColor(.orange)
+                                    .clipShape(Circle())
+
+                                Text(order.invoiceCode.isEmpty ? (order.deliveryCode.isEmpty ? "Đơn #\(idx + 1)" : order.deliveryCode) : order.invoiceCode)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+
+                                if order.paymentMethod == .bankTransferShipper {
+                                    Text("CK cá nhân")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(.purple)
+                                }
+
+                                Spacer()
+
+                                Text(order.collectAmount.vndFormatted)
+                                    .font(.subheadline.weight(.bold))
+                            }
                         }
                     }
                 }
 
-                Section("Danh sách đơn bàn giao") {
-                    ForEach(Array(ordersToHandover.enumerated()), id: \.element.id) { index, order in
-                        HStack {
-                            Text("#\(index + 1)")
-                                .font(.caption.weight(.bold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color.orange.opacity(0.16))
-                                .foregroundColor(.orange)
-                                .clipShape(Capsule())
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(order.invoiceCode.isEmpty ? (order.deliveryCode.isEmpty ? "Đơn không mã" : order.deliveryCode) : order.invoiceCode)
-                                    .font(.subheadline.weight(.semibold))
-                                if !order.customerNameHint.isEmpty {
-                                    Text(order.customerNameHint)
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                            Spacer()
-                            Text(order.collectAmount.vndFormatted)
-                                .font(.subheadline.weight(.bold))
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Giao tiền thu ngân")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Hủy") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Xác nhận giao") {
+                // Sticky Confirm Button
+                VStack {
+                    Button {
                         store.handoverOrders(
                             orderIds: ordersToHandover.map { $0.id },
                             cashierName: cashierName
                         )
                         onCompleted?()
                         dismiss()
+                    } label: {
+                        let target = cashierName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Text(target.isEmpty ? "Chọn hoặc nhập tên thu ngân" : "Xác nhận \(totalCash.vndFormatted) → \(target)")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(target.isEmpty ? Color.gray : Color.orange)
+                            .foregroundColor(.white)
+                            .cornerRadius(14)
                     }
-                    .fontWeight(.bold)
                     .disabled(cashierName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color(.systemBackground).shadow(color: .black.opacity(0.08), radius: 5, y: -2))
+            }
+            .navigationTitle("Giao tiền / Đưa két")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
                 }
             }
             .sheet(isPresented: $showCollagePreview) {
                 ReceiptCollageSheet(
                     orders: ordersToHandover,
-                    title: "NỘP GỘP HÓA ĐƠN BHX — \(Date().shortDateVN)",
+                    title: "NỘP GỘP \(Date().shortDateVN)",
                     cashierName: cashierName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : cashierName,
                     allowScopeFilter: false
                 )

@@ -1,6 +1,8 @@
 import SwiftUI
 import UIKit
 
+/// Màn hình Cài đặt gọn 3 khối chính (Gemini AI, Supabase Cloud, Bộ nhớ & Dữ liệu)
+/// Các tùy chọn ít dùng được gom sạch vào màn hình con "Cài đặt đồng bộ nâng cao"
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
 
@@ -10,31 +12,27 @@ struct SettingsView: View {
     @State private var isTestingGemini = false
     @State private var geminiTestResult: String? = nil
 
-    @State private var isTestingSupabase = false
-    @State private var supabaseTestResult: String? = nil
-
-    @State private var showSQLSheet = false
-    @State private var newCashierName = ""
+    @State private var cleanupAgeDays: Int = 0
+    @State private var showCleanupConfirm = false
+    @State private var storageRefreshTick: Int = 0
     @State private var exportFileURL: URL? = nil
 
     var body: some View {
         NavigationStack {
             Form {
-                // 1. Gemini AI Section
+                // 1. Gemini AI
                 Section {
                     HStack {
                         if showGeminiKey {
-                            TextField("Dán Gemini API Key (bắt đầu bằng AIza...)", text: $draftSettings.geminiApiKey)
+                            TextField("Gemini API Key (AIza...)", text: $draftSettings.geminiApiKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         } else {
-                            SecureField("Dán Gemini API Key (bắt đầu bằng AIza...)", text: $draftSettings.geminiApiKey)
+                            SecureField("Gemini API Key (AIza...)", text: $draftSettings.geminiApiKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
-                        Button {
-                            showGeminiKey.toggle()
-                        } label: {
+                        Button { showGeminiKey.toggle() } label: {
                             Image(systemName: showGeminiKey ? "eye.slash" : "eye")
                                 .foregroundColor(.secondary)
                         }
@@ -43,7 +41,7 @@ struct SettingsView: View {
 
                     let cleanKey = draftSettings.geminiApiKey.components(separatedBy: .whitespacesAndNewlines).joined()
                     if !cleanKey.isEmpty && !cleanKey.hasPrefix("AIza") {
-                        Text("Lưu ý: API Key từ Google AI Studio thường bắt đầu bằng 'AIza...'. Hãy kiểm tra tránh dán nhầm chữ khác vào ô API Key.")
+                        Text("API Key Google AI Studio chuẩn bắt đầu bằng 'AIza...'.")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }
@@ -55,7 +53,7 @@ struct SettingsView: View {
                     }
 
                     if draftSettings.geminiModel == GeminiModelOption.custom.rawValue {
-                        TextField("Nhập tên model (VD: gemini-3.8-flash)", text: $draftSettings.customGeminiModel)
+                        TextField("Tên model (VD: gemini-3.8-flash)", text: $draftSettings.customGeminiModel)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
@@ -66,10 +64,10 @@ struct SettingsView: View {
                     } label: {
                         HStack {
                             if isTestingGemini { ProgressView() }
-                            Text("Kiểm tra kết nối Gemini API")
+                            Text("Kiểm tra kết nối Gemini")
                         }
                     }
-                    .disabled(draftSettings.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isTestingGemini)
+                    .disabled(cleanKey.isEmpty || isTestingGemini)
 
                     if let msg = geminiTestResult {
                         Text(msg)
@@ -77,79 +75,35 @@ struct SettingsView: View {
                             .foregroundColor(msg.contains("thành công") ? .green : .red)
                     }
                 } header: {
-                    Text("Trí tuệ nhân tạo Gemini API")
-                } footer: {
-                    Text("Khuyên dùng Gemini 3.8 Flash: miễn phí trên Google AI Studio (aistudio.google.com), 15 đơn/ngày rất dư dả token, cắt & đọc hóa đơn BHX trong 1–3 giây.")
+                    Text("Gemini AI")
                 }
 
-                // 2. Supabase Cloud Sync Section (Bật sau khi sẵn sàng)
+                // 2. Supabase Cloud (gọn, đẩy tùy chọn kỹ thuật vào màn hình con)
                 Section {
-                    Toggle("Bật đồng bộ Cloud (Supabase)", isOn: $draftSettings.cloudSyncEnabled)
+                    Toggle("Đồng bộ Cloud (Supabase)", isOn: $draftSettings.cloudSyncEnabled)
 
                     if draftSettings.cloudSyncEnabled {
-                        TextField("Supabase Project URL (https://xxx.supabase.co)", text: $draftSettings.supabaseUrl)
+                        TextField("Project URL (https://xxx.supabase.co)", text: $draftSettings.supabaseUrl)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
 
                         HStack {
                             if showSupabaseKey {
-                                TextField("Publishable Key (sb_publishable_...) hoặc Anon Key", text: $draftSettings.supabaseAnonKey)
+                                TextField("Publishable Key (sb_publishable_...)", text: $draftSettings.supabaseAnonKey)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                             } else {
-                                SecureField("Publishable Key (sb_publishable_...) hoặc Anon Key", text: $draftSettings.supabaseAnonKey)
+                                SecureField("Publishable Key (sb_publishable_...)", text: $draftSettings.supabaseAnonKey)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                             }
-                            Button {
-                                showSupabaseKey.toggle()
-                            } label: {
+                            Button { showSupabaseKey.toggle() } label: {
                                 Image(systemName: showSupabaseKey ? "eye.slash" : "eye")
                                     .foregroundColor(.secondary)
                             }
                             .buttonStyle(.plain)
                         }
-
-                        Toggle("Chỉ đồng bộ khi có Wi-Fi", isOn: $draftSettings.syncWifiOnly)
-                        Toggle("Tự chạy ngầm vào ban khuya (iOS BGTask)", isOn: $draftSettings.nightSyncEnabled)
-
-                        if draftSettings.nightSyncEnabled {
-                            Stepper(
-                                "Giờ đồng bộ khuya: \(String(format: "%02d:%02d", draftSettings.nightSyncHour, draftSettings.nightSyncMinute))",
-                                value: $draftSettings.nightSyncHour,
-                                in: 0...23
-                            )
-                        }
-
-                        HStack {
-                            Text("Đang chờ đồng bộ")
-                            Spacer()
-                            Text("\(store.pendingSyncCount) mục")
-                                .fontWeight(.bold)
-                                .foregroundColor(store.pendingSyncCount > 0 ? .orange : .green)
-                        }
-
-                        if let lastSync = store.settings.lastSyncDate {
-                            HStack {
-                                Text("Lần đồng bộ gần nhất")
-                                Spacer()
-                                Text(lastSync.shortDateTimeVN)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-
-                        Button {
-                            saveSettings()
-                            testSupabase()
-                        } label: {
-                            HStack {
-                                if isTestingSupabase { ProgressView() }
-                                Text("Kiểm tra kết nối Supabase")
-                            }
-                        }
-                        .disabled(isTestingSupabase)
 
                         Button {
                             saveSettings()
@@ -157,7 +111,7 @@ struct SettingsView: View {
                         } label: {
                             HStack {
                                 if store.isSyncing { ProgressView() }
-                                Label("Cập nhật ngay lên Supabase (\(store.pendingSyncCount) mục)", systemImage: "icloud.and.arrow.up")
+                                Label("Cập nhật lên Cloud (\(store.pendingSyncCount) mục)", systemImage: "icloud.and.arrow.up")
                                     .fontWeight(.semibold)
                             }
                         }
@@ -165,86 +119,78 @@ struct SettingsView: View {
 
                         Button {
                             saveSettings()
-                            Task { await store.forceResyncAll() }
+                            Task { await store.pullFromCloud() }
                         } label: {
-                            Label("Đẩy cập nhật lại toàn bộ dữ liệu", systemImage: "arrow.clockwise.icloud")
-                                .font(.subheadline)
+                            Label("Tải / Khôi phục từ Cloud về máy", systemImage: "icloud.and.arrow.down")
+                                .foregroundColor(.blue)
                         }
                         .disabled(store.isSyncing)
 
-                        if let msg = supabaseTestResult ?? store.lastSyncMessage {
+                        if let msg = store.lastSyncMessage {
                             Text(msg)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
-                    }
 
-                    Button("Xem & Copy SQL tạo bảng Supabase") {
-                        showSQLSheet = true
-                    }
-                    .font(.subheadline)
-                } header: {
-                    Text("Lưu trữ Cloud (Supabase)")
-                } footer: {
-                    Text("Mọi đơn hàng & ảnh luôn lưu tức thì trên iPhone trước để đảm bảo tốc độ chụp nhanh nhất. Khi bật Supabase, dữ liệu sẽ tự đồng bộ chạy ngầm khi rảnh (Wi-Fi) hoặc vào ban khuya.")
-                }
-
-                // 3. Saved Cashier Names
-                Section("Danh sách Thu ngân hay giao tiền") {
-                    HStack {
-                        TextField("Thêm tên thu ngân...", text: $newCashierName)
-                        Button("Thêm") {
-                            let trimmed = newCashierName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty && !draftSettings.savedCashierNames.contains(trimmed) {
-                                draftSettings.savedCashierNames.append(trimmed)
-                                saveSettings()
-                                newCashierName = ""
-                            }
+                        NavigationLink("Cài đặt đồng bộ nâng cao") {
+                            AdvancedSyncSettingsView(draftSettings: $draftSettings, onSave: saveSettings)
                         }
-                        .disabled(newCashierName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-
-                    ForEach(draftSettings.savedCashierNames, id: \.self) { name in
-                        Text(name)
-                    }
-                    .onDelete { idx in
-                        draftSettings.savedCashierNames.remove(atOffsets: idx)
-                        saveSettings()
-                    }
+                } header: {
+                    Text("Supabase Cloud")
                 }
 
-                // 4. Local Backup
-                Section("Sao lưu dữ liệu cục bộ") {
+                // 3. Bộ nhớ & Dữ liệu
+                Section {
+                    let _ = storageRefreshTick
+                    let totalStats = ImageStorageService.shared.totalLocalStorageStats()
+                    let cleanable = store.cleanableSyncedImageStats(olderThanDays: cleanupAgeDays)
+
                     HStack {
-                        Text("Tổng đơn đang lưu trên máy")
+                        Text("Ảnh trên iPhone")
                         Spacer()
-                        Text("\(store.orders.count) đơn")
+                        Text("\(totalStats.fileCount) ảnh • \(ImageStorageService.formatBytes(totalStats.totalBytes))")
+                            .font(.caption.weight(.semibold))
                             .foregroundColor(.secondary)
                     }
-                    HStack {
-                        Text("Tổng khách hàng trong danh bạ")
-                        Spacer()
-                        Text("\(store.customers.count) khách")
-                            .foregroundColor(.secondary)
+
+                    Picker("Phạm vi dọn ảnh đã lên Cloud", selection: $cleanupAgeDays) {
+                        Text("Tất cả đã lên Cloud").tag(0)
+                        Text("Cũ hơn 7 ngày").tag(7)
+                        Text("Cũ hơn 30 ngày").tag(30)
+                    }
+
+                    Button(role: .destructive) {
+                        showCleanupConfirm = true
+                    } label: {
+                        HStack {
+                            Label("Dọn ảnh trên iPhone", systemImage: "trash.circle")
+                            Spacer()
+                            Text("\(cleanable.fileCount) ảnh (\(ImageStorageService.formatBytes(cleanable.totalBytes)))")
+                                .font(.caption)
+                        }
+                    }
+                    .disabled(cleanable.fileCount == 0)
+
+                    NavigationLink("Quản lý tên thu ngân (\(draftSettings.savedCashierNames.count))") {
+                        CashierNamesManagerView(draftSettings: $draftSettings, onSave: saveSettings)
                     }
 
                     Button {
                         exportLocalBackup()
                     } label: {
-                        Label("Xuất file sao lưu JSON", systemImage: "square.and.arrow.up")
+                        Label("Xuất file sao lưu JSON (\(store.orders.count) đơn)", systemImage: "square.and.arrow.up")
                     }
+                } header: {
+                    Text("Bộ nhớ & Dữ liệu")
+                } footer: {
+                    Text("Chức năng dọn ảnh chỉ xóa file lưu tạm trên máy của những ảnh đã sao lưu xong trên Supabase Cloud.")
                 }
             }
             .navigationTitle("Cài đặt")
-            .onAppear {
-                draftSettings = store.settings
-            }
-            .onChange(of: draftSettings) { _ in
-                saveSettings()
-            }
-            .sheet(isPresented: $showSQLSheet) {
-                SupabaseSQLSheet()
-            }
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear { draftSettings = store.settings }
+            .onChange(of: draftSettings) { _ in saveSettings() }
             .sheet(isPresented: Binding(
                 get: { exportFileURL != nil },
                 set: { if !$0 { exportFileURL = nil } }
@@ -252,6 +198,19 @@ struct SettingsView: View {
                 if let url = exportFileURL {
                     ShareSheet(items: [url])
                 }
+            }
+            .confirmationDialog(
+                "Dọn ảnh đã lưu trên Cloud khỏi iPhone?",
+                isPresented: $showCleanupConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Xóa bản trên máy (Giữ trên Cloud)", role: .destructive) {
+                    _ = store.cleanSyncedLocalImages(olderThanDays: cleanupAgeDays)
+                    storageRefreshTick += 1
+                }
+                Button("Hủy", role: .cancel) {}
+            } message: {
+                Text("Ảnh chưa đồng bộ lên Supabase sẽ KHÔNG bị xóa.")
             }
         }
     }
@@ -273,19 +232,6 @@ struct SettingsView: View {
         }
     }
 
-    private func testSupabase() {
-        isTestingSupabase = true
-        supabaseTestResult = nil
-        Task {
-            defer { isTestingSupabase = false }
-            let result = await SupabaseSyncService.shared.testConnection(settings: draftSettings)
-            switch result {
-            case .success(let msg): supabaseTestResult = msg
-            case .failure(let err): supabaseTestResult = err.localizedDescription
-            }
-        }
-    }
-
     private func exportLocalBackup() {
         guard let data = DatabaseManager.shared.exportBackupJSON() else { return }
         let tempURL = FileManager.default.temporaryDirectory
@@ -298,6 +244,139 @@ struct SettingsView: View {
         }
     }
 }
+
+// MARK: - Sub-screen: Cài đặt đồng bộ nâng cao
+
+private struct AdvancedSyncSettingsView: View {
+    @EnvironmentObject private var store: AppStore
+    @Binding var draftSettings: AppSettings
+    let onSave: () -> Void
+
+    @State private var isTestingSupabase = false
+    @State private var supabaseTestResult: String? = nil
+    @State private var showSQLSheet = false
+
+    var body: some View {
+        Form {
+            Section("Lịch chạy ngầm") {
+                Toggle("Chỉ đồng bộ khi có Wi-Fi", isOn: $draftSettings.syncWifiOnly)
+                Toggle("Tự đồng bộ ban khuya (iOS BGTask)", isOn: $draftSettings.nightSyncEnabled)
+                if draftSettings.nightSyncEnabled {
+                    Stepper(
+                        "Giờ chạy ngầm: \(String(format: "%02d:%02d", draftSettings.nightSyncHour, draftSettings.nightSyncMinute))",
+                        value: $draftSettings.nightSyncHour,
+                        in: 0...23
+                    )
+                }
+                if let lastSync = store.settings.lastSyncDate {
+                    HStack {
+                        Text("Lần đồng bộ cuối")
+                        Spacer()
+                        Text(lastSync.shortDateTimeVN)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+
+            Section("Công cụ kiểm tra & Khởi tạo") {
+                Button {
+                    onSave()
+                    testSupabase()
+                } label: {
+                    HStack {
+                        if isTestingSupabase { ProgressView() }
+                        Text("Kiểm tra kết nối Supabase")
+                    }
+                }
+                .disabled(isTestingSupabase)
+
+                if let msg = supabaseTestResult {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundColor(msg.contains("thành công") ? .green : .red)
+                }
+
+                Button {
+                    onSave()
+                    Task { await store.forceResyncAll() }
+                } label: {
+                    Label("Đẩy cập nhật lại toàn bộ dữ liệu", systemImage: "arrow.clockwise.icloud")
+                }
+                .disabled(store.isSyncing)
+
+                Button("Xem & Copy SQL tạo bảng Supabase") {
+                    showSQLSheet = true
+                }
+            }
+        }
+        .navigationTitle("Đồng bộ nâng cao")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showSQLSheet) {
+            SupabaseSQLSheet()
+        }
+    }
+
+    private func testSupabase() {
+        isTestingSupabase = true
+        supabaseTestResult = nil
+        Task {
+            defer { isTestingSupabase = false }
+            let result = await SupabaseSyncService.shared.testConnection(settings: draftSettings)
+            switch result {
+            case .success(let msg): supabaseTestResult = msg
+            case .failure(let err): supabaseTestResult = err.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - Sub-screen: Quản lý danh sách thu ngân
+
+private struct CashierNamesManagerView: View {
+    @Binding var draftSettings: AppSettings
+    let onSave: () -> Void
+
+    @State private var newName = ""
+
+    var body: some View {
+        Form {
+            Section("Thêm tên thu ngân") {
+                HStack {
+                    TextField("VD: Chị Lan, Anh Minh...", text: $newName)
+                    Button("Thêm") {
+                        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty && !draftSettings.savedCashierNames.contains(trimmed) {
+                            draftSettings.savedCashierNames.append(trimmed)
+                            onSave()
+                            newName = ""
+                        }
+                    }
+                    .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+
+            Section("Danh sách đã lưu") {
+                if draftSettings.savedCashierNames.isEmpty {
+                    Text("Chưa có tên thu ngân nào.")
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(draftSettings.savedCashierNames, id: \.self) { name in
+                        Text(name)
+                    }
+                    .onDelete { idx in
+                        draftSettings.savedCashierNames.remove(atOffsets: idx)
+                        onSave()
+                    }
+                }
+            }
+        }
+        .navigationTitle("Thu ngân hay giao")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - SQL Schema Viewer
 
 private struct SupabaseSQLSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -360,16 +439,13 @@ private struct SupabaseSQLSheet: View {
       updated_at timestamptz not null default now()
     );
 
-    -- Đảm bảo cho phép INSERT / UPDATE / DELETE trên 2 bảng cá nhân
     alter table public.customers disable row level security;
     alter table public.orders disable row level security;
 
-    -- Tạo 2 bucket lưu ảnh (receipts và house-photos)
     insert into storage.buckets (id, name, public)
     values ('receipts', 'receipts', true), ('house-photos', 'house-photos', true)
     on conflict (id) do nothing;
 
-    -- Policy cho phép upload & xem ảnh trong 2 bucket
     drop policy if exists "Allow public read receipts & house photos" on storage.objects;
     create policy "Allow public read receipts & house photos"
     on storage.objects for select
@@ -389,20 +465,14 @@ private struct SupabaseSQLSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Khi bạn muốn bật đồng bộ Supabase, chỉ cần tạo dự án miễn phí tại supabase.com, vào SQL Editor dán đoạn SQL này chạy 1 lần, sau đó dán Project URL & Anon Key vào Cài đặt.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-
-                    Text(sqlText)
-                        .font(.system(.caption2, design: .monospaced))
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.secondarySystemBackground))
-                        .cornerRadius(10)
-                        .textSelection(.enabled)
-                }
-                .padding(16)
+                Text(sqlText)
+                    .font(.system(.caption2, design: .monospaced))
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(10)
+                    .textSelection(.enabled)
+                    .padding(16)
             }
             .navigationTitle("SQL khởi tạo Supabase")
             .navigationBarTitleDisplayMode(.inline)

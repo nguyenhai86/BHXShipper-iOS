@@ -9,7 +9,6 @@ struct CustomersListView: View {
     @State private var onlyWithHousePhoto: Bool = false
     @State private var onlyWithGPS: Bool = false
     @State private var showAddCustomer = false
-    @State private var showQuickSearch = false
 
     private var filteredCustomers: [Customer] {
         let normQuery = searchText.vietnameseNormalized
@@ -126,14 +125,10 @@ struct CustomersListView: View {
                 }
             }
             .navigationTitle("Khách hàng")
+            .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "Gõ 4 số cuối SĐT, tên, Zalo, địa chỉ...")
             .toolbar {
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    Button {
-                        showQuickSearch = true
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                    }
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         showAddCustomer = true
                     } label: {
@@ -143,9 +138,6 @@ struct CustomersListView: View {
             }
             .sheet(isPresented: $showAddCustomer) {
                 CustomerFormView(existingCustomer: nil)
-            }
-            .sheet(isPresented: $showQuickSearch) {
-                QuickSearchView(initialMode: .customers)
             }
         }
     }

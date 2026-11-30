@@ -60,6 +60,39 @@ final class ImageStorageService {
         try? FileManager.default.removeItem(at: url)
     }
 
+    func fileSizeBytes(relativePath: String?) -> Int64 {
+        guard let relativePath = relativePath, !relativePath.isEmpty else { return 0 }
+        let url = fullURL(forRelativePath: relativePath)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber else { return 0 }
+        return size.int64Value
+    }
+
+    func totalLocalStorageStats() -> (fileCount: Int, totalBytes: Int64) {
+        var count = 0
+        var bytes: Int64 = 0
+        for folder in [ImageFolder.receipts, ImageFolder.housePhotos] {
+            let dir = folderURL(for: folder)
+            if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
+                for file in files {
+                    if let vals = try? file.resourceValues(forKeys: [.fileSizeKey]),
+                       let sz = vals.fileSize {
+                        count += 1
+                        bytes += Int64(sz)
+                    }
+                }
+            }
+        }
+        return (count, bytes)
+    }
+
+    static func formatBytes(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: bytes)
+    }
+
     /// Chuẩn hóa ảnh về hướng .up để tọa độ bounding_box từ Gemini khớp 100% với pixel CGImage
     func normalizeOrientation(_ image: UIImage) -> UIImage {
         if image.imageOrientation == .up {

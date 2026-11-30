@@ -34,6 +34,8 @@ struct DraftScannedOrder: Identifiable {
 
     /// Ảnh đã cắt + xoay thẳng đứng (cho hóa đơn giấy)
     var croppedImage: UIImage? = nil
+    /// Ảnh gốc của chính tấm chụp chứa đơn này (hỗ trợ chọn nhiều ảnh cùng lúc)
+    var sourceOriginalImage: UIImage? = nil
     /// Có dùng ảnh cắt hay giữ ảnh gốc
     var useCroppedImage: Bool = true
 
@@ -114,6 +116,125 @@ final class AppStore: ObservableObject {
         DatabaseManager.shared.markAllRecordsPendingSync()
         reloadAll()
         await syncNow(silentIfNotConfigured: false)
+    }
+
+    /// Tải / Khôi phục dữ liệu từ Supabase về iPhone (Đồng bộ 2 chiều)
+    func pullFromCloud() async {
+        guard settings.isSupabaseConfigured else {
+            showToast("Chưa bật đồng bộ Supabase trong Cài đặt")
+            return
+        }
+        guard !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        let summary = await SupabaseSyncService.shared.pullFromSupabase(settings: settings)
+        reloadAll()
+
+        if let err = summary.errorMessage {
+            lastSyncMessage = "Lỗi tải từ Supabase: \(err)"
+            showToast("Tải dữ liệu từ Cloud bị lỗi")
+        } else {
+            var updated = settings
+            updated.lastSyncDate = Date()
+            updateSettings(updated)
+            lastSyncMessage = "Đã tải về \(summary.restoredOrders) đơn & \(summary.restoredCustomers) khách từ Supabase."
+            showToast(lastSyncMessage ?? "Khôi phục thành công!")
+        }
+    }
+
+    /// Tính số ảnh cục bộ có thể dọn an toàn (CHỈ các ảnh đã lên Supabase Cloud thành công)
+    func cleanableSyncedImageStats(olderThanDays: Int) -> (fileCount: Int, totalBytes: Int64) {
+        let cutoff = olderThanDays > 0
+            ? (Calendar.current.date(byAdding: .day, value: -olderThanDays, to: Date()) ?? Date())
+            : Date.distantFuture
+        var count = 0
+        var bytes: Int64 = 0
+
+        for order in orders where order.syncStatus == .synced && !(order.cloudImageUrl ?? "").isEmpty {
+            if olderThanDays > 0 && order.deliveryTime > cutoff { continue }
+            if let local = order.localImagePath, !local.isEmpty {
+                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
+                if sz > 0 { count += 1; bytes += sz }
+            }
+            if let orig = order.originalBatchImagePath, !orig.isEmpty {
+                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: orig)
+                if sz > 0 { count += 1; bytes += sz }
+            }
+        }
+
+        for customer in customers where customer.syncStatus == .synced {
+            if olderThanDays > 0 && customer.updatedAt > cutoff { continue }
+            for (idx, localPath) in customer.houseImageLocalPaths.enumerated() where !localPath.isEmpty {
+                if idx < customer.houseImageCloudUrls.count && !customer.houseImageCloudUrls[idx].isEmpty {
+                    let sz = ImageStorageService.shared.fileSizeBytes(relativePath: localPath)
+                    if sz > 0 { count += 1; bytes += sz }
+                }
+            }
+        }
+
+        return (count, bytes)
+    }
+
+    /// Xóa file ảnh chiếm dung lượng trên iPhone cho các bản ghi ĐÃ LƯU AN TOÀN trên Supabase Cloud
+    @discardableResult
+    func cleanSyncedLocalImages(olderThanDays: Int) -> (deletedFiles: Int, freedBytes: Int64) {
+        let cutoff = olderThanDays > 0
+            ? (Calendar.current.date(byAdding: .day, value: -olderThanDays, to: Date()) ?? Date())
+            : Date.distantFuture
+        var deletedFiles = 0
+        var freedBytes: Int64 = 0
+
+        for var order in orders where order.syncStatus == .synced && !(order.cloudImageUrl ?? "").isEmpty {
+            if olderThanDays > 0 && order.deliveryTime > cutoff { continue }
+            var changed = false
+            if let local = order.localImagePath, !local.isEmpty {
+                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
+                ImageStorageService.shared.deleteImage(relativePath: local)
+                order.localImagePath = nil
+                if sz > 0 { deletedFiles += 1; freedBytes += sz }
+                changed = true
+            }
+            if let orig = order.originalBatchImagePath, !orig.isEmpty {
+                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: orig)
+                ImageStorageService.shared.deleteImage(relativePath: orig)
+                order.originalBatchImagePath = nil
+                if sz > 0 { deletedFiles += 1; freedBytes += sz }
+                changed = true
+            }
+            if changed {
+                // Giữ nguyên syncStatus = .synced để không ảnh hưởng cloud_image_url trên Supabase
+                DatabaseManager.shared.upsertOrder(order)
+            }
+        }
+
+        for var customer in customers where customer.syncStatus == .synced {
+            if olderThanDays > 0 && customer.updatedAt > cutoff { continue }
+            var changed = false
+            var newLocalPaths = customer.houseImageLocalPaths
+            for idx in 0..<newLocalPaths.count {
+                let path = newLocalPaths[idx]
+                if !path.isEmpty && idx < customer.houseImageCloudUrls.count && !customer.houseImageCloudUrls[idx].isEmpty {
+                    let sz = ImageStorageService.shared.fileSizeBytes(relativePath: path)
+                    ImageStorageService.shared.deleteImage(relativePath: path)
+                    newLocalPaths[idx] = ""
+                    if sz > 0 { deletedFiles += 1; freedBytes += sz }
+                    changed = true
+                }
+            }
+            if changed {
+                customer.houseImageLocalPaths = newLocalPaths.allSatisfy({ $0.isEmpty }) ? [] : newLocalPaths
+                DatabaseManager.shared.upsertCustomer(customer)
+            }
+        }
+
+        reloadAll()
+        if deletedFiles > 0 {
+            showToast("Đã giải phóng \(ImageStorageService.formatBytes(freedBytes)) (\(deletedFiles) ảnh) — ảnh gốc vẫn còn trên Cloud!")
+        } else {
+            showToast("Không có ảnh đã lên Cloud nào cần dọn.")
+        }
+        return (deletedFiles, freedBytes)
     }
 
     // MARK: - Customer Lookup & Matching
@@ -529,6 +650,7 @@ final class AppStore: ObservableObject {
                 note: item.note ?? "",
                 staffCode: item.staffCode ?? "",
                 croppedImage: cropped,
+                sourceOriginalImage: originalImage,
                 useCroppedImage: true,
                 matchedExistingOrderId: matchedOrder?.id,
                 matchReason: reason,
@@ -540,6 +662,74 @@ final class AppStore: ObservableObject {
         }
 
         return drafts
+    }
+
+    /// Tự động ghép chéo các đơn trong CÙNG MỘT LÔ chọn nhiều ảnh (VD ảnh 1 là bill giấy + ảnh 2 là màn hình App BHX)
+    func mergeDraftsWithinBatch(_ incoming: [DraftScannedOrder]) -> [DraftScannedOrder] {
+        var result: [DraftScannedOrder] = []
+
+        for draft in incoming {
+            if let matchIdx = result.firstIndex(where: { existing in
+                guard existing.sourceType != draft.sourceType else { return false }
+                if !existing.invoiceCode.isEmpty && !draft.invoiceCode.isEmpty &&
+                    existing.invoiceCode.normalizedOVCode == draft.invoiceCode.normalizedOVCode {
+                    return true
+                }
+                if !existing.deliveryCode.isEmpty && !draft.deliveryCode.isEmpty &&
+                    existing.deliveryCode == draft.deliveryCode {
+                    return true
+                }
+                if existing.customerPhoneLast4.count == 4 && draft.customerPhoneLast4.count == 4 &&
+                    existing.customerPhoneLast4 == draft.customerPhoneLast4 {
+                    return true
+                }
+                return false
+            }) {
+                var merged = result[matchIdx]
+                // Đảm bảo giữ phần hóa đơn giấy làm gốc cho ảnh cắt & tiền thực thu, bổ sung thông tin app màn hình
+                let receiptPart = (merged.sourceType == .receiptPhoto) ? merged : draft
+                let appPart = (merged.sourceType == .appScreenshot) ? merged : draft
+
+                merged.sourceType = .receiptPhoto
+                merged.croppedImage = receiptPart.croppedImage
+                merged.sourceOriginalImage = receiptPart.sourceOriginalImage
+                merged.useCroppedImage = receiptPart.useCroppedImage
+
+                merged.invoiceCode = !receiptPart.invoiceCode.isEmpty ? receiptPart.invoiceCode : appPart.invoiceCode
+                merged.deliveryCode = !appPart.deliveryCode.isEmpty ? appPart.deliveryCode : receiptPart.deliveryCode
+                merged.deliverySlot = !appPart.deliverySlot.isEmpty ? appPart.deliverySlot : receiptPart.deliverySlot
+                merged.summary = !receiptPart.summary.isEmpty ? receiptPart.summary : appPart.summary
+                merged.deliveryTime = receiptPart.deliveryTime
+                merged.orderType = receiptPart.orderType
+                merged.paymentMethod = receiptPart.paymentMethod
+                merged.status = receiptPart.status
+                merged.shippingFee = receiptPart.shippingFee
+                merged.totalAmount = receiptPart.totalAmount
+                merged.collectAmount = receiptPart.collectAmount
+                merged.transferAmount = receiptPart.transferAmount
+                merged.pointsUsed = receiptPart.pointsUsed
+                merged.staffCode = receiptPart.staffCode
+
+                merged.customerNameHint = !appPart.customerNameHint.isEmpty ? appPart.customerNameHint : receiptPart.customerNameHint
+                merged.customerPhoneHint = !appPart.customerPhoneHint.isEmpty ? appPart.customerPhoneHint : receiptPart.customerPhoneHint
+                merged.customerPhoneLast4 = !receiptPart.customerPhoneLast4.isEmpty ? receiptPart.customerPhoneLast4 : appPart.customerPhoneLast4
+                merged.receiverName = !appPart.receiverName.isEmpty ? appPart.receiverName : receiptPart.receiverName
+                merged.receiverPhone = !appPart.receiverPhone.isEmpty ? appPart.receiverPhone : receiptPart.receiverPhone
+                merged.deliveryAddress = !appPart.deliveryAddress.isEmpty ? appPart.deliveryAddress : receiptPart.deliveryAddress
+                if !appPart.note.isEmpty {
+                    merged.note = receiptPart.note.isEmpty ? appPart.note : "\(receiptPart.note)\n\(appPart.note)"
+                }
+                if let cid = appPart.matchedCustomerId ?? receiptPart.matchedCustomerId {
+                    merged.matchedCustomerId = cid
+                }
+                merged.matchReason = "Đã tự ghép Bill giấy + Ảnh màn hình trong cùng lô!"
+                result[matchIdx] = merged
+            } else {
+                result.append(draft)
+            }
+        }
+
+        return result
     }
 
     private func findExistingOrderToMerge(
@@ -622,7 +812,8 @@ final class AppStore: ObservableObject {
             // Lưu ảnh hóa đơn giấy đã cắt (nếu là ảnh hóa đơn giấy)
             var savedReceiptPath: String? = nil
             if draft.sourceType == .receiptPhoto {
-                let imageToSave = (draft.useCroppedImage ? draft.croppedImage : nil) ?? originalImage
+                let fallbackOrig = draft.sourceOriginalImage ?? originalImage
+                let imageToSave = (draft.useCroppedImage ? draft.croppedImage : nil) ?? fallbackOrig
                 savedReceiptPath = ImageStorageService.shared.saveImage(
                     imageToSave,
                     folder: .receipts,

@@ -181,11 +181,24 @@ struct ReceiptCollageSheet: View {
         let cashierCopy = cashierName
 
         Task.detached(priority: .userInitiated) {
+            // Nếu ảnh trên máy đã được dọn hoặc vừa khôi phục từ Supabase -> tự tải tạm từ cloudImageUrl để ghép đủ hóa đơn
+            var cloudImages: [String: UIImage] = [:]
+            for order in targetOrders {
+                if ImageStorageService.shared.loadImage(relativePath: order.localImagePath) == nil,
+                   let urlStr = order.cloudImageUrl,
+                   let url = URL(string: urlStr),
+                   let (data, _) = try? await URLSession.shared.data(from: url),
+                   let img = UIImage(data: data) {
+                    cloudImages[order.id] = img
+                }
+            }
+
             let result = ReceiptCollageService.shared.generateCollage(
                 orders: targetOrders,
                 title: titleCopy,
                 subtitle: subCopy,
-                cashierName: cashierCopy
+                cashierName: cashierCopy,
+                prefetchedCloudImages: cloudImages
             )
             await MainActor.run {
                 self.generatedImage = result

@@ -1,6 +1,10 @@
 import SwiftUI
 import UIKit
 
+/// Form Thêm / Sửa khách hàng tinh gọn (6 mục gọn gàng):
+/// - Chặn trùng tuyệt đối 1 SĐT = 1 Tên khách hàng duy nhất
+/// - Gõ lưu ý tự phân tích màu AI (4 nút chấm màu 1 hàng) + 6 nhãn hay dùng nhất
+/// - 1 chạm Lấy GPS hiện tại HOẶC 1 chạm Dán link Google Maps thẳng từ Clipboard
 struct CustomerFormView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -10,28 +14,22 @@ struct CustomerFormView: View {
     var onSaved: ((Customer) -> Void)? = nil
 
     @State private var customer: Customer = Customer()
-    @State private var mapLinkInput: String = ""
     @State private var isLocatingGPS = false
     @State private var isParsingMapLink = false
-    @State private var isAnalyzingNoteAI = false
-    @State private var isUpdatingSeverityProgrammatically = false
     @State private var userManuallyPickedSeverity = false
     @State private var statusMessage: String? = nil
 
     @State private var showHouseCamera = false
     @State private var showHouseLibrary = false
-    @State private var customTagInput = ""
 
-    private var allAvailableTags: [String] {
-        var list = Customer.defaultTags
-        for t in store.settings.customCustomerTags where !list.contains(t) {
-            list.append(t)
-        }
-        for t in customer.tags where !list.contains(t) {
-            list.append(t)
-        }
-        return list
-    }
+    private let quickTags: [String] = [
+        "Hay bùng hàng",
+        "Khó tính",
+        "Yêu cầu bỏ bọc",
+        "Gọi trước",
+        "Khách quen",
+        "Dễ tính"
+    ]
 
     private var duplicatePhoneOwner: Customer? {
         store.findDuplicatePhoneCustomer(phone: customer.phone, excludingId: customer.id)
@@ -40,7 +38,8 @@ struct CustomerFormView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Thông tin liên hệ & Zalo") {
+                // 1. Tên & SĐT (1 SĐT = 1 khách duy nhất)
+                Section("Khách hàng") {
                     TextField("Tên khách hàng (VD: Chị Hồng)", text: $customer.name)
                         .textInputAutocapitalization(.words)
                     TextField("Số điện thoại (đủ 10 số)", text: $customer.phone)
@@ -49,45 +48,29 @@ struct CustomerFormView: View {
                     if let owner = duplicatePhoneOwner {
                         VStack(alignment: .leading, spacing: 6) {
                             Label(
-                                "SĐT \(owner.normalizedPhone) đã thuộc về khách \"\(owner.name)\". Mỗi số điện thoại chỉ được có 1 tên khách hàng duy nhất!",
+                                "SĐT \(owner.normalizedPhone) đã thuộc về \"\(owner.name)\". Mỗi SĐT chỉ được có 1 khách hàng!",
                                 systemImage: "exclamationmark.triangle.fill"
                             )
                             .font(.caption.weight(.semibold))
                             .foregroundColor(.red)
 
-                            Button("Mở & cập nhật hồ sơ \"\(owner.name)\"") {
+                            Button("Mở hồ sơ \"\(owner.name)\" để sửa") {
                                 customer = owner
-                                mapLinkInput = owner.mapUrl
                             }
                             .font(.caption.weight(.bold))
                         }
-                        .padding(.vertical, 4)
-                    }
-
-                    TextField("Tên Zalo (tùy chọn)", text: $customer.zaloName)
-                    if !customer.normalizedPhone.isEmpty {
-                        HStack {
-                            Text("Link Zalo tự động")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Button("Mở tìm Zalo") {
-                                ExternalAppsHelper.openZalo(phone: customer.phone, customLink: customer.effectiveZaloURL)
-                            }
-                            .font(.caption.weight(.bold))
-                        }
+                        .padding(.vertical, 3)
                     }
                 }
 
-                Section {
-                    TextField("Ghi chú lưu ý (VD: Khách khó tính, hay bùng hàng, yêu cầu bỏ bọc...)", text: $customer.note, axis: .vertical)
-                        .lineLimit(3...6)
+                // 2. Lưu ý + 4 nút chấm màu AI + 1 hàng chip nhãn gọn
+                Section("Lưu ý & Mức độ màu (AI tự gán)") {
+                    TextField("Ghi chú (VD: Hay bùng hàng, khó tính, yêu cầu bỏ bọc...)", text: $customer.note, axis: .vertical)
+                        .lineLimit(2...5)
                         .onChange(of: customer.note) { newVal in
                             if !userManuallyPickedSeverity {
                                 let offline = GeminiService.shared.classifyCustomerNoteOffline(newVal)
-                                isUpdatingSeverityProgrammatically = true
                                 customer.severity = offline.severity
-                                isUpdatingSeverityProgrammatically = false
                                 customer.aiWarningSummary = offline.shortWarning
                                 for tag in offline.suggestedTags where !customer.tags.contains(tag) {
                                     customer.tags.append(tag)
@@ -95,124 +78,129 @@ struct CustomerFormView: View {
                             }
                         }
 
-                    Button {
-                        runAINoteClassification()
-                    } label: {
-                        HStack {
-                            if isAnalyzingNoteAI {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "sparkles")
-                            }
-                            Text("AI phân tích ghi chú & gán mức độ màu")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                    }
-                    .disabled(customer.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isAnalyzingNoteAI)
-
-                    Picker("Mức độ màu cảnh báo", selection: $customer.severity) {
+                    // 4 nút màu gọn 1 hàng
+                    HStack(spacing: 8) {
                         ForEach(CustomerSeverity.allCases) { sev in
-                            Label(sev.displayName, systemImage: sev.iconName)
-                                .tag(sev)
-                        }
-                    }
-                    .onChange(of: customer.severity) { _ in
-                        if !isUpdatingSeverityProgrammatically {
-                            userManuallyPickedSeverity = true
-                        }
-                    }
-
-                    if !customer.aiWarningSummary.isEmpty {
-                        TextField("Tóm tắt cảnh báo ngắn", text: $customer.aiWarningSummary)
-                            .font(.caption)
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Nhãn lưu ý (chọn nhiều):")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        FlowTagGrid(tags: allAvailableTags, selectedTags: $customer.tags, accentColor: customer.severity.color)
-
-                        HStack {
-                            TextField("Thêm nhãn riêng...", text: $customTagInput)
-                                .font(.caption)
-                            Button("Thêm") {
-                                let trimmed = customTagInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !trimmed.isEmpty {
-                                    if !customer.tags.contains(trimmed) { customer.tags.append(trimmed) }
-                                    if !store.settings.customCustomerTags.contains(trimmed) {
-                                        var s = store.settings
-                                        s.customCustomerTags.append(trimmed)
-                                        store.updateSettings(s)
-                                    }
-                                    customTagInput = ""
+                            let selected = (customer.severity == sev)
+                            Button {
+                                userManuallyPickedSeverity = true
+                                customer.severity = sev
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(sev.color)
+                                        .frame(width: 10, height: 10)
+                                    Text(sev.shortName)
+                                        .font(.caption2.weight(selected ? .bold : .medium))
+                                        .lineLimit(1)
                                 }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 7)
+                                .frame(maxWidth: .infinity)
+                                .background(selected ? sev.color.opacity(0.18) : Color(.tertiarySystemGroupedBackground))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(selected ? sev.color : Color.clear, lineWidth: 1.5)
+                                )
+                                .cornerRadius(8)
                             }
-                            .font(.caption.weight(.bold))
-                            .disabled(customTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .buttonStyle(.plain)
                         }
                     }
-                } header: {
-                    Text("Lưu ý khách hàng (AI tự gán nhãn màu)")
-                } footer: {
-                    Text("Khi bạn gõ lưu ý, ứng dụng tự động phân tích gán màu Đỏ (rủi ro cao/bom hàng), Cam (khó tính/bỏ bọc), Xanh (khách tốt) và tự bật cảnh báo khi chụp đơn mới của khách này.")
+
+                    // 1 hàng 6 nhãn nhanh
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(quickTags, id: \.self) { tag in
+                                let isSelected = customer.tags.contains(tag)
+                                Button {
+                                    if isSelected {
+                                        customer.tags.removeAll { $0 == tag }
+                                    } else {
+                                        customer.tags.append(tag)
+                                    }
+                                } label: {
+                                    Text(tag)
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(isSelected ? customer.severity.color : Color(.secondarySystemBackground))
+                                        .foregroundColor(isSelected ? .white : .primary)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
                 }
 
-                Section("Địa chỉ & Tọa độ Google Maps") {
+                // 3. Địa chỉ + 2 nút 1 chạm (GPS & Dán link Maps từ Clipboard)
+                Section("Địa chỉ & Google Maps") {
                     TextField("Địa chỉ văn bản (VD: Gần chùa Phú Thọ...)", text: $customer.address, axis: .vertical)
-                        .lineLimit(2...4)
+                        .lineLimit(2...3)
 
                     if let coord = customer.coordinateDisplay {
                         HStack {
-                            Label("Tọa độ: \(coord)", systemImage: "mappin.and.ellipse")
+                            Label("GPS: \(coord)", systemImage: "mappin.and.ellipse")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(.green)
                             Spacer()
                             Button("Xóa") {
                                 customer.latitude = nil
                                 customer.longitude = nil
+                                customer.mapUrl = ""
                             }
                             .font(.caption)
                             .foregroundColor(.red)
                         }
                     }
 
-                    Button {
-                        grabCurrentGPS()
-                    } label: {
-                        HStack {
-                            if isLocatingGPS {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "location.fill")
-                            }
-                            Text("Lấy tọa độ vị trí hiện tại (GPS iPhone)")
-                        }
-                    }
-                    .disabled(isLocatingGPS)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        TextField("Dán link Google Maps hoặc tọa độ (13.78, 109.21)", text: $mapLinkInput)
-                            .font(.caption)
+                    HStack(spacing: 10) {
                         Button {
-                            parsePastedMapLink()
+                            grabCurrentGPS()
                         } label: {
-                            HStack {
-                                if isParsingMapLink { ProgressView() }
-                                Text("Tách tọa độ từ link Google Maps")
-                                    .font(.caption.weight(.bold))
+                            HStack(spacing: 5) {
+                                if isLocatingGPS { ProgressView() } else { Image(systemName: "location.fill") }
+                                Text("Lấy GPS ngay")
                             }
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
                         }
-                        .disabled(mapLinkInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isParsingMapLink)
+                        .buttonStyle(.bordered)
+                        .disabled(isLocatingGPS)
+
+                        Button {
+                            pasteAndExtractMapsFromClipboard()
+                        } label: {
+                            HStack(spacing: 5) {
+                                if isParsingMapLink { ProgressView() } else { Image(systemName: "doc.on.clipboard") }
+                                Text("Dán link Maps")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isParsingMapLink)
+                    }
+
+                    if let msg = statusMessage {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundColor(msg.contains("Lỗi") || msg.contains("Không") ? .red : .green)
                     }
                 }
 
-                Section("Hình ảnh nhà khách hàng (\(customer.houseImageLocalPaths.count))") {
-                    HStack(spacing: 12) {
+                // 4. Hình nhà khách hàng
+                Section("Hình nhà khách (\(customer.houseImageLocalPaths.count))") {
+                    HStack(spacing: 10) {
                         Button {
                             showHouseCamera = true
                         } label: {
-                            Label("Chụp ảnh nhà", systemImage: "camera.fill")
+                            Label("Chụp nhà", systemImage: "camera.fill")
+                                .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
@@ -221,6 +209,7 @@ struct CustomerFormView: View {
                             showHouseLibrary = true
                         } label: {
                             Label("Thư viện", systemImage: "photo")
+                                .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
@@ -235,7 +224,7 @@ struct CustomerFormView: View {
                                             Image(uiImage: img)
                                                 .resizable()
                                                 .aspectRatio(contentMode: .fill)
-                                                .frame(width: 90, height: 90)
+                                                .frame(width: 82, height: 82)
                                                 .clipped()
                                                 .cornerRadius(10)
                                         }
@@ -261,15 +250,12 @@ struct CustomerFormView: View {
                     }
                 }
 
-                if let msg = statusMessage {
-                    Section {
-                        Text(msg)
-                            .font(.caption)
-                            .foregroundColor(.blue)
-                    }
+                // 5. Tên Zalo (tùy chọn)
+                Section("Zalo (tùy chọn)") {
+                    TextField("Tên hiển thị Zalo nếu khác tên thật", text: $customer.zaloName)
                 }
             }
-            .navigationTitle(existingCustomer == nil ? "Thêm khách hàng" : "Sửa khách hàng")
+            .navigationTitle(existingCustomer == nil ? "Thêm khách" : "Sửa khách")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -289,22 +275,17 @@ struct CustomerFormView: View {
             .onAppear {
                 if let existing = existingCustomer {
                     customer = existing
-                    mapLinkInput = existing.mapUrl
                 } else if let prefill = prefillCustomer {
                     customer = prefill
                 }
             }
             .sheet(isPresented: $showHouseCamera) {
-                ImagePicker(sourceType: .camera) { img in
-                    appendHousePhoto(img)
-                }
-                .ignoresSafeArea()
+                ImagePicker(sourceType: .camera) { img in appendHousePhoto(img) }
+                    .ignoresSafeArea()
             }
             .sheet(isPresented: $showHouseLibrary) {
-                ImagePicker(sourceType: .photoLibrary) { img in
-                    appendHousePhoto(img)
-                }
-                .ignoresSafeArea()
+                ImagePicker(sourceType: .photoLibrary) { img in appendHousePhoto(img) }
+                    .ignoresSafeArea()
             }
         }
     }
@@ -324,46 +305,31 @@ struct CustomerFormView: View {
                 let coord = try await LocationService.shared.requestCurrentLocation()
                 customer.latitude = coord.latitude
                 customer.longitude = coord.longitude
-                statusMessage = String(format: "Đã lấy tọa độ GPS thành công: %.6f, %.6f", coord.latitude, coord.longitude)
+                statusMessage = String(format: "Đã lấy GPS: %.5f, %.5f", coord.latitude, coord.longitude)
             } catch {
                 statusMessage = "Lỗi GPS: \(error.localizedDescription)"
             }
         }
     }
 
-    private func parsePastedMapLink() {
+    private func pasteAndExtractMapsFromClipboard() {
+        guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            statusMessage = "Clipboard đang trống — hãy copy link Google Maps hoặc tọa độ trước."
+            return
+        }
         isParsingMapLink = true
         statusMessage = nil
-        let raw = mapLinkInput
         Task {
             defer { isParsingMapLink = false }
             if let coord = await LocationService.extractCoordinates(from: raw) {
                 customer.latitude = coord.lat
                 customer.longitude = coord.lng
-                customer.mapUrl = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                statusMessage = String(format: "Đã tách tọa độ: %.6f, %.6f", coord.lat, coord.lng)
+                customer.mapUrl = raw
+                statusMessage = String(format: "Đã tách tọa độ: %.5f, %.5f", coord.lat, coord.lng)
             } else {
-                statusMessage = "Không tìm thấy tọa độ trong chuỗi/link vừa dán."
+                statusMessage = "Không tìm thấy tọa độ trong link vừa copy."
             }
-        }
-    }
-
-    private func runAINoteClassification() {
-        isAnalyzingNoteAI = true
-        statusMessage = nil
-        let text = customer.note
-        Task {
-            defer { isAnalyzingNoteAI = false }
-            let result = await GeminiService.shared.classifyCustomerNoteAI(text, settings: store.settings)
-            isUpdatingSeverityProgrammatically = true
-            customer.severity = result.severity
-            isUpdatingSeverityProgrammatically = false
-            userManuallyPickedSeverity = false
-            customer.aiWarningSummary = result.shortWarning
-            for tag in result.suggestedTags where !customer.tags.contains(tag) {
-                customer.tags.append(tag)
-            }
-            statusMessage = "AI đã gán mức độ: \(result.severity.displayName)"
         }
     }
 
@@ -378,7 +344,6 @@ struct CustomerFormView: View {
         onSaved?(savedCustomer)
         dismiss()
 
-        // Nếu có ghi chú và có bật Gemini API -> chạy ngầm nâng cấp phân tích ngữ nghĩa không làm chậm thao tác Lưu
         if !trimmedNote.isEmpty && settingsSnapshot.isGeminiConfigured {
             Task { @MainActor in
                 let aiResult = await GeminiService.shared.classifyCustomerNoteAI(trimmedNote, settings: settingsSnapshot)
@@ -391,38 +356,6 @@ struct CustomerFormView: View {
                     upgraded.tags.append(tag)
                 }
                 appStore.saveCustomer(upgraded)
-            }
-        }
-    }
-}
-
-private struct FlowTagGrid: View {
-    let tags: [String]
-    @Binding var selectedTags: [String]
-    let accentColor: Color
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 6)], alignment: .leading, spacing: 6) {
-            ForEach(tags, id: \.self) { tag in
-                let isSelected = selectedTags.contains(tag)
-                Button {
-                    if isSelected {
-                        selectedTags.removeAll { $0 == tag }
-                    } else {
-                        selectedTags.append(tag)
-                    }
-                } label: {
-                    Text(tag)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity)
-                        .background(isSelected ? accentColor : Color(.tertiarySystemBackground))
-                        .foregroundColor(isSelected ? .white : .primary)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
             }
         }
     }

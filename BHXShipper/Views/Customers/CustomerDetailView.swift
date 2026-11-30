@@ -13,6 +13,8 @@ struct CustomerDetailView: View {
     @State private var showHouseLibrary = false
     @State private var zoomImage: UIImage? = nil
     @State private var zoomTitle: String = "Hình nhà khách"
+    @State private var cloudHouseImages: [String: UIImage] = [:]
+    @State private var photoSaver = PhotoAlbumSaver()
 
     private var customer: Customer? {
         store.customers.first { $0.id == customerId }
@@ -154,12 +156,22 @@ struct CustomerDetailView: View {
                 .background(Color(.secondarySystemGroupedBackground))
                 .cornerRadius(14)
 
-                // 4. House Photos Gallery (Hình nhà khách)
+                // 4. House Photos Gallery (Hình nhà khách — hỗ trợ tải xuống cả ảnh máy & ảnh Cloud)
+                let allHouseImages = resolvedHouseImages(for: customer)
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Label("Hình ảnh nhà khách (\(customer.houseImageLocalPaths.count))", systemImage: "house.and.flag.fill")
+                        Label("Hình ảnh nhà khách (\(max(customer.houseImageLocalPaths.count, customer.houseImageCloudUrls.count)))", systemImage: "house.and.flag.fill")
                             .font(.headline)
                         Spacer()
+                        if !allHouseImages.isEmpty {
+                            Button {
+                                downloadAllHousePhotos(allHouseImages)
+                            } label: {
+                                Image(systemName: "arrow.down.circle")
+                                    .font(.title3)
+                            }
+                            .buttonStyle(.plain)
+                        }
                         Menu {
                             Button {
                                 showHouseCamera = true
@@ -177,17 +189,17 @@ struct CustomerDetailView: View {
                         }
                     }
 
-                    if customer.houseImageLocalPaths.isEmpty {
+                    if customer.houseImageLocalPaths.isEmpty && customer.houseImageCloudUrls.isEmpty {
                         Text("Chưa có ảnh nhà khách. Chụp mặt tiền nhà hoặc đầu hẻm để các lần giao sau tìm nhà cực nhanh!")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     } else {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
-                                ForEach(customer.houseImageLocalPaths, id: \.self) { path in
-                                    if let img = ImageStorageService.shared.loadImage(relativePath: path) {
+                                ForEach(Array(allHouseImages.enumerated()), id: \.offset) { idx, img in
+                                    ZStack(alignment: .bottomTrailing) {
                                         Button {
-                                            zoomTitle = "Nhà \(customer.name)"
+                                            zoomTitle = "Nhà \(customer.name) (\(idx + 1))"
                                             zoomImage = img
                                         } label: {
                                             Image(uiImage: img)
@@ -198,9 +210,23 @@ struct CustomerDetailView: View {
                                                 .cornerRadius(12)
                                         }
                                         .buttonStyle(.plain)
+
+                                        Button {
+                                            saveSingleHousePhoto(img)
+                                        } label: {
+                                            Image(systemName: "arrow.down.circle.fill")
+                                                .font(.title3)
+                                                .foregroundColor(.white)
+                                                .background(Color.black.opacity(0.45).clipShape(Circle()))
+                                                .padding(6)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
                                 }
                             }
+                        }
+                        .onAppear {
+                            prefetchCloudHouseImages(for: customer)
                         }
                     }
                 }
@@ -304,5 +330,55 @@ struct CustomerDetailView: View {
             store.saveCustomer(updated)
             store.showToast("Đã lưu ảnh nhà khách trên máy!")
         }
+    }
+
+    private func resolvedHouseImages(for customer: Customer) -> [UIImage] {
+        var result: [UIImage] = []
+        let totalCount = max(customer.houseImageLocalPaths.count, customer.houseImageCloudUrls.count)
+        for i in 0..<totalCount {
+            if i < customer.houseImageLocalPaths.count,
+               let localImg = ImageStorageService.shared.loadImage(relativePath: customer.houseImageLocalPaths[i]) {
+                result.append(localImg)
+            } else if i < customer.houseImageCloudUrls.count,
+                      let cloudImg = cloudHouseImages[customer.houseImageCloudUrls[i]] {
+                result.append(cloudImg)
+            }
+        }
+        return result
+    }
+
+    private func prefetchCloudHouseImages(for customer: Customer) {
+        for (idx, urlStr) in customer.houseImageCloudUrls.enumerated() {
+            let hasLocal = idx < customer.houseImageLocalPaths.count
+                && ImageStorageService.shared.loadImage(relativePath: customer.houseImageLocalPaths[idx]) != nil
+            if hasLocal || cloudHouseImages[urlStr] != nil { continue }
+            guard let url = URL(string: urlStr) else { continue }
+            Task {
+                if let (data, _) = try? await URLSession.shared.data(from: url),
+                   let img = UIImage(data: data) {
+                    cloudHouseImages[urlStr] = img
+                }
+            }
+        }
+    }
+
+    private func saveSingleHousePhoto(_ image: UIImage) {
+        photoSaver.save(image) { error in
+            DispatchQueue.main.async {
+                if let err = error {
+                    store.showToast("Lỗi tải ảnh: \(err.localizedDescription)")
+                } else {
+                    store.showToast("Đã tải ảnh nhà khách về Ảnh iPhone!")
+                }
+            }
+        }
+    }
+
+    private func downloadAllHousePhotos(_ images: [UIImage]) {
+        guard !images.isEmpty else { return }
+        for img in images {
+            UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
+        }
+        store.showToast("Đã tải \(images.count) ảnh nhà khách về Ảnh iPhone!")
     }
 }

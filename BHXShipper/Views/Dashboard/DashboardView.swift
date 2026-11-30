@@ -188,7 +188,7 @@ struct DashboardView: View {
     private var heroCashCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Tiền mặt đang cầm")
+                Text("Tiền cần nộp / Đưa két")
                     .font(.subheadline.weight(.medium))
                     .foregroundColor(.white.opacity(0.88))
                 Spacer()
@@ -204,6 +204,14 @@ struct DashboardView: View {
             Text(cashHoldingToday.vndFormatted)
                 .font(.system(size: 32, weight: .bold, design: .rounded))
                 .foregroundColor(.white)
+
+            let personalCKPending = pendingDayOrders.filter { $0.paymentMethod == .bankTransferShipper }
+            if !personalCKPending.isEmpty {
+                let ckTotal = personalCKPending.reduce(0) { $0 + $1.collectAmount }
+                Text("Gồm \(personalCKPending.count) đơn CK cá nhân cần đưa két: \(ckTotal.vndFormatted)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(Color(red: 1.0, green: 0.94, blue: 0.72))
+            }
 
             if cashHoldingAll > cashHoldingToday {
                 HStack {

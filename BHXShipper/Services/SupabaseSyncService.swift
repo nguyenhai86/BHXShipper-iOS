@@ -8,6 +8,13 @@ struct SyncSummary {
     var errorMessage: String? = nil
 }
 
+struct PullSummary {
+    var restoredCustomers: Int = 0
+    var restoredOrders: Int = 0
+    var skippedLocalNewer: Int = 0
+    var errorMessage: String? = nil
+}
+
 final class SupabaseSyncService {
     static let shared = SupabaseSyncService()
 
@@ -46,9 +53,8 @@ final class SupabaseSyncService {
         let pendingCustomers = DatabaseManager.shared.fetchPendingSyncCustomers()
         for var customer in pendingCustomers {
             do {
-                // Cắt bớt URL cũ nếu người dùng vừa xóa bớt ảnh nhà trên máy
-                var cloudUrls = Array(customer.houseImageCloudUrls.prefix(customer.houseImageLocalPaths.count))
-                for (index, localPath) in customer.houseImageLocalPaths.enumerated() {
+                var cloudUrls = customer.houseImageCloudUrls
+                for (index, localPath) in customer.houseImageLocalPaths.enumerated() where !localPath.isEmpty {
                     if index < cloudUrls.count && !cloudUrls[index].isEmpty {
                         continue
                     }
@@ -302,5 +308,176 @@ final class SupabaseSyncService {
                 userInfo: [NSLocalizedDescriptionKey: "Supabase không cập nhật dòng (kiểm tra tắt RLS hoặc chạy lại SQL trong Cài đặt)."]
             )
         }
+    }
+
+    // MARK: - 2-Way Sync: Pull / Restore All Customers & Orders from Supabase
+
+    func pullFromSupabase(settings: AppSettings) async -> PullSummary {
+        var summary = PullSummary()
+        guard settings.isSupabaseConfigured else {
+            summary.errorMessage = "Chưa bật hoặc chưa cấu hình Supabase trong Cài đặt."
+            return summary
+        }
+
+        let baseURL = normalizedBaseURL(settings.supabaseUrl)
+        let apiKey = settings.supabaseAnonKey.components(separatedBy: .whitespacesAndNewlines).joined()
+
+        do {
+            // 1. Tải toàn bộ Customers từ Supabase
+            let remoteCustomerDicts = try await fetchAllRows(table: "customers", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
+            let localCustomers = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCustomers().map { ($0.id, $0) })
+
+            for row in remoteCustomerDicts {
+                guard let remote = parseRemoteCustomer(row) else { continue }
+                if let local = localCustomers[remote.id] {
+                    // Không ghi đè nếu máy đang có thay đổi cục bộ mới hơn chưa đẩy lên
+                    if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
+                        summary.skippedLocalNewer += 1
+                        continue
+                    }
+                    var merged = remote
+                    merged.houseImageLocalPaths = local.houseImageLocalPaths
+                    merged.syncStatus = .synced
+                    DatabaseManager.shared.upsertCustomer(merged)
+                } else {
+                    DatabaseManager.shared.upsertCustomer(remote)
+                }
+                summary.restoredCustomers += 1
+            }
+
+            // 2. Tải toàn bộ Orders từ Supabase
+            let remoteOrderDicts = try await fetchAllRows(table: "orders", orderBy: "delivery_time.desc", baseURL: baseURL, apiKey: apiKey)
+            let localOrders = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllOrders().map { ($0.id, $0) })
+
+            for row in remoteOrderDicts {
+                guard let remote = parseRemoteOrder(row) else { continue }
+                if let local = localOrders[remote.id] {
+                    if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
+                        summary.skippedLocalNewer += 1
+                        continue
+                    }
+                    var merged = remote
+                    merged.localImagePath = local.localImagePath
+                    merged.originalBatchImagePath = local.originalBatchImagePath
+                    merged.syncStatus = .synced
+                    DatabaseManager.shared.upsertOrder(merged)
+                } else {
+                    DatabaseManager.shared.upsertOrder(remote)
+                }
+                summary.restoredOrders += 1
+            }
+        } catch {
+            summary.errorMessage = error.localizedDescription
+        }
+
+        return summary
+    }
+
+    private func fetchAllRows(table: String, orderBy: String, baseURL: String, apiKey: String) async throws -> [[String: Any]] {
+        var allRows: [[String: Any]] = []
+        let pageSize = 500
+        var offset = 0
+
+        while true {
+            guard let url = URL(string: "\(baseURL)/rest/v1/\(table)?select=*&order=\(orderBy)") else { break }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            applyAuthHeaders(to: &request, apiKey: apiKey)
+            request.setValue("\(offset)-\(offset + pageSize - 1)", forHTTPHeaderField: "Range")
+            request.setValue("items", forHTTPHeaderField: "Range-Unit")
+            request.timeoutInterval = 30
+
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw NSError(domain: "SupabasePull", code: 500, userInfo: [NSLocalizedDescriptionKey: "Không nhận được phản hồi từ Supabase."])
+            }
+            // HTTP 416 Range Not Satisfiable = hết dữ liệu
+            if http.statusCode == 416 { break }
+            guard (200...299).contains(http.statusCode) else {
+                let msg = String(data: data, encoding: .utf8) ?? ""
+                throw NSError(domain: "SupabasePull", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Tải bảng \(table) lỗi (\(http.statusCode)): \(msg.prefix(200))"])
+            }
+            guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { break }
+            allRows.append(contentsOf: rows)
+            if rows.count < pageSize { break }
+            offset += pageSize
+        }
+
+        return allRows
+    }
+
+    private func parseSupabaseISO8601(_ value: Any?) -> Date? {
+        guard let str = value as? String, !str.isEmpty else { return nil }
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = withFrac.date(from: str) { return d }
+
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        if let d = plain.date(from: str) { return d }
+        return nil
+    }
+
+    private func parseRemoteCustomer(_ row: [String: Any]) -> Customer? {
+        guard let id = row["id"] as? String, !id.isEmpty else { return nil }
+        return Customer(
+            id: id,
+            name: row["name"] as? String ?? "",
+            phone: (row["phone"] as? String ?? "").normalizedVNPhone,
+            zaloName: row["zalo_name"] as? String ?? "",
+            zaloLink: row["zalo_link"] as? String ?? "",
+            address: row["address"] as? String ?? "",
+            latitude: row["latitude"] as? Double,
+            longitude: row["longitude"] as? Double,
+            mapUrl: row["map_url"] as? String ?? "",
+            note: row["note"] as? String ?? "",
+            severity: CustomerSeverity(rawValue: row["severity"] as? String ?? "neutral") ?? .neutral,
+            aiWarningSummary: row["ai_warning_summary"] as? String ?? "",
+            tags: row["tags"] as? [String] ?? [],
+            houseImageLocalPaths: [],
+            houseImageCloudUrls: row["house_image_cloud_urls"] as? [String] ?? [],
+            syncStatus: .synced,
+            createdAt: parseSupabaseISO8601(row["created_at"]) ?? Date(),
+            updatedAt: parseSupabaseISO8601(row["updated_at"]) ?? Date()
+        )
+    }
+
+    private func parseRemoteOrder(_ row: [String: Any]) -> Order? {
+        guard let id = row["id"] as? String, !id.isEmpty else { return nil }
+        return Order(
+            id: id,
+            customerId: row["customer_id"] as? String,
+            batchCaptureId: row["batch_capture_id"] as? String,
+            orderType: OrderType(rawValue: row["order_type"] as? String ?? "GIAO_HANG") ?? .delivery,
+            paymentMethod: PaymentMethod(rawValue: row["payment_method"] as? String ?? "TIEN_MAT") ?? .cash,
+            status: OrderStatus(rawValue: row["status"] as? String ?? "CHO_NOP_TIEN") ?? .pendingHandover,
+            invoiceCode: (row["invoice_code"] as? String ?? "").normalizedOVCode,
+            deliveryCode: row["delivery_code"] as? String ?? "",
+            deliverySlot: row["delivery_slot"] as? String ?? "",
+            summary: row["summary"] as? String ?? "",
+            deliveryTime: parseSupabaseISO8601(row["delivery_time"]) ?? Date(),
+            shippingFee: row["shipping_fee"] as? Int ?? 0,
+            totalAmount: row["total_amount"] as? Int ?? 0,
+            collectAmount: row["collect_amount"] as? Int ?? 0,
+            transferAmount: row["transfer_amount"] as? Int ?? 0,
+            pointsUsed: row["points_used"] as? Int ?? 0,
+            customerNameHint: row["customer_name_hint"] as? String ?? "",
+            customerPhoneHint: (row["customer_phone_hint"] as? String ?? "").normalizedVNPhone,
+            customerPhoneLast4: row["customer_phone_last4"] as? String ?? "",
+            receiverName: row["receiver_name"] as? String ?? "",
+            receiverPhone: (row["receiver_phone"] as? String ?? "").normalizedVNPhone,
+            deliveryAddress: row["delivery_address"] as? String ?? "",
+            cashierName: row["cashier_name"] as? String ?? "",
+            handoverTime: parseSupabaseISO8601(row["handover_time"]),
+            localImagePath: nil,
+            cloudImageUrl: row["cloud_image_url"] as? String,
+            originalBatchImagePath: nil,
+            ocrStatus: OcrStatus(rawValue: row["ocr_status"] as? String ?? "DONE") ?? .done,
+            syncStatus: .synced,
+            note: row["note"] as? String ?? "",
+            staffCode: row["staff_code"] as? String ?? "",
+            createdAt: parseSupabaseISO8601(row["created_at"]) ?? Date(),
+            updatedAt: parseSupabaseISO8601(row["updated_at"]) ?? Date()
+        )
     }
 }

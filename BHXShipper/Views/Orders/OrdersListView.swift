@@ -1,4 +1,25 @@
 import SwiftUI
+import UIKit
+
+enum QuickDatePreset: String, CaseIterable, Identifiable {
+    case all = "Tất cả"
+    case today = "Hôm nay"
+    case yesterday = "Hôm qua"
+    case last7Days = "7 ngày"
+    case custom = "Chọn ngày"
+
+    var id: String { rawValue }
+}
+
+enum QuickShiftPreset: String, CaseIterable, Identifiable {
+    case allDay = "Cả ngày"
+    case morning = "Sáng (6-12h)"
+    case afternoon = "Chiều (12-18h)"
+    case evening = "Tối (18-23h)"
+    case custom = "Tùy giờ"
+
+    var id: String { rawValue }
+}
 
 struct OrdersListView: View {
     @EnvironmentObject private var store: AppStore
@@ -8,11 +29,11 @@ struct OrdersListView: View {
     @State private var filterOrderType: OrderType? = nil
     @State private var filterPayment: PaymentMethod? = nil
 
-    // Lọc theo ngày & khung giờ giao
-    @State private var useDateRange: Bool = false
+    // 1-tap Date & Shift filter
+    @State private var datePreset: QuickDatePreset = .all
     @State private var startDate: Date = Calendar.current.startOfDay(for: Date())
     @State private var endDate: Date = Date()
-    @State private var useTimeRange: Bool = false
+    @State private var shiftPreset: QuickShiftPreset = .allDay
     @State private var startHour: Int = 6
     @State private var endHour: Int = 22
     @State private var showFilterSheet: Bool = false
@@ -22,10 +43,14 @@ struct OrdersListView: View {
     @State private var selectedIdsForHandover: Set<String> = []
     @State private var showBatchHandoverSheet: Bool = false
     @State private var showBatchCollageSheet: Bool = false
-    @State private var showQuickSearch: Bool = false
+
+    private let quickStatuses: [OrderStatus] = [
+        .pendingHandover, .handedOver, .paidOnline, .recordedOnly
+    ]
 
     private var filteredOrders: [Order] {
         let normQuery = searchText.vietnameseNormalized
+        let digitsOnly = searchText.filter { $0.isNumber }
         let cal = Calendar.current
 
         return store.orders.filter { order in
@@ -33,18 +58,43 @@ struct OrdersListView: View {
             if let ot = filterOrderType, order.orderType != ot { return false }
             if let pm = filterPayment, order.paymentMethod != pm { return false }
 
-            if useDateRange {
+            // Date filter
+            switch datePreset {
+            case .all:
+                break
+            case .today:
+                if !cal.isDateInToday(order.deliveryTime) { return false }
+            case .yesterday:
+                if !cal.isDateInYesterday(order.deliveryTime) { return false }
+            case .last7Days:
+                let s = cal.date(byAdding: .day, value: -6, to: cal.startOfDay(for: Date())) ?? Date()
+                if order.deliveryTime < s { return false }
+            case .custom:
                 let sDay = cal.startOfDay(for: startDate)
                 let eDay = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: endDate)) ?? endDate
                 if order.deliveryTime < sDay || order.deliveryTime >= eDay { return false }
             }
 
-            if useTimeRange {
-                let hour = cal.component(.hour, from: order.deliveryTime)
-                if hour < startHour || hour > endHour { return false }
+            // Shift / Time filter
+            let hour = cal.component(.hour, from: order.deliveryTime)
+            switch shiftPreset {
+            case .allDay: break
+            case .morning: if hour < 6 || hour >= 12 { return false }
+            case .afternoon: if hour < 12 || hour >= 18 { return false }
+            case .evening: if hour < 18 || hour > 23 { return false }
+            case .custom: if hour < startHour || hour > endHour { return false }
             }
 
             if !normQuery.isEmpty {
+                if !digitsOnly.isEmpty {
+                    if order.customerPhoneHint.contains(digitsOnly)
+                        || order.customerPhoneLast4.contains(digitsOnly)
+                        || order.receiverPhone.contains(digitsOnly)
+                        || String(order.collectAmount).contains(digitsOnly)
+                        || String(order.totalAmount).contains(digitsOnly) {
+                        return true
+                    }
+                }
                 let customer = store.customer(forId: order.customerId)
                 let haystack = [
                     order.invoiceCode,
@@ -72,27 +122,21 @@ struct OrdersListView: View {
         filteredOrders.filter { $0.needsCashHandover }
     }
 
-    private var activeFilterCount: Int {
-        var count = 0
-        if filterStatus != nil { count += 1 }
-        if filterOrderType != nil { count += 1 }
-        if filterPayment != nil { count += 1 }
-        if useDateRange { count += 1 }
-        if useTimeRange { count += 1 }
-        return count
+    private var hasExtraFilters: Bool {
+        filterOrderType != nil || filterPayment != nil || datePreset != .all || shiftPreset != .allDay || filterStatus == .cancelled
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Quick Status Filter Chips
+                // Clean 5-chip status bar
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        statusChip(title: "Tất cả (\(store.orders.count))", isSelected: filterStatus == nil) {
+                        statusChip("Tất cả (\(store.orders.count))", active: filterStatus == nil) {
                             filterStatus = nil
                         }
-                        ForEach(OrderStatus.allCases) { st in
-                            statusChip(title: st.displayName, isSelected: filterStatus == st) {
+                        ForEach(quickStatuses) { st in
+                            statusChip(st.displayName, active: filterStatus == st) {
                                 filterStatus = (filterStatus == st) ? nil : st
                             }
                         }
@@ -101,7 +145,7 @@ struct OrdersListView: View {
                     .padding(.vertical, 8)
                 }
 
-                if activeFilterCount > 0 {
+                if hasExtraFilters {
                     HStack {
                         Image(systemName: "line.3.horizontal.decrease.circle.fill")
                             .foregroundColor(.accentColor)
@@ -110,31 +154,28 @@ struct OrdersListView: View {
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                         Spacer()
-                        Button("Xóa lọc") {
-                            resetFilters()
-                        }
-                        .font(.caption.weight(.bold))
+                        Button("Xóa lọc") { resetFilters() }
+                            .font(.caption.weight(.bold))
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 6)
                 }
 
-                if filteredOrders.isEmpty {
-                    VStack(spacing: 10) {
+                let shownList = isBatchMode ? batchEligibleOrders : filteredOrders
+                if shownList.isEmpty {
+                    VStack(spacing: 8) {
                         Spacer()
                         Image(systemName: "doc.text.magnifyingglass")
-                            .font(.system(size: 44))
+                            .font(.system(size: 40))
                             .foregroundColor(.secondary)
-                        Text("Không tìm thấy đơn hàng phù hợp")
-                            .font(.headline)
-                        Text("Thử đổi từ khóa hoặc bộ lọc ngày/giờ.")
-                            .font(.caption)
+                        Text(isBatchMode ? "Không có đơn chờ nộp / đưa két" : "Không tìm thấy đơn hàng")
+                            .font(.subheadline.weight(.semibold))
                             .foregroundColor(.secondary)
                         Spacer()
                     }
                 } else {
                     List {
-                        ForEach(isBatchMode ? batchEligibleOrders : filteredOrders) { order in
+                        ForEach(shownList) { order in
                             if isBatchMode {
                                 Button {
                                     toggleSelection(order.id)
@@ -147,7 +188,7 @@ struct OrdersListView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
-                                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                                .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
                                 .listRowBackground(Color.clear)
                             } else {
                                 NavigationLink {
@@ -155,7 +196,25 @@ struct OrdersListView: View {
                                 } label: {
                                     OrderRowCard(order: order, linkedCustomer: store.customer(forId: order.customerId))
                                 }
-                                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                                .contextMenu {
+                                    if !order.invoiceCode.isEmpty {
+                                        Button {
+                                            UIPasteboard.general.string = order.invoiceCode
+                                            store.showToast("Đã copy Số CT: \(order.invoiceCode)")
+                                        } label: {
+                                            Label("Copy Số CT (\(order.invoiceCode))", systemImage: "doc.on.doc")
+                                        }
+                                    }
+                                    if !order.deliveryCode.isEmpty {
+                                        Button {
+                                            UIPasteboard.general.string = order.deliveryCode
+                                            store.showToast("Đã copy Mã đơn: \(order.deliveryCode)")
+                                        } label: {
+                                            Label("Copy Mã đơn (\(order.deliveryCode))", systemImage: "doc.on.doc")
+                                        }
+                                    }
+                                }
+                                .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
                                 .listRowBackground(Color.clear)
                             }
                         }
@@ -164,29 +223,27 @@ struct OrdersListView: View {
                     .background(Color(.systemGroupedBackground))
                 }
 
-                // Sticky Bottom Bar for Batch Handover
+                // Batch Handover & Collage Sticky Bar
                 if isBatchMode {
                     let chosenOrders = batchEligibleOrders.filter { selectedIdsForHandover.contains($0.id) }
                     let totalCash = chosenOrders.reduce(0) { $0 + $1.collectAmount }
 
-                    HStack(spacing: 12) {
-                        Button {
+                    HStack(spacing: 10) {
+                        Button(selectedIdsForHandover.count == batchEligibleOrders.count ? "Bỏ chọn" : "Chọn hết") {
                             if selectedIdsForHandover.count == batchEligibleOrders.count {
                                 selectedIdsForHandover.removeAll()
                             } else {
                                 selectedIdsForHandover = Set(batchEligibleOrders.map { $0.id })
                             }
-                        } label: {
-                            Text(selectedIdsForHandover.count == batchEligibleOrders.count ? "Bỏ chọn" : "Chọn hết")
-                                .font(.subheadline.weight(.semibold))
                         }
+                        .font(.caption.weight(.semibold))
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(chosenOrders.count) đơn đã chọn")
-                                .font(.caption)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(chosenOrders.count) đơn")
+                                .font(.caption2)
                                 .foregroundColor(.secondary)
                             Text(totalCash.vndFormatted)
-                                .font(.headline.weight(.bold))
+                                .font(.subheadline.weight(.bold))
                                 .foregroundColor(.orange)
                         }
 
@@ -196,12 +253,11 @@ struct OrdersListView: View {
                             showBatchCollageSheet = true
                         } label: {
                             Image(systemName: "photo.stack")
-                                .font(.subheadline.weight(.bold))
                         }
                         .buttonStyle(.bordered)
                         .disabled(chosenOrders.isEmpty)
 
-                        Button("Giao thu ngân") {
+                        Button("Giao / Đưa két") {
                             showBatchHandoverSheet = true
                         }
                         .font(.subheadline.weight(.bold))
@@ -209,13 +265,14 @@ struct OrdersListView: View {
                         .tint(.orange)
                         .disabled(chosenOrders.isEmpty)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                     .background(Color(.systemBackground).shadow(color: .black.opacity(0.08), radius: 5, y: -2))
                 }
             }
             .navigationTitle("Đơn hàng")
-            .searchable(text: $searchText, prompt: "Tìm Số CT (OV...), mã ĐGH, 4 số cuối, thu ngân...")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, prompt: "Tìm mã OV, 4 số cuối, tên khách, số tiền...")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button(isBatchMode ? "Xong" : "Nộp gộp") {
@@ -226,27 +283,23 @@ struct OrdersListView: View {
                     }
                     .fontWeight(.semibold)
                 }
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    Button {
-                        showQuickSearch = true
-                    } label: {
-                        Image(systemName: "magnifyingglass.circle.fill")
-                    }
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         showFilterSheet = true
                     } label: {
-                        Image(systemName: activeFilterCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        Image(systemName: hasExtraFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                     }
                 }
             }
             .sheet(isPresented: $showFilterSheet) {
                 OrderFilterSheet(
+                    filterStatus: $filterStatus,
                     filterOrderType: $filterOrderType,
                     filterPayment: $filterPayment,
-                    useDateRange: $useDateRange,
+                    datePreset: $datePreset,
                     startDate: $startDate,
                     endDate: $endDate,
-                    useTimeRange: $useTimeRange,
+                    shiftPreset: $shiftPreset,
                     startHour: $startHour,
                     endHour: $endHour
                 )
@@ -262,13 +315,9 @@ struct OrdersListView: View {
                 let chosen = batchEligibleOrders.filter { selectedIdsForHandover.contains($0.id) }
                 ReceiptCollageSheet(
                     orders: chosen,
-                    title: "HÓA ĐƠN NỘP GỘP — \(Date().shortDateVN)",
-                    subtitle: "Đã chọn \(chosen.count) đơn chờ nộp thu ngân",
+                    title: "NỘP GỘP \(Date().shortDateVN)",
                     allowScopeFilter: false
                 )
-            }
-            .sheet(isPresented: $showQuickSearch) {
-                QuickSearchView(initialMode: .orders)
             }
         }
     }
@@ -281,14 +330,14 @@ struct OrdersListView: View {
         }
     }
 
-    private func statusChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+    private func statusChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
-                .background(isSelected ? Color.accentColor : Color(.secondarySystemBackground))
-                .foregroundColor(isSelected ? .white : .primary)
+                .background(active ? Color.accentColor : Color(.secondarySystemBackground))
+                .foregroundColor(active ? .white : .primary)
                 .clipShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -296,11 +345,15 @@ struct OrdersListView: View {
 
     private var filterSummaryText: String {
         var parts: [String] = []
-        if useDateRange { parts.append("\(startDate.shortDateVN) – \(endDate.shortDateVN)") }
-        if useTimeRange { parts.append(String(format: "%02d:00–%02d:59", startHour, endHour)) }
+        if datePreset != .all {
+            parts.append(datePreset == .custom ? "\(startDate.shortDateVN)–\(endDate.shortDateVN)" : datePreset.rawValue)
+        }
+        if shiftPreset != .allDay {
+            parts.append(shiftPreset == .custom ? "\(startHour)h–\(endHour)h" : shiftPreset.rawValue)
+        }
         if let ot = filterOrderType { parts.append(ot.shortLabel) }
         if let pm = filterPayment { parts.append(pm.shortLabel) }
-        if let st = filterStatus { parts.append(st.displayName) }
+        if filterStatus == .cancelled { parts.append("Đã hủy") }
         return parts.joined(separator: " • ")
     }
 
@@ -308,12 +361,12 @@ struct OrdersListView: View {
         filterStatus = nil
         filterOrderType = nil
         filterPayment = nil
-        useDateRange = false
-        useTimeRange = false
+        datePreset = .all
+        shiftPreset = .allDay
     }
 }
 
-// MARK: - Reusable Order Row Card
+// MARK: - Minimalist Order Row Card
 
 struct OrderRowCard: View {
     let order: Order
@@ -321,7 +374,6 @@ struct OrderRowCard: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            // Compact Receipt Thumbnail
             Group {
                 if let img = ImageStorageService.shared.loadImage(relativePath: order.localImagePath) {
                     Image(uiImage: img)
@@ -341,7 +393,6 @@ struct OrderRowCard: View {
             .cornerRadius(8)
 
             VStack(alignment: .leading, spacing: 4) {
-                // Row 1: Code + Amount
                 HStack(alignment: .firstTextBaseline) {
                     Text(!order.invoiceCode.isEmpty ? order.invoiceCode : (!order.deliveryCode.isEmpty ? "ĐGH: \(order.deliveryCode)" : "Đơn mới"))
                         .font(.subheadline.weight(.semibold))
@@ -349,10 +400,9 @@ struct OrderRowCard: View {
                     Spacer()
                     Text(order.status == .paidOnline ? "CK 0đ" : order.collectAmount.vndFormatted)
                         .font(.subheadline.weight(.bold))
-                        .foregroundColor(order.needsCashHandover ? .orange : (order.status == .paidOnline ? .blue : .primary))
+                        .foregroundColor(order.needsCashHandover ? (order.paymentMethod == .bankTransferShipper ? .purple : .orange) : (order.status == .paidOnline ? .blue : .primary))
                 }
 
-                // Row 2: Customer + Time
                 HStack(spacing: 5) {
                     if let cust = linkedCustomer, cust.severity == .red || cust.severity == .amber {
                         Circle()
@@ -375,18 +425,22 @@ struct OrderRowCard: View {
                         .foregroundColor(.secondary)
                 }
 
-                // Row 3: Minimal Status + Cashier + Sync dot
                 HStack(spacing: 6) {
                     Text(order.status.displayName)
                         .font(.caption2.weight(.semibold))
                         .foregroundColor(order.status.color)
+                    if order.paymentMethod == .bankTransferShipper {
+                        Text("• CK cá nhân")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.purple)
+                    }
                     if order.status == .paidOnline && order.totalAmount > 0 {
                         Text("• \(order.totalAmount.vndFormatted)")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
                     if !order.cashierName.isEmpty {
-                        Text("• TN: \(order.cashierName)")
+                        Text("• \(order.cashierName)")
                             .font(.caption2)
                             .foregroundColor(.green)
                             .lineLimit(1)
@@ -405,39 +459,35 @@ struct OrderRowCard: View {
     }
 }
 
-// MARK: - Date & Time Range Filter Sheet
+// MARK: - 1-Tap Date & Shift Filter Sheet (Zero toggles!)
 
 private struct OrderFilterSheet: View {
     @Environment(\.dismiss) private var dismiss
 
+    @Binding var filterStatus: OrderStatus?
     @Binding var filterOrderType: OrderType?
     @Binding var filterPayment: PaymentMethod?
-    @Binding var useDateRange: Bool
+    @Binding var datePreset: QuickDatePreset
     @Binding var startDate: Date
     @Binding var endDate: Date
-    @Binding var useTimeRange: Bool
+    @Binding var shiftPreset: QuickShiftPreset
     @Binding var startHour: Int
     @Binding var endHour: Int
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Lọc theo Ngày giao") {
-                    Toggle("Bật lọc khoảng ngày", isOn: $useDateRange)
-                    if useDateRange {
+                Section("Ngày giao (1 chạm)") {
+                    ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            quickPreset("Hôm nay") {
-                                startDate = Date(); endDate = Date()
-                            }
-                            quickPreset("Hôm qua") {
-                                let y = Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date()
-                                startDate = y; endDate = y
-                            }
-                            quickPreset("7 ngày") {
-                                startDate = Calendar.current.date(byAdding: .day, value: -6, to: Date()) ?? Date()
-                                endDate = Date()
+                            ForEach(QuickDatePreset.allCases) { p in
+                                chip(p.rawValue, active: datePreset == p) { datePreset = p }
                             }
                         }
+                        .padding(.vertical, 2)
+                    }
+
+                    if datePreset == .custom {
                         DatePicker("Từ ngày", selection: $startDate, displayedComponents: .date)
                             .environment(\.locale, Locale(identifier: "vi_VN"))
                         DatePicker("Đến ngày", selection: $endDate, displayedComponents: .date)
@@ -445,43 +495,47 @@ private struct OrderFilterSheet: View {
                     }
                 }
 
-                Section("Lọc theo Khung giờ giao") {
-                    Toggle("Bật lọc theo giờ", isOn: $useTimeRange)
-                    if useTimeRange {
+                Section("Khung giờ / Ca giao (1 chạm)") {
+                    ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            quickPreset("Ca sáng (6-12h)") { startHour = 6; endHour = 12 }
-                            quickPreset("Ca chiều (12-18h)") { startHour = 12; endHour = 18 }
-                            quickPreset("Ca tối (18-23h)") { startHour = 18; endHour = 23 }
+                            ForEach(QuickShiftPreset.allCases) { s in
+                                chip(s.rawValue, active: shiftPreset == s) { shiftPreset = s }
+                            }
                         }
+                        .padding(.vertical, 2)
+                    }
+
+                    if shiftPreset == .custom {
                         Stepper("Từ giờ: \(String(format: "%02d:00", startHour))", value: $startHour, in: 0...23)
                         Stepper("Đến giờ: \(String(format: "%02d:59", endHour))", value: $endHour, in: startHour...23)
                     }
                 }
 
-                Section("Loại đơn & Thanh toán") {
+                Section("Phân loại") {
                     Picker("Loại đơn", selection: $filterOrderType) {
                         Text("Tất cả").tag(OrderType?.none)
-                        ForEach(OrderType.allCases) { type in
-                            Text(type.displayName).tag(OrderType?.some(type))
-                        }
+                        ForEach(OrderType.allCases) { t in Text(t.displayName).tag(OrderType?.some(t)) }
                     }
-                    Picker("Hình thức thanh toán", selection: $filterPayment) {
+                    Picker("Thanh toán", selection: $filterPayment) {
                         Text("Tất cả").tag(PaymentMethod?.none)
-                        ForEach(PaymentMethod.allCases) { pm in
-                            Text(pm.displayName).tag(PaymentMethod?.some(pm))
-                        }
+                        ForEach(PaymentMethod.allCases) { p in Text(p.displayName).tag(PaymentMethod?.some(p)) }
+                    }
+                    Picker("Trạng thái", selection: $filterStatus) {
+                        Text("Tất cả").tag(OrderStatus?.none)
+                        ForEach(OrderStatus.allCases) { s in Text(s.displayName).tag(OrderStatus?.some(s)) }
                     }
                 }
             }
-            .navigationTitle("Lọc theo Ngày & Giờ")
+            .navigationTitle("Lọc Ngày & Giờ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Đặt lại") {
+                    Button("Xóa lọc") {
+                        filterStatus = nil
                         filterOrderType = nil
                         filterPayment = nil
-                        useDateRange = false
-                        useTimeRange = false
+                        datePreset = .all
+                        shiftPreset = .allDay
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -492,9 +546,16 @@ private struct OrderFilterSheet: View {
         }
     }
 
-    private func quickPreset(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.bordered)
+    private func chip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(active ? Color.accentColor : Color(.secondarySystemBackground))
+                .foregroundColor(active ? .white : .primary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }

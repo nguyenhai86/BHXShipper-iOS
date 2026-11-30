@@ -12,7 +12,8 @@ final class ReceiptCollageService {
         orders: [Order],
         title: String = "",
         subtitle: String? = nil,
-        cashierName: String? = nil
+        cashierName: String? = nil,
+        prefetchedCloudImages: [String: UIImage] = [:]
     ) -> UIImage? {
         guard !orders.isEmpty else { return nil }
 
@@ -67,7 +68,8 @@ final class ReceiptCollageService {
                 UIColor(red: 0.95, green: 0.95, blue: 0.96, alpha: 1.0).setFill()
                 cg.fill(cellRect)
 
-                if let receiptImg = ImageStorageService.shared.loadImage(relativePath: order.localImagePath) {
+                if let receiptImg = ImageStorageService.shared.loadImage(relativePath: order.localImagePath)
+                    ?? prefetchedCloudImages[order.id] {
                     let fitted = aspectFitRect(imageSize: receiptImg.size, in: cellRect)
                     receiptImg.draw(in: fitted)
                 } else {

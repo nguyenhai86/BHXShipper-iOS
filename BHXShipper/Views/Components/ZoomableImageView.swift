@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Trình xem ảnh toàn màn hình hỗ trợ phóng to (pinch-to-zoom), double-tap zoom & chia sẻ nhanh qua Zalo
+/// Trình xem ảnh toàn màn hình hỗ trợ phóng to (pinch-to-zoom), double-tap zoom, tải xuống 1 click & chia sẻ nhanh qua Zalo
 struct ZoomableImageView: View {
     let image: UIImage
     let title: String
@@ -12,6 +12,9 @@ struct ZoomableImageView: View {
     @State private var offset: CGSize = .zero
     @State private var lastOffset: CGSize = .zero
     @State private var showShareSheet = false
+    @State private var isSaving = false
+    @State private var saveToast: String? = nil
+    @State private var photoSaver = PhotoAlbumSaver()
 
     var body: some View {
         NavigationStack {
@@ -67,6 +70,21 @@ struct ZoomableImageView: View {
                                 }
                             }
                         }
+
+                    if let msg = saveToast {
+                        VStack {
+                            Text(msg)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(Color.green.opacity(0.92))
+                                .clipShape(Capsule())
+                                .padding(.top, 16)
+                            Spacer()
+                        }
+                        .transition(.opacity)
+                    }
                 }
             }
             .navigationTitle(title)
@@ -77,7 +95,18 @@ struct ZoomableImageView: View {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("Đóng") { dismiss() }
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
+                        downloadImage()
+                    } label: {
+                        if isSaving {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "arrow.down.to.line")
+                        }
+                    }
+                    .disabled(isSaving)
+
                     Button {
                         showShareSheet = true
                     } label: {
@@ -87,6 +116,23 @@ struct ZoomableImageView: View {
             }
             .sheet(isPresented: $showShareSheet) {
                 ShareSheet(items: [image])
+            }
+        }
+    }
+
+    private func downloadImage() {
+        isSaving = true
+        photoSaver.save(image) { error in
+            DispatchQueue.main.async {
+                self.isSaving = false
+                if let err = error {
+                    self.saveToast = "Lỗi lưu ảnh: \(err.localizedDescription)"
+                } else {
+                    self.saveToast = "Đã tải ảnh về Thư viện Ảnh iPhone!"
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+                    self.saveToast = nil
+                }
             }
         }
     }

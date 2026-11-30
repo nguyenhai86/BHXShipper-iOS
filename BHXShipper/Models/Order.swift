@@ -33,7 +33,7 @@ enum PaymentMethod: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .cash: return "Tiền mặt (COD)"
         case .bankTransferStore: return "Chuyển khoản siêu thị"
-        case .bankTransferShipper: return "CK vào TK shipper (cần nộp)"
+        case .bankTransferShipper: return "CK cá nhân (Cần đưa két / nộp)"
         }
     }
 
@@ -41,7 +41,7 @@ enum PaymentMethod: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .cash: return "Tiền mặt"
         case .bankTransferStore: return "CK siêu thị"
-        case .bankTransferShipper: return "CK hộ"
+        case .bankTransferShipper: return "CK cá nhân"
         }
     }
 }
@@ -189,11 +189,15 @@ struct Order: Identifiable, Codable, Equatable {
         collectAmount: Int,
         cashierName: String = ""
     ) -> OrderStatus {
-        if orderType == .storePickup {
-            return .recordedOnly
-        }
         if !cashierName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .handedOver
+        }
+        // Dù là đơn Giao hàng hay Nhận tại siêu thị: nếu khách CK vào TK cá nhân -> PHẢI đưa két / nộp thu ngân!
+        if paymentMethod == .bankTransferShipper && collectAmount > 0 {
+            return .pendingHandover
+        }
+        if orderType == .storePickup {
+            return .recordedOnly
         }
         if paymentMethod == .bankTransferStore && collectAmount == 0 {
             return .paidOnline
