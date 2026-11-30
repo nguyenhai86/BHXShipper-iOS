@@ -1,5 +1,7 @@
 import Foundation
 import UIKit
+import Vision
+import CoreImage
 
 enum ImageFolder: String {
     case receipts = "Receipts"
@@ -8,6 +10,8 @@ enum ImageFolder: String {
 
 final class ImageStorageService {
     static let shared = ImageStorageService()
+
+    private let ciContext = CIContext()
 
     private init() {}
 
@@ -130,8 +134,8 @@ final class ImageStorageService {
         return resized.jpegData(compressionQuality: 0.78)
     }
 
-    /// Cắt riêng từng hóa đơn từ ảnh gốc độ phân giải cao theo bounding_box [ymin, xmin, ymax, xmax] (0...1000)
-    /// và tự xoay thẳng đứng theo rotationDegrees (0, 90, 180, 270 theo chiều kim đồng hồ)
+    /// Cắt riêng từng hóa đơn từ ảnh gốc độ phân giải cao theo bounding_box [ymin, xmin, ymax, xmax] (0...1000),
+    /// tự xoay thẳng đứng theo rotationDegrees, VÀ chạy thêm Apple Vision cắt sát mép tờ giấy để loại bỏ tối đa background!
     func cropAndRotateReceipt(
         from originalImage: UIImage,
         boundingBox: [Double]?,
@@ -147,9 +151,9 @@ final class ImageStorageService {
             let xmax = max(0.0, min(1000.0, box[3]))
 
             if ymax > ymin + 20 && xmax > xmin + 20 {
-                // Cộng thêm lề an toàn 2% để không bị cắt mất chữ ở mép hóa đơn
-                let padY = (ymax - ymin) * 0.025
-                let padX = (xmax - xmin) * 0.025
+                // Lề an toàn rất nhỏ (0.8%) để ôm sát tờ hóa đơn, hạn chế tối đa nền thừa
+                let padY = (ymax - ymin) * 0.008
+                let padX = (xmax - xmin) * 0.008
 
                 let adjYMin = max(0.0, ymin - padY)
                 let adjXMin = max(0.0, xmin - padX)
@@ -177,7 +181,61 @@ final class ImageStorageService {
         if normalizedRotation == 90 || normalizedRotation == 180 || normalizedRotation == 270 {
             workingImage = rotateImage(workingImage, clockwiseDegrees: normalizedRotation)
         }
-        return workingImage
+
+        // Bước cắt nền tự động bằng Apple Vision (Document Segmentation + Perspective Correction)
+        // để loại bỏ nền bàn / kệ / tay xung quanh tờ hóa đơn trước khi lưu!
+        return trimBackgroundAroundReceipt(workingImage)
+    }
+
+    /// Tự động phát hiện đúng tờ giấy hóa đơn bằng Apple Vision và cắt sạch nền xung quanh (chạy offline trên Neural Engine)
+    func trimBackgroundAroundReceipt(_ image: UIImage) -> UIImage {
+        let normalized = normalizeOrientation(image)
+        guard let cgImage = normalized.cgImage else { return normalized }
+
+        let request = VNDetectDocumentSegmentationRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+
+        do {
+            try handler.perform([request])
+            guard let doc = request.results?.first as? VNRectangleObservation,
+                  doc.confidence >= 0.65 else {
+                return normalized
+            }
+
+            let box = doc.boundingBox
+            let areaRatio = box.width * box.height
+            // Chỉ cắt khi phát hiện tờ giấy chiếm diện tích hợp lý (18% đến 96% khung ảnh — tránh cắt nhầm mảnh nhỏ hoặc khi đã sát sẵn)
+            guard areaRatio >= 0.18 && areaRatio <= 0.96 else {
+                return normalized
+            }
+
+            let ciImage = CIImage(cgImage: cgImage)
+            let w = ciImage.extent.width
+            let h = ciImage.extent.height
+
+            let topLeft = CGPoint(x: doc.topLeft.x * w, y: doc.topLeft.y * h)
+            let topRight = CGPoint(x: doc.topRight.x * w, y: doc.topRight.y * h)
+            let bottomLeft = CGPoint(x: doc.bottomLeft.x * w, y: doc.bottomLeft.y * h)
+            let bottomRight = CGPoint(x: doc.bottomRight.x * w, y: doc.bottomRight.y * h)
+
+            guard let perspective = CIFilter(name: "CIPerspectiveCorrection") else {
+                return normalized
+            }
+            perspective.setValue(ciImage, forKey: kCIInputImageKey)
+            perspective.setValue(CIVector(cgPoint: topLeft), forKey: "inputTopLeft")
+            perspective.setValue(CIVector(cgPoint: topRight), forKey: "inputTopRight")
+            perspective.setValue(CIVector(cgPoint: bottomLeft), forKey: "inputBottomLeft")
+            perspective.setValue(CIVector(cgPoint: bottomRight), forKey: "inputBottomRight")
+
+            if let corrected = perspective.outputImage,
+               corrected.extent.width > 80 && corrected.extent.height > 80,
+               let outCG = ciContext.createCGImage(corrected, from: corrected.extent) {
+                return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
+            }
+        } catch {
+            // Nếu Vision không nhận ra khung giấy rõ ràng thì giữ nguyên ảnh đã cắt theo Gemini box
+        }
+        return normalized
     }
 
     func rotateImage(_ image: UIImage, clockwiseDegrees: Int) -> UIImage {

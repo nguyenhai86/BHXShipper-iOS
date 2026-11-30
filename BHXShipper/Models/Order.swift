@@ -146,8 +146,6 @@ struct Order: Identifiable, Codable, Equatable {
     /// Thời gian giao / thời gian trên hóa đơn
     var deliveryTime: Date = Date()
 
-    /// Phí giao hàng (VNĐ)
-    var shippingFee: Int = 0
     /// Tổng giá trị đơn hàng (dòng "Tổng tiền")
     var totalAmount: Int = 0
     /// Tiền thực thu khách hàng (dòng "Tổng tiền thu khách hàng") — con số dùng tính tiền giao thu ngân!

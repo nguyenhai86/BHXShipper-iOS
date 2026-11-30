@@ -70,6 +70,10 @@ struct Customer: Identifiable, Codable, Equatable {
     var houseImageLocalPaths: [String] = []
     var houseImageCloudUrls: [String] = []
 
+    /// Mã tích điểm khách hàng (đọc từ ảnh chụp màn hình chứa barcode & tái tạo lại barcode sắc nét)
+    var loyaltyBarcode: String = ""
+    var loyaltyBarcodeFormat: LoyaltyBarcodeFormat = .code128
+
     var syncStatus: SyncStatus = .pending
     var createdAt: Date = Date()
     var updatedAt: Date = Date()

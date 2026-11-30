@@ -38,6 +38,15 @@ extension String {
         }
         return cleaned
     }
+
+    /// Kiểm tra Số CT (Mã hóa đơn BHX) hợp lệ: bắt đầu bằng "OV" và đủ 15–17 chữ số theo sau (chuẩn BHX 17 ký tự, VD: OV214355611103957)
+    var isValidBHXInvoiceCode: Bool {
+        let code = self.normalizedOVCode
+        guard code.hasPrefix("OV") else { return false }
+        let suffix = code.dropFirst(2)
+        guard suffix.count >= 15 && suffix.count <= 17 else { return false }
+        return suffix.allSatisfy { $0.isNumber }
+    }
 }
 
 extension Int {

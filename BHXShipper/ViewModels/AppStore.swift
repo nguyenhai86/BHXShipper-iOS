@@ -17,7 +17,6 @@ struct DraftScannedOrder: Identifiable {
     var orderType: OrderType = .delivery
     var paymentMethod: PaymentMethod = .cash
     var status: OrderStatus = .pendingHandover
-    var shippingFee: Int = 0
     var totalAmount: Int = 0
     var collectAmount: Int = 0
     var transferAmount: Int = 0
@@ -44,8 +43,9 @@ struct DraftScannedOrder: Identifiable {
     var matchReason: String? = nil
     var mergeWithExisting: Bool = false
 
-    /// Cảnh báo trùng hóa đơn giấy
+    /// Cảnh báo trùng hóa đơn giấy (khóa không cho lưu trùng mã OV)
     var duplicateWarning: String? = nil
+    var isDuplicateBlocked: Bool = false
 
     /// Khách hàng khớp trong danh bạ (để bật cảnh báo màu Đỏ / Cam / Xanh ngay khi quét)
     var matchedCustomerId: String? = nil
@@ -428,9 +428,21 @@ final class AppStore: ObservableObject {
 
     // MARK: - Order CRUD & Cashier Handover
 
+    /// Kiểm tra trùng Mã hóa đơn (Số CT OV...) — Không cho phép 2 đơn có cùng mã hóa đơn
+    func findDuplicateInvoiceOrder(invoiceCode: String, excludingId: String? = nil) -> Order? {
+        let norm = invoiceCode.normalizedOVCode
+        guard !norm.isEmpty else { return nil }
+        return orders.first { $0.invoiceCode.normalizedOVCode == norm && $0.id != excludingId }
+    }
+
     func saveOrder(_ order: Order) {
         var updated = order
         updated.invoiceCode = updated.invoiceCode.normalizedOVCode
+        if !updated.invoiceCode.isEmpty,
+           let dup = findDuplicateInvoiceOrder(invoiceCode: updated.invoiceCode, excludingId: updated.id) {
+            showToast("Mã hóa đơn \(dup.invoiceCode) đã tồn tại — không thể lưu trùng!")
+            return
+        }
         updated.customerPhoneHint = updated.customerPhoneHint.normalizedVNPhone
         if updated.customerPhoneLast4.isEmpty && !updated.customerPhoneHint.isEmpty {
             updated.customerPhoneLast4 = updated.customerPhoneHint.phoneLast4
@@ -531,6 +543,12 @@ final class AppStore: ObservableObject {
             }
             invCode = invCode.normalizedOVCode
 
+            // QUY TẮC BẮT BUỘC: Hóa đơn giấy phải có Số CT bắt đầu bằng OV và đủ 17 ký tự (OV + 15 chữ số)
+            // Nếu không đủ ký tự hoặc không bắt đầu bằng OV -> KHÔNG phải hóa đơn hợp lệ, tự động loại bỏ!
+            if analysis.sourceType == .receiptPhoto && !invCode.isValidBHXInvoiceCode {
+                continue
+            }
+
             let isStorePickup: Bool
             if let pickup = item.isStorePickup {
                 isStorePickup = pickup
@@ -613,20 +631,23 @@ final class AppStore: ObservableObject {
                 deliveryTime: parsedDate
             )
 
-            // Kiểm tra cảnh báo trùng nếu cả hai đều là hóa đơn giấy có ảnh rồi
+            // Kiểm tra chặn trùng mã hóa đơn: nếu Số CT OV đã tồn tại & đã có ảnh bill -> khóa cứng không cho lưu trùng!
             var dupWarning: String? = nil
+            var isDupBlocked = false
             if let existing = matchedOrder,
                analysis.sourceType == .receiptPhoto,
-               existing.localImagePath != nil,
-               !invCode.isEmpty {
-                dupWarning = "Hóa đơn \(invCode) đã có trong máy rồi! Kiểm tra tránh lưu trùng."
+               !invCode.isEmpty,
+               existing.invoiceCode.normalizedOVCode == invCode,
+               (existing.localImagePath != nil || !(existing.cloudImageUrl ?? "").isEmpty) {
+                dupWarning = "Mã hóa đơn \(invCode) đã tồn tại — không được lưu trùng!"
+                isDupBlocked = true
             }
 
             // Tìm khách hàng cũ trong danh bạ để bật cảnh báo màu
             let matchedCustomer = findMatchingCustomer(phone: cleanPhone, last4: last4, nameHint: custName)
 
             let draft = DraftScannedOrder(
-                isSelected: dupWarning == nil,
+                isSelected: !isDupBlocked,
                 sourceType: analysis.sourceType,
                 invoiceCode: invCode,
                 deliveryCode: delCode,
@@ -636,7 +657,6 @@ final class AppStore: ObservableObject {
                 orderType: orderType,
                 paymentMethod: paymentMethod,
                 status: autoStatus,
-                shippingFee: item.shippingFee ?? 0,
                 totalAmount: totalAmt,
                 collectAmount: collectAmt,
                 transferAmount: transferAmt,
@@ -653,9 +673,10 @@ final class AppStore: ObservableObject {
                 sourceOriginalImage: originalImage,
                 useCroppedImage: true,
                 matchedExistingOrderId: matchedOrder?.id,
-                matchReason: reason,
-                mergeWithExisting: matchedOrder != nil && dupWarning == nil,
+                matchReason: isDupBlocked ? nil : reason,
+                mergeWithExisting: matchedOrder != nil && !isDupBlocked,
                 duplicateWarning: dupWarning,
+                isDuplicateBlocked: isDupBlocked,
                 matchedCustomerId: matchedCustomer?.id
             )
             drafts.append(draft)
@@ -703,7 +724,6 @@ final class AppStore: ObservableObject {
                 merged.orderType = receiptPart.orderType
                 merged.paymentMethod = receiptPart.paymentMethod
                 merged.status = receiptPart.status
-                merged.shippingFee = receiptPart.shippingFee
                 merged.totalAmount = receiptPart.totalAmount
                 merged.collectAmount = receiptPart.collectAmount
                 merged.transferAmount = receiptPart.transferAmount
@@ -790,7 +810,14 @@ final class AppStore: ObservableObject {
 
     /// Lưu tất cả đơn đã chọn (tự gộp vào đơn cũ nếu bật mergeWithExisting, hoặc tạo đơn mới)
     func commitReviewDrafts(_ drafts: [DraftScannedOrder], originalImage: UIImage) -> (savedNew: Int, merged: Int) {
-        let selected = drafts.filter { $0.isSelected }
+        // Không bao giờ lưu các đơn trùng mã OV hoặc hóa đơn giấy thiếu mã OV hợp lệ
+        let selected = drafts.filter { d in
+            guard d.isSelected && !d.isDuplicateBlocked else { return false }
+            if d.sourceType == .receiptPhoto && !d.invoiceCode.isValidBHXInvoiceCode {
+                return false
+            }
+            return true
+        }
         guard !selected.isEmpty else { return (0, 0) }
 
         let batchId = selected.count > 1 ? UUID().uuidString : nil
@@ -807,15 +834,27 @@ final class AppStore: ObservableObject {
 
         var savedNew = 0
         var mergedCount = 0
+        var seenInvoiceCodesInCommit: Set<String> = []
 
         for draft in selected {
-            // Lưu ảnh hóa đơn giấy đã cắt (nếu là ảnh hóa đơn giấy)
+            let normInv = draft.invoiceCode.normalizedOVCode
+            if !normInv.isEmpty {
+                if seenInvoiceCodesInCommit.contains(normInv) {
+                    continue
+                }
+                seenInvoiceCodesInCommit.insert(normInv)
+            }
+
+            // Lưu ảnh hóa đơn giấy: LUÔN cắt background trước khi lưu!
             var savedReceiptPath: String? = nil
             if draft.sourceType == .receiptPhoto {
                 let fallbackOrig = draft.sourceOriginalImage ?? originalImage
-                let imageToSave = (draft.useCroppedImage ? draft.croppedImage : nil) ?? fallbackOrig
+                let rawChosen = (draft.useCroppedImage ? draft.croppedImage : nil) ?? fallbackOrig
+                let trimmedImage = draft.useCroppedImage && draft.croppedImage != nil
+                    ? rawChosen
+                    : ImageStorageService.shared.trimBackgroundAroundReceipt(rawChosen)
                 savedReceiptPath = ImageStorageService.shared.saveImage(
-                    imageToSave,
+                    trimmedImage,
                     folder: .receipts,
                     fileName: "receipt_\(UUID().uuidString)",
                     maxDimension: 1800,
@@ -861,7 +900,6 @@ final class AppStore: ObservableObject {
                     existing.deliveryTime = draft.deliveryTime
                     existing.orderType = draft.orderType
                     existing.paymentMethod = draft.paymentMethod
-                    existing.shippingFee = draft.shippingFee
                     existing.totalAmount = draft.totalAmount
                     existing.collectAmount = draft.collectAmount
                     existing.transferAmount = draft.transferAmount
@@ -904,7 +942,6 @@ final class AppStore: ObservableObject {
                     deliverySlot: draft.deliverySlot,
                     summary: draft.summary,
                     deliveryTime: draft.deliveryTime,
-                    shippingFee: draft.shippingFee,
                     totalAmount: draft.totalAmount,
                     collectAmount: draft.collectAmount,
                     transferAmount: draft.transferAmount,

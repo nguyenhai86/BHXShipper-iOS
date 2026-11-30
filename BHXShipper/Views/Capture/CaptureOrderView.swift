@@ -254,8 +254,15 @@ struct CaptureOrderView: View {
 
             // Sticky Commit Footer
             VStack(spacing: 4) {
-                let selectedCount = drafts.filter { $0.isSelected }.count
-                let mergeCount = drafts.filter { $0.isSelected && $0.mergeWithExisting }.count
+                let validSelected = drafts.filter { d in
+                    guard d.isSelected && !d.isDuplicateBlocked else { return false }
+                    if d.sourceType == .receiptPhoto && !d.invoiceCode.isValidBHXInvoiceCode {
+                        return false
+                    }
+                    return true
+                }
+                let selectedCount = validSelected.count
+                let mergeCount = validSelected.filter { $0.mergeWithExisting }.count
                 let newCount = selectedCount - mergeCount
 
                 Button {
@@ -351,7 +358,7 @@ struct CaptureOrderView: View {
 
             if merged.isEmpty {
                 analysisError = errors.isEmpty
-                    ? "AI không tìm thấy hóa đơn rõ ràng trong các ảnh đã chọn."
+                    ? "Không phát hiện hóa đơn Bách Hóa Xanh hợp lệ (mã hóa đơn phải bắt đầu bằng OV và đủ 17 ký tự)."
                     : errors.joined(separator: "\n")
             } else {
                 drafts = merged
@@ -363,20 +370,22 @@ struct CaptureOrderView: View {
     }
 
     private func createManualFallbackDraft(image: UIImage) {
+        let trimmed = ImageStorageService.shared.trimBackgroundAroundReceipt(image)
         detectedSourceType = .receiptPhoto
         drafts = [
             DraftScannedOrder(
                 isSelected: true,
                 sourceType: .receiptPhoto,
-                croppedImage: image,
+                croppedImage: trimmed,
                 sourceOriginalImage: image,
-                useCroppedImage: false
+                useCroppedImage: true
             )
         ]
     }
 
     private func savePendingOfflineOrder(image: UIImage) {
-        let savedPath = ImageStorageService.shared.saveImage(image, folder: .receipts)
+        let trimmed = ImageStorageService.shared.trimBackgroundAroundReceipt(image)
+        let savedPath = ImageStorageService.shared.saveImage(trimmed, folder: .receipts)
         let order = Order(
             orderType: .delivery,
             paymentMethod: .cash,
@@ -408,13 +417,16 @@ private struct CompactDraftOrderCard: View {
             // 1. Header: Checkbox + Cropped Thumb + Số CT + Auto Status Badge
             HStack(alignment: .center, spacing: 10) {
                 Button {
-                    draft.isSelected.toggle()
+                    if !draft.isDuplicateBlocked {
+                        draft.isSelected.toggle()
+                    }
                 } label: {
-                    Image(systemName: draft.isSelected ? "checkmark.circle.fill" : "circle")
+                    Image(systemName: draft.isDuplicateBlocked ? "nosign" : (draft.isSelected ? "checkmark.circle.fill" : "circle"))
                         .font(.title2)
-                        .foregroundColor(draft.isSelected ? .accentColor : .gray)
+                        .foregroundColor(draft.isDuplicateBlocked ? .red : (draft.isSelected ? .accentColor : .gray))
                 }
                 .buttonStyle(.plain)
+                .disabled(draft.isDuplicateBlocked)
 
                 if draft.sourceType == .receiptPhoto, let cropped = draft.croppedImage {
                     let shown = draft.useCroppedImage ? cropped : originalImage
@@ -462,7 +474,17 @@ private struct CompactDraftOrderCard: View {
                 }
             }
 
-            // Alerts: Duplicate / Auto-Merge / Customer Warning
+            // Alerts: Invalid OV / Duplicate / Auto-Merge / Customer Warning
+            if draft.sourceType == .receiptPhoto && !draft.invoiceCode.isValidBHXInvoiceCode {
+                Label("Mã hóa đơn phải bắt đầu bằng OV và đủ 17 ký tự (OV + 15 số) mới được lưu!", systemImage: "exclamationmark.octagon.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.red)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.red.opacity(0.1))
+                    .cornerRadius(8)
+            }
+
             if let dup = draft.duplicateWarning {
                 Label(dup, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption.weight(.semibold))

@@ -19,9 +19,15 @@ create table if not exists public.customers (
   ai_warning_summary text not null default '',
   tags jsonb not null default '[]'::jsonb,
   house_image_cloud_urls jsonb not null default '[]'::jsonb,
+  loyalty_barcode text not null default '',
+  loyalty_barcode_format text not null default 'CODE128',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- Bổ sung cột barcode nếu bảng customers đã tồn tại từ bản trước
+alter table public.customers add column if not exists loyalty_barcode text not null default '';
+alter table public.customers add column if not exists loyalty_barcode_format text not null default 'CODE128';
 
 create index if not exists idx_customers_phone on public.customers(phone);
 create unique index if not exists idx_customers_phone_unique on public.customers(phone) where phone <> '';
@@ -40,7 +46,6 @@ create table if not exists public.orders (
   delivery_slot text not null default '',
   summary text not null default '',
   delivery_time timestamptz not null default now(),
-  shipping_fee integer not null default 0,
   total_amount integer not null default 0,
   collect_amount integer not null default 0,
   transfer_amount integer not null default 0,
@@ -63,6 +68,7 @@ create table if not exists public.orders (
 
 create index if not exists idx_orders_delivery_time on public.orders(delivery_time desc);
 create index if not exists idx_orders_invoice_code on public.orders(invoice_code);
+create unique index if not exists idx_orders_invoice_code_unique on public.orders(invoice_code) where invoice_code <> '';
 create index if not exists idx_orders_delivery_code on public.orders(delivery_code);
 create index if not exists idx_orders_customer_id on public.orders(customer_id);
 

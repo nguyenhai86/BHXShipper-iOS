@@ -11,6 +11,8 @@ struct CustomerDetailView: View {
     @State private var showDeleteConfirm = false
     @State private var showHouseCamera = false
     @State private var showHouseLibrary = false
+    @State private var showBarcodePicker = false
+    @State private var isReadingBarcode = false
     @State private var zoomImage: UIImage? = nil
     @State private var zoomTitle: String = "Hình nhà khách"
     @State private var cloudHouseImages: [String: UIImage] = [:]
@@ -152,6 +154,75 @@ struct CustomerDetailView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground))
+                .cornerRadius(14)
+
+                // 3.5. Thẻ Mã Tích Điểm (Đọc từ ảnh Barcode & Tái tạo lại sắc nét cho máy quét siêu thị)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label("Mã tích điểm (Barcode)", systemImage: "barcode")
+                            .font(.headline)
+                        Spacer()
+                        Button {
+                            showBarcodePicker = true
+                        } label: {
+                            if isReadingBarcode {
+                                ProgressView()
+                            } else {
+                                Label(customer.loyaltyBarcode.isEmpty ? "Đọc từ ảnh" : "Đổi ảnh", systemImage: "barcode.viewfinder")
+                                    .font(.caption.weight(.semibold))
+                            }
+                        }
+                        .disabled(isReadingBarcode)
+                    }
+
+                    if customer.loyaltyBarcode.isEmpty {
+                        Text("Chọn ảnh chụp màn hình chứa mã vạch tích điểm khách gửi — app sẽ tự đọc mã và tạo lại Barcode sắc nét để quét tại quầy.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else if let barcodeImg = BarcodeService.shared.generateBarcodeImage(
+                        code: customer.loyaltyBarcode,
+                        format: customer.loyaltyBarcodeFormat
+                    ) {
+                        Button {
+                            zoomTitle = "Mã tích điểm — \(customer.name)"
+                            zoomImage = barcodeImg
+                        } label: {
+                            Image(uiImage: barcodeImg)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(maxHeight: 170)
+                                .frame(maxWidth: .infinity)
+                                .padding(8)
+                                .background(Color.white)
+                                .cornerRadius(12)
+                        }
+                        .buttonStyle(.plain)
+
+                        HStack(spacing: 10) {
+                            Button {
+                                UIPasteboard.general.string = customer.loyaltyBarcode
+                                store.showToast("Đã copy mã tích điểm: \(customer.loyaltyBarcode)")
+                            } label: {
+                                Label("Copy mã", systemImage: "doc.on.doc")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
+                                zoomTitle = "Mã tích điểm — \(customer.name)"
+                                zoomImage = barcodeImg
+                            } label: {
+                                Label("Phóng to / Tải về", systemImage: "arrow.up.left.and.arrow.down.right")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                }
                 .padding(14)
                 .background(Color(.secondarySystemGroupedBackground))
                 .cornerRadius(14)
@@ -306,6 +377,12 @@ struct CustomerDetailView: View {
             }
             .ignoresSafeArea()
         }
+        .sheet(isPresented: $showBarcodePicker) {
+            ImagePicker(sourceType: .photoLibrary) { img in
+                scanAndSaveLoyaltyBarcode(img, for: customer)
+            }
+            .ignoresSafeArea()
+        }
         .sheet(isPresented: Binding(
             get: { zoomImage != nil },
             set: { if !$0 { zoomImage = nil } }
@@ -329,6 +406,28 @@ struct CustomerDetailView: View {
             updated.houseImageLocalPaths.append(saved)
             store.saveCustomer(updated)
             store.showToast("Đã lưu ảnh nhà khách trên máy!")
+        }
+    }
+
+    private func scanAndSaveLoyaltyBarcode(_ image: UIImage, for customer: Customer) {
+        isReadingBarcode = true
+        Task {
+            defer { isReadingBarcode = false }
+            if let detected = await BarcodeService.shared.detectBarcode(in: image) {
+                var updated = customer
+                updated.loyaltyBarcode = detected.code
+                updated.loyaltyBarcodeFormat = detected.format
+                store.saveCustomer(updated)
+                store.showToast("Đã đọc & tạo lại Barcode: \(detected.code)")
+            } else if let aiFallback = await GeminiService.shared.extractLoyaltyBarcodeFallback(image, settings: store.settings) {
+                var updated = customer
+                updated.loyaltyBarcode = aiFallback
+                updated.loyaltyBarcodeFormat = .code128
+                store.saveCustomer(updated)
+                store.showToast("AI đã đọc & tạo lại Barcode: \(aiFallback)")
+            } else {
+                store.showToast("Không đọc được mã vạch trong ảnh vừa chọn!")
+            }
         }
     }
 

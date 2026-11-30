@@ -238,6 +238,8 @@ final class SupabaseSyncService {
             "ai_warning_summary": c.aiWarningSummary,
             "tags": c.tags,
             "house_image_cloud_urls": c.houseImageCloudUrls,
+            "loyalty_barcode": c.loyaltyBarcode,
+            "loyalty_barcode_format": c.loyaltyBarcodeFormat.rawValue,
             "created_at": c.createdAt.iso8601String,
             "updated_at": c.updatedAt.iso8601String
         ]
@@ -260,7 +262,6 @@ final class SupabaseSyncService {
             "delivery_slot": o.deliverySlot,
             "summary": o.summary,
             "delivery_time": o.deliveryTime.iso8601String,
-            "shipping_fee": o.shippingFee,
             "total_amount": o.totalAmount,
             "collect_amount": o.collectAmount,
             "transfer_amount": o.transferAmount,
@@ -436,6 +437,8 @@ final class SupabaseSyncService {
             tags: row["tags"] as? [String] ?? [],
             houseImageLocalPaths: [],
             houseImageCloudUrls: row["house_image_cloud_urls"] as? [String] ?? [],
+            loyaltyBarcode: row["loyalty_barcode"] as? String ?? "",
+            loyaltyBarcodeFormat: LoyaltyBarcodeFormat(rawValue: row["loyalty_barcode_format"] as? String ?? "CODE128") ?? .code128,
             syncStatus: .synced,
             createdAt: parseSupabaseISO8601(row["created_at"]) ?? Date(),
             updatedAt: parseSupabaseISO8601(row["updated_at"]) ?? Date()
@@ -456,7 +459,6 @@ final class SupabaseSyncService {
             deliverySlot: row["delivery_slot"] as? String ?? "",
             summary: row["summary"] as? String ?? "",
             deliveryTime: parseSupabaseISO8601(row["delivery_time"]) ?? Date(),
-            shippingFee: row["shipping_fee"] as? Int ?? 0,
             totalAmount: row["total_amount"] as? Int ?? 0,
             collectAmount: row["collect_amount"] as? Int ?? 0,
             transferAmount: row["transfer_amount"] as? Int ?? 0,

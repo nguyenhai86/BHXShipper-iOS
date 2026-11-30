@@ -70,6 +70,8 @@ final class DatabaseManager {
             tags_json TEXT NOT NULL DEFAULT '[]',
             house_image_local_paths_json TEXT NOT NULL DEFAULT '[]',
             house_image_cloud_urls_json TEXT NOT NULL DEFAULT '[]',
+            loyalty_barcode TEXT NOT NULL DEFAULT '',
+            loyalty_barcode_format TEXT NOT NULL DEFAULT 'CODE128',
             sync_status TEXT NOT NULL DEFAULT 'PENDING',
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
@@ -91,7 +93,6 @@ final class DatabaseManager {
             delivery_slot TEXT NOT NULL DEFAULT '',
             summary TEXT NOT NULL DEFAULT '',
             delivery_time REAL NOT NULL,
-            shipping_fee INTEGER NOT NULL DEFAULT 0,
             total_amount INTEGER NOT NULL DEFAULT 0,
             collect_amount INTEGER NOT NULL DEFAULT 0,
             transfer_amount INTEGER NOT NULL DEFAULT 0,
@@ -133,8 +134,52 @@ final class DatabaseManager {
         exec(customersSQL)
         exec(ordersSQL)
         exec(deletionsSQL)
+
+        // Migration an toàn cho máy iPhone đã cài bản cũ (bỏ qua nếu cột đã tồn tại)
+        execSilent("ALTER TABLE customers ADD COLUMN loyalty_barcode TEXT NOT NULL DEFAULT '';")
+        execSilent("ALTER TABLE customers ADD COLUMN loyalty_barcode_format TEXT NOT NULL DEFAULT 'CODE128';")
+
         deduplicateCustomersByPhoneInternal()
+        deduplicateOrdersByInvoiceCodeInternal()
         exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_phone_unique ON customers(phone) WHERE phone != '';")
+        exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_invoice_code_unique ON orders(invoice_code) WHERE invoice_code != '';")
+    }
+
+    private func execSilent(_ sql: String) {
+        guard let db = db else { return }
+        sqlite3_exec(db, sql, nil, nil, nil)
+    }
+
+    /// Tự động dọn đơn trùng mã hóa đơn OV (nếu có từ bản cũ) trước khi khóa UNIQUE INDEX
+    private func deduplicateOrdersByInvoiceCodeInternal() {
+        let all = fetchAllOrders()
+        let withCode = all.filter { !$0.invoiceCode.normalizedOVCode.isEmpty }
+        let grouped = Dictionary(grouping: withCode, by: { $0.invoiceCode.normalizedOVCode })
+
+        for (_, group) in grouped where group.count > 1 {
+            // Ưu tiên giữ đơn đã nộp tiền / có ảnh hóa đơn / mới cập nhật nhất
+            let sorted = group.sorted { a, b in
+                if (a.status == .handedOver) != (b.status == .handedOver) { return a.status == .handedOver }
+                if (a.localImagePath != nil) != (b.localImagePath != nil) { return a.localImagePath != nil }
+                return a.updatedAt > b.updatedAt
+            }
+            for dup in sorted.dropFirst() {
+                deleteOrderRowOnly(id: dup.id)
+                enqueueDeletion(table: "orders", recordId: dup.id)
+            }
+        }
+    }
+
+    private func deleteOrderRowOnly(id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return }
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "DELETE FROM orders WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, id)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
     }
 
     /// Tự động gộp các khách hàng trùng SĐT (nếu có dữ liệu cũ trước khi áp dụng ràng buộc 1 SĐT = 1 khách hàng)
@@ -327,7 +372,8 @@ final class DatabaseManager {
         let sql = """
         SELECT id, name, phone, zalo_name, zalo_link, address, latitude, longitude, map_url,
                note, severity, ai_warning_summary, tags_json, house_image_local_paths_json,
-               house_image_cloud_urls_json, sync_status, created_at, updated_at
+               house_image_cloud_urls_json, loyalty_barcode, loyalty_barcode_format,
+               sync_status, created_at, updated_at
         FROM customers
         ORDER BY updated_at DESC;
         """
@@ -356,8 +402,9 @@ final class DatabaseManager {
         INSERT INTO customers (
             id, name, phone, zalo_name, zalo_link, address, latitude, longitude, map_url,
             note, severity, ai_warning_summary, tags_json, house_image_local_paths_json,
-            house_image_cloud_urls_json, sync_status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            house_image_cloud_urls_json, loyalty_barcode, loyalty_barcode_format,
+            sync_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             phone = excluded.phone,
@@ -373,6 +420,8 @@ final class DatabaseManager {
             tags_json = excluded.tags_json,
             house_image_local_paths_json = excluded.house_image_local_paths_json,
             house_image_cloud_urls_json = excluded.house_image_cloud_urls_json,
+            loyalty_barcode = excluded.loyalty_barcode,
+            loyalty_barcode_format = excluded.loyalty_barcode_format,
             sync_status = excluded.sync_status,
             updated_at = excluded.updated_at;
         """
@@ -393,9 +442,11 @@ final class DatabaseManager {
             bindText(stmt, 13, encodeStringArray(customer.tags))
             bindText(stmt, 14, encodeStringArray(customer.houseImageLocalPaths))
             bindText(stmt, 15, encodeStringArray(customer.houseImageCloudUrls))
-            bindText(stmt, 16, customer.syncStatus.rawValue)
-            sqlite3_bind_double(stmt, 17, customer.createdAt.timeIntervalSince1970)
-            sqlite3_bind_double(stmt, 18, customer.updatedAt.timeIntervalSince1970)
+            bindText(stmt, 16, customer.loyaltyBarcode.trimmingCharacters(in: .whitespacesAndNewlines))
+            bindText(stmt, 17, customer.loyaltyBarcodeFormat.rawValue)
+            bindText(stmt, 18, customer.syncStatus.rawValue)
+            sqlite3_bind_double(stmt, 19, customer.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 20, customer.updatedAt.timeIntervalSince1970)
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
@@ -441,9 +492,11 @@ final class DatabaseManager {
             tags: decodeStringArray(columnString(stmt, 12)),
             houseImageLocalPaths: decodeStringArray(columnString(stmt, 13)),
             houseImageCloudUrls: decodeStringArray(columnString(stmt, 14)),
-            syncStatus: SyncStatus(rawValue: columnString(stmt, 15)) ?? .pending,
-            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 16)),
-            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 17))
+            loyaltyBarcode: columnString(stmt, 15),
+            loyaltyBarcodeFormat: LoyaltyBarcodeFormat(rawValue: columnString(stmt, 16)) ?? .code128,
+            syncStatus: SyncStatus(rawValue: columnString(stmt, 17)) ?? .pending,
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 18)),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 19))
         )
     }
 
@@ -457,7 +510,7 @@ final class DatabaseManager {
         let sql = """
         SELECT id, customer_id, batch_capture_id, order_type, payment_method, status,
                invoice_code, delivery_code, delivery_slot, summary, delivery_time,
-               shipping_fee, total_amount, collect_amount, transfer_amount, points_used,
+               total_amount, collect_amount, transfer_amount, points_used,
                customer_name_hint, customer_phone_hint, customer_phone_last4,
                receiver_name, receiver_phone, delivery_address,
                cashier_name, handover_time,
@@ -491,13 +544,13 @@ final class DatabaseManager {
         INSERT INTO orders (
             id, customer_id, batch_capture_id, order_type, payment_method, status,
             invoice_code, delivery_code, delivery_slot, summary, delivery_time,
-            shipping_fee, total_amount, collect_amount, transfer_amount, points_used,
+            total_amount, collect_amount, transfer_amount, points_used,
             customer_name_hint, customer_phone_hint, customer_phone_last4,
             receiver_name, receiver_phone, delivery_address,
             cashier_name, handover_time,
             local_image_path, cloud_image_url, original_batch_image_path,
             ocr_status, sync_status, note, staff_code, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             customer_id = excluded.customer_id,
             batch_capture_id = excluded.batch_capture_id,
@@ -509,7 +562,6 @@ final class DatabaseManager {
             delivery_slot = excluded.delivery_slot,
             summary = excluded.summary,
             delivery_time = excluded.delivery_time,
-            shipping_fee = excluded.shipping_fee,
             total_amount = excluded.total_amount,
             collect_amount = excluded.collect_amount,
             transfer_amount = excluded.transfer_amount,
@@ -545,28 +597,27 @@ final class DatabaseManager {
             bindText(stmt, 9, order.deliverySlot)
             bindText(stmt, 10, order.summary)
             sqlite3_bind_double(stmt, 11, order.deliveryTime.timeIntervalSince1970)
-            sqlite3_bind_int64(stmt, 12, Int64(order.shippingFee))
-            sqlite3_bind_int64(stmt, 13, Int64(order.totalAmount))
-            sqlite3_bind_int64(stmt, 14, Int64(order.collectAmount))
-            sqlite3_bind_int64(stmt, 15, Int64(order.transferAmount))
-            sqlite3_bind_int64(stmt, 16, Int64(order.pointsUsed))
-            bindText(stmt, 17, order.customerNameHint)
-            bindText(stmt, 18, order.customerPhoneHint.normalizedVNPhone)
-            bindText(stmt, 19, order.customerPhoneLast4)
-            bindText(stmt, 20, order.receiverName)
-            bindText(stmt, 21, order.receiverPhone.normalizedVNPhone)
-            bindText(stmt, 22, order.deliveryAddress)
-            bindText(stmt, 23, order.cashierName)
-            bindDouble(stmt, 24, order.handoverTime?.timeIntervalSince1970)
-            bindText(stmt, 25, order.localImagePath)
-            bindText(stmt, 26, order.cloudImageUrl)
-            bindText(stmt, 27, order.originalBatchImagePath)
-            bindText(stmt, 28, order.ocrStatus.rawValue)
-            bindText(stmt, 29, order.syncStatus.rawValue)
-            bindText(stmt, 30, order.note)
-            bindText(stmt, 31, order.staffCode)
-            sqlite3_bind_double(stmt, 32, order.createdAt.timeIntervalSince1970)
-            sqlite3_bind_double(stmt, 33, order.updatedAt.timeIntervalSince1970)
+            sqlite3_bind_int64(stmt, 12, Int64(order.totalAmount))
+            sqlite3_bind_int64(stmt, 13, Int64(order.collectAmount))
+            sqlite3_bind_int64(stmt, 14, Int64(order.transferAmount))
+            sqlite3_bind_int64(stmt, 15, Int64(order.pointsUsed))
+            bindText(stmt, 16, order.customerNameHint)
+            bindText(stmt, 17, order.customerPhoneHint.normalizedVNPhone)
+            bindText(stmt, 18, order.customerPhoneLast4)
+            bindText(stmt, 19, order.receiverName)
+            bindText(stmt, 20, order.receiverPhone.normalizedVNPhone)
+            bindText(stmt, 21, order.deliveryAddress)
+            bindText(stmt, 22, order.cashierName)
+            bindDouble(stmt, 23, order.handoverTime?.timeIntervalSince1970)
+            bindText(stmt, 24, order.localImagePath)
+            bindText(stmt, 25, order.cloudImageUrl)
+            bindText(stmt, 26, order.originalBatchImagePath)
+            bindText(stmt, 27, order.ocrStatus.rawValue)
+            bindText(stmt, 28, order.syncStatus.rawValue)
+            bindText(stmt, 29, order.note)
+            bindText(stmt, 30, order.staffCode)
+            sqlite3_bind_double(stmt, 31, order.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 32, order.updatedAt.timeIntervalSince1970)
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
@@ -587,7 +638,7 @@ final class DatabaseManager {
     }
 
     private func parseOrder(_ stmt: OpaquePointer?) -> Order {
-        let handoverInterval = columnOptionalDouble(stmt, 23)
+        let handoverInterval = columnOptionalDouble(stmt, 22)
         return Order(
             id: columnString(stmt, 0),
             customerId: columnOptionalString(stmt, 1),
@@ -600,28 +651,27 @@ final class DatabaseManager {
             deliverySlot: columnString(stmt, 8),
             summary: columnString(stmt, 9),
             deliveryTime: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 10)),
-            shippingFee: Int(sqlite3_column_int64(stmt, 11)),
-            totalAmount: Int(sqlite3_column_int64(stmt, 12)),
-            collectAmount: Int(sqlite3_column_int64(stmt, 13)),
-            transferAmount: Int(sqlite3_column_int64(stmt, 14)),
-            pointsUsed: Int(sqlite3_column_int64(stmt, 15)),
-            customerNameHint: columnString(stmt, 16),
-            customerPhoneHint: columnString(stmt, 17),
-            customerPhoneLast4: columnString(stmt, 18),
-            receiverName: columnString(stmt, 19),
-            receiverPhone: columnString(stmt, 20),
-            deliveryAddress: columnString(stmt, 21),
-            cashierName: columnString(stmt, 22),
+            totalAmount: Int(sqlite3_column_int64(stmt, 11)),
+            collectAmount: Int(sqlite3_column_int64(stmt, 12)),
+            transferAmount: Int(sqlite3_column_int64(stmt, 13)),
+            pointsUsed: Int(sqlite3_column_int64(stmt, 14)),
+            customerNameHint: columnString(stmt, 15),
+            customerPhoneHint: columnString(stmt, 16),
+            customerPhoneLast4: columnString(stmt, 17),
+            receiverName: columnString(stmt, 18),
+            receiverPhone: columnString(stmt, 19),
+            deliveryAddress: columnString(stmt, 20),
+            cashierName: columnString(stmt, 21),
             handoverTime: handoverInterval.map { Date(timeIntervalSince1970: $0) },
-            localImagePath: columnOptionalString(stmt, 24),
-            cloudImageUrl: columnOptionalString(stmt, 25),
-            originalBatchImagePath: columnOptionalString(stmt, 26),
-            ocrStatus: OcrStatus(rawValue: columnString(stmt, 27)) ?? .done,
-            syncStatus: SyncStatus(rawValue: columnString(stmt, 28)) ?? .pending,
-            note: columnString(stmt, 29),
-            staffCode: columnString(stmt, 30),
-            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 31)),
-            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 32))
+            localImagePath: columnOptionalString(stmt, 23),
+            cloudImageUrl: columnOptionalString(stmt, 24),
+            originalBatchImagePath: columnOptionalString(stmt, 25),
+            ocrStatus: OcrStatus(rawValue: columnString(stmt, 26)) ?? .done,
+            syncStatus: SyncStatus(rawValue: columnString(stmt, 27)) ?? .pending,
+            note: columnString(stmt, 28),
+            staffCode: columnString(stmt, 29),
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 30)),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 31))
         )
     }
 

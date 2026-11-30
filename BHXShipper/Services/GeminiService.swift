@@ -17,7 +17,6 @@ struct GeminiExtractedItem: Codable, Identifiable {
     let hasShippingFeeLine: Bool?
     let hasBankTransferLine: Bool?
     let isStorePickup: Bool?
-    let shippingFee: Int?
     let totalAmount: Int?
     let collectAmount: Int?
     let transferAmount: Int?
@@ -45,7 +44,6 @@ struct GeminiExtractedItem: Codable, Identifiable {
         case hasShippingFeeLine = "has_shipping_fee_line"
         case hasBankTransferLine = "has_bank_transfer_line"
         case isStorePickup = "is_store_pickup"
-        case shippingFee = "shipping_fee"
         case totalAmount = "total_amount"
         case collectAmount = "collect_amount"
         case transferAmount = "transfer_amount"
@@ -73,7 +71,6 @@ struct GeminiExtractedItem: Codable, Identifiable {
         hasShippingFeeLine = try? c.decodeIfPresent(Bool.self, forKey: .hasShippingFeeLine)
         hasBankTransferLine = try? c.decodeIfPresent(Bool.self, forKey: .hasBankTransferLine)
         isStorePickup = try? c.decodeIfPresent(Bool.self, forKey: .isStorePickup)
-        shippingFee = Self.decodeFlexibleInt(c, forKey: .shippingFee)
         totalAmount = Self.decodeFlexibleInt(c, forKey: .totalAmount)
         collectAmount = Self.decodeFlexibleInt(c, forKey: .collectAmount)
         transferAmount = Self.decodeFlexibleInt(c, forKey: .transferAmount)
@@ -188,15 +185,14 @@ final class GeminiService {
         1) "receipt_photo": Ảnh chụp 1 HOẶC NHIỀU tờ hóa đơn giấy "PHIẾU THANH TOÁN BÁCH HÓA XANH" đặt cạnh nhau (có thể bị xoay ngang 90 độ).
            - Bỏ qua các mảnh giấy hóa đơn thừa bị che khuất/cắt mất ở nền không đọc được mã chứng từ.
            - Với MỖI hóa đơn đọc được, trích xuất:
-             * invoice_code: Số CT luôn bắt đầu bằng "OV" (VD: "OV214355611103957"). Nếu OCR đọc nhầm "0V" thì sửa thành "OV".
+             * invoice_code: Số CT BẮT BUỘC bắt đầu bằng "OV" và đủ 17 ký tự (OV + 15 chữ số, VD: "OV214355611103957"). Nếu OCR đọc nhầm "0V" thì sửa thành "OV". Nếu tờ giấy KHÔNG có mã OV đủ ký tự -> KHÔNG phải hóa đơn, bỏ qua!
              * delivery_code: "" (trừ khi in rõ mã đơn giao hàng riêng).
              * delivery_time_text: Ngày giờ ngay dưới Số CT theo định dạng "dd/MM/yyyy HH:mm" (VD: "27/11/2026 16:23").
              * staff_code: Mã NV sau "NV:" (VD: "274931").
              * summary: Tóm tắt ngắn gọn 3-5 mặt hàng chính (VD: "Chuối già, bưởi da xanh, sữa chua, mì chay...").
-             * has_shipping_fee_line: true nếu có BẤT KỲ dòng nào chứa "phí giao hàng" (bao gồm cả "phí giao hàng siêu tốc 15.000/19.000" LẪN "quà tặng: phí giao hàng (khung dài 4h / khung ngắn 30 phút / tiết kiệm 24h) = 0"). Nếu KHÔNG có dòng phí giao hàng nào -> false.
+             * has_shipping_fee_line: CHỈ dùng để phân loại đơn — true nếu có BẤT KỲ dòng nào chứa "phí giao hàng" (kể cả "quà tặng: phí giao hàng... = 0"); false nếu KHÔNG có dòng phí giao hàng nào.
              * is_store_pickup: true nếu has_shipping_fee_line == false; ngược lại false.
              * delivery_slot: Tên khung giao nếu có (VD: "Siêu tốc", "Khung dài 4h", "Khung ngắn 30 phút", "Tiết kiệm 24h").
-             * shipping_fee: Số tiền phí giao hàng (số nguyên VNĐ, VD 15000 hoặc 0).
              * total_amount: Số tiền ở dòng "Tổng tiền:" (số nguyên VNĐ, VD 469500).
              * points_used: Số tiền ở dòng "Điểm sử dụng:" (số nguyên VNĐ, mặc định 0).
              * has_bank_transfer_line: true nếu trên hóa đơn có chữ "Chuyển khoản" (VD: "Chuyển khoản (Tiết kiệm: ...) 446.000" hoặc "Chuyển khoản 183.000"); ngược lại false.
@@ -206,7 +202,7 @@ final class GeminiService {
              * customer_name: Tên khách từ dòng cuối "Hóa đơn tích điểm cho A/C <Tên> ***<4 số>" (VD: "A/C Hồng").
              * customer_phone: "" (vì bill giấy che 6 số đầu).
              * customer_phone_last4: 4 chữ số cuối sau dấu *** (VD: "0004", "6677").
-             * bounding_box: Khung bao chính xác của TỜ HÓA ĐƠN NÀY dạng [ymin, xmin, ymax, xmax] chuẩn hóa từ 0 đến 1000 (trọn vẹn tờ giấy trắng từ trên xuống dưới).
+             * bounding_box: Khung bao CỰC SÁT 4 mép tờ giấy trắng của TỜ HÓA ĐƠN NÀY dạng [ymin, xmin, ymax, xmax] chuẩn hóa 0..1000, LOẠI BỎ TỐI ĐA nền bàn/kệ/tay xung quanh (TUYỆT ĐỐI KHÔNG trả về [0,0,1000,1000] nếu quanh hóa đơn có nền thừa!).
              * rotation_degrees: Số độ cần xoay thêm theo chiều kim đồng hồ (0, 90, 180, hoặc 270) để tờ hóa đơn dựng thẳng đứng đọc xuôi bình thường (VD nếu đầu hóa đơn đang quay sang phải thì cần xoay 270 độ; đầu quay sang trái cần xoay 90 độ; thẳng đứng rồi thì 0).
 
         2) "app_screenshot": Ảnh chụp màn hình App giao hàng nội bộ Bách Hóa Xanh ("Giao hàng" hoặc "Quản lý đơn hàng"), có thể chứa 1 HOẶC NHIỀU thẻ đơn hàng.
@@ -271,7 +267,6 @@ final class GeminiService {
                 "has_shipping_fee_line": ["type": "BOOLEAN"],
                 "has_bank_transfer_line": ["type": "BOOLEAN"],
                 "is_store_pickup": ["type": "BOOLEAN"],
-                "shipping_fee": ["type": "INTEGER"],
                 "total_amount": ["type": "INTEGER"],
                 "collect_amount": ["type": "INTEGER"],
                 "transfer_amount": ["type": "INTEGER"],
@@ -349,6 +344,30 @@ final class GeminiService {
         } catch {
             throw GeminiError.decodingFailed("\(error.localizedDescription)\nRaw: \(cleaned.prefix(300))")
         }
+    }
+
+    /// Dự phòng dùng Gemini AI đọc dãy số dưới mã vạch tích điểm nếu ảnh màn hình mờ làm Vision không quét được
+    func extractLoyaltyBarcodeFallback(_ image: UIImage, settings: AppSettings) async -> String? {
+        let apiKey = settings.geminiApiKey.components(separatedBy: .whitespacesAndNewlines).joined()
+        guard !apiKey.isEmpty, let jpegData = ImageStorageService.shared.prepareJPEGForGemini(image) else {
+            return nil
+        }
+        let body: [String: Any] = [
+            "contents": [
+                [
+                    "parts": [
+                        ["text": "Đọc duy nhất dãy mã số / mã ký tự tích điểm nằm trên hoặc dưới mã vạch (barcode) trong ảnh chụp màn hình này. Chỉ trả về đúng mã (không giải thích, không dấu cách thừa). Nếu không thấy mã vạch thì trả về chuỗi rỗng."],
+                        ["inline_data": ["mime_type": "image/jpeg", "data": jpegData.base64EncodedString()]]
+                    ]
+                ]
+            ],
+            "generationConfig": ["temperature": 0.0, "maxOutputTokens": 128]
+        ]
+        if let reply = try? await sendGeminiRequest(model: settings.activeGeminiModel, apiKey: apiKey, body: body) {
+            let clean = reply.components(separatedBy: .whitespacesAndNewlines).joined()
+            return clean.isEmpty ? nil : clean
+        }
+        return nil
     }
 
     // MARK: - 2. Auto Classify Customer Note (Offline Instant + Gemini Semantic)

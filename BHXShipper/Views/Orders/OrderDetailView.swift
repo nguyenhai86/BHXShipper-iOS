@@ -194,9 +194,6 @@ struct OrderDetailView: View {
                     if order.totalAmount > 0 && order.totalAmount != order.collectAmount {
                         infoRow("Tổng giá trị đơn", value: order.totalAmount.vndFormatted)
                     }
-                    if order.shippingFee > 0 {
-                        infoRow("Phí giao hàng", value: order.shippingFee.vndFormatted)
-                    }
                     if order.pointsUsed > 0 {
                         infoRow("Điểm sử dụng", value: "-\(order.pointsUsed.vndFormatted)")
                     }
@@ -302,6 +299,22 @@ struct OrderDetailView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(.blue)
+                        }
+
+                        if let cust = linkedCustomer, !cust.loyaltyBarcode.isEmpty,
+                           let barcodeImg = BarcodeService.shared.generateBarcodeImage(code: cust.loyaltyBarcode, format: cust.loyaltyBarcodeFormat) {
+                            Divider()
+                            Button {
+                                zoomTitle = "Mã tích điểm — \(cust.name)"
+                                showZoomImage = barcodeImg
+                            } label: {
+                                Label("Hiện mã tích điểm Barcode (\(cust.loyaltyBarcode))", systemImage: "barcode.viewfinder")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.accentColor)
                         }
                     }
                     .padding(14)
@@ -507,7 +520,6 @@ struct OrderDetailView: View {
                     updated.deliveryTime = first.deliveryTime
                     updated.orderType = first.orderType
                     updated.paymentMethod = first.paymentMethod
-                    updated.shippingFee = first.shippingFee
                     updated.totalAmount = first.totalAmount
                     updated.collectAmount = first.collectAmount
                     updated.transferAmount = first.transferAmount
@@ -535,11 +547,32 @@ private struct OrderEditSheet: View {
 
     @State var order: Order
 
+    private var duplicateInvoiceOrder: Order? {
+        store.findDuplicateInvoiceOrder(invoiceCode: order.invoiceCode, excludingId: order.id)
+    }
+
+    private var hasInvalidInvoiceFormat: Bool {
+        let trimmed = order.invoiceCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && !trimmed.isValidBHXInvoiceCode
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section("Thông tin chính") {
-                    TextField("Số CT (OV...)", text: $order.invoiceCode)
+                    TextField("Số CT (OV + 15 số)", text: $order.invoiceCode)
+                        .textInputAutocapitalization(.characters)
+
+                    if let dup = duplicateInvoiceOrder {
+                        Label("Mã hóa đơn \(dup.invoiceCode) đã tồn tại (không được trùng)!", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.red)
+                    } else if hasInvalidInvoiceFormat {
+                        Label("Mã hóa đơn BHX phải bắt đầu bằng OV và đủ 17 ký tự!", systemImage: "exclamationmark.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.orange)
+                    }
+
                     TextField("Mã đơn giao hàng", text: $order.deliveryCode)
                     Picker("Loại đơn", selection: $order.orderType) {
                         ForEach(OrderType.allCases) { t in Text(t.displayName).tag(t) }
@@ -623,6 +656,7 @@ private struct OrderEditSheet: View {
                         dismiss()
                     }
                     .fontWeight(.bold)
+                    .disabled(duplicateInvoiceOrder != nil || hasInvalidInvoiceFormat)
                 }
             }
         }

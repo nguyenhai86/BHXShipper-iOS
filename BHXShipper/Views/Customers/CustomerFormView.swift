@@ -21,6 +21,9 @@ struct CustomerFormView: View {
 
     @State private var showHouseCamera = false
     @State private var showHouseLibrary = false
+    @State private var showBarcodeImagePicker = false
+    @State private var isReadingBarcode = false
+    @State private var barcodeStatusMessage: String? = nil
 
     private let quickTags: [String] = [
         "Hay bùng hàng",
@@ -250,7 +253,70 @@ struct CustomerFormView: View {
                     }
                 }
 
-                // 5. Tên Zalo (tùy chọn)
+                // 5. Mã tích điểm (Đọc Barcode từ ảnh chụp màn hình & tạo lại mã vạch sắc nét)
+                Section("Mã tích điểm (Barcode)") {
+                    Button {
+                        showBarcodeImagePicker = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isReadingBarcode {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "barcode.viewfinder")
+                            }
+                            Text("Đọc Barcode từ ảnh chụp màn hình khách gửi")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                    .disabled(isReadingBarcode)
+
+                    HStack {
+                        TextField("Mã số tích điểm (hoặc tự đọc từ ảnh)", text: $customer.loyaltyBarcode)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                        if !customer.loyaltyBarcode.isEmpty {
+                            Button {
+                                customer.loyaltyBarcode = ""
+                                barcodeStatusMessage = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if !customer.loyaltyBarcode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Picker("Loại mã", selection: $customer.loyaltyBarcodeFormat) {
+                            ForEach(LoyaltyBarcodeFormat.allCases) { fmt in
+                                Text(fmt.displayName).tag(fmt)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        if let generated = BarcodeService.shared.generateBarcodeImage(
+                            code: customer.loyaltyBarcode,
+                            format: customer.loyaltyBarcodeFormat
+                        ) {
+                            Image(uiImage: generated)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(maxHeight: 150)
+                                .frame(maxWidth: .infinity)
+                                .padding(8)
+                                .background(Color.white)
+                                .cornerRadius(10)
+                        }
+                    }
+
+                    if let msg = barcodeStatusMessage {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundColor(msg.contains("Không") ? .red : .green)
+                    }
+                }
+
+                // 6. Tên Zalo (tùy chọn)
                 Section("Zalo (tùy chọn)") {
                     TextField("Tên hiển thị Zalo nếu khác tên thật", text: $customer.zaloName)
                 }
@@ -286,6 +352,29 @@ struct CustomerFormView: View {
             .sheet(isPresented: $showHouseLibrary) {
                 ImagePicker(sourceType: .photoLibrary) { img in appendHousePhoto(img) }
                     .ignoresSafeArea()
+            }
+            .sheet(isPresented: $showBarcodeImagePicker) {
+                ImagePicker(sourceType: .photoLibrary) { img in readBarcodeFromScreenshot(img) }
+                    .ignoresSafeArea()
+            }
+        }
+    }
+
+    private func readBarcodeFromScreenshot(_ image: UIImage) {
+        isReadingBarcode = true
+        barcodeStatusMessage = nil
+        Task {
+            defer { isReadingBarcode = false }
+            if let detected = await BarcodeService.shared.detectBarcode(in: image) {
+                customer.loyaltyBarcode = detected.code
+                customer.loyaltyBarcodeFormat = detected.format
+                barcodeStatusMessage = "Đã đọc & tái tạo mã thành công: \(detected.code)"
+            } else if let aiFallback = await GeminiService.shared.extractLoyaltyBarcodeFallback(image, settings: store.settings) {
+                customer.loyaltyBarcode = aiFallback
+                customer.loyaltyBarcodeFormat = .code128
+                barcodeStatusMessage = "AI đã đọc & tái tạo mã: \(aiFallback)"
+            } else {
+                barcodeStatusMessage = "Không tìm thấy mã vạch / QR rõ ràng trong ảnh vừa chọn."
             }
         }
     }

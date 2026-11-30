@@ -399,9 +399,14 @@ private struct SupabaseSQLSheet: View {
       ai_warning_summary text not null default '',
       tags jsonb not null default '[]'::jsonb,
       house_image_cloud_urls jsonb not null default '[]'::jsonb,
+      loyalty_barcode text not null default '',
+      loyalty_barcode_format text not null default 'CODE128',
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
     );
+
+    alter table public.customers add column if not exists loyalty_barcode text not null default '';
+    alter table public.customers add column if not exists loyalty_barcode_format text not null default 'CODE128';
 
     create unique index if not exists idx_customers_phone_unique
     on public.customers(phone) where phone <> '';
@@ -418,7 +423,6 @@ private struct SupabaseSQLSheet: View {
       delivery_slot text not null default '',
       summary text not null default '',
       delivery_time timestamptz not null default now(),
-      shipping_fee integer not null default 0,
       total_amount integer not null default 0,
       collect_amount integer not null default 0,
       transfer_amount integer not null default 0,
@@ -438,6 +442,9 @@ private struct SupabaseSQLSheet: View {
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
     );
+
+    create unique index if not exists idx_orders_invoice_code_unique
+    on public.orders(invoice_code) where invoice_code <> '';
 
     alter table public.customers disable row level security;
     alter table public.orders disable row level security;
