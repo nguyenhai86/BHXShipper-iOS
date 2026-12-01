@@ -6,6 +6,7 @@ import CoreImage
 enum ImageFolder: String {
     case receipts = "Receipts"
     case housePhotos = "HousePhotos"
+    case collages = "Collages"
 }
 
 final class ImageStorageService {
@@ -75,7 +76,7 @@ final class ImageStorageService {
     func totalLocalStorageStats() -> (fileCount: Int, totalBytes: Int64) {
         var count = 0
         var bytes: Int64 = 0
-        for folder in [ImageFolder.receipts, ImageFolder.housePhotos] {
+        for folder in [ImageFolder.receipts, ImageFolder.housePhotos, ImageFolder.collages] {
             let dir = folderURL(for: folder)
             if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
                 for file in files {

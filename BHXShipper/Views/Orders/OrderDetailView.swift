@@ -8,7 +8,7 @@ struct OrderDetailView: View {
     let orderId: String
 
     @State private var showZoomImage: UIImage? = nil
-    @State private var zoomTitle: String = "Ảnh hóa đơn"
+    @State private var zoomTitle: String = "Hóa đơn"
     @State private var showHandoverSheet = false
     @State private var showEditSheet = false
     @State private var showCreateCustomerSheet = false
@@ -29,28 +29,29 @@ struct OrderDetailView: View {
             if let order = order {
                 orderContent(order)
             } else {
-                Text("Đơn hàng không tồn tại.")
+                Text("Đơn hàng không tồn tại")
                     .foregroundColor(.secondary)
             }
         }
-        .navigationTitle("Chi tiết đơn")
+        .navigationTitle("Đơn hàng")
         .navigationBarTitleDisplayMode(.inline)
     }
 
     private func orderContent(_ order: Order) -> some View {
-        let linkedCustomer = store.customer(forId: order.customerId)
+        let linkedCustomer = store.customer(forOrder: order)
+        let linkedBatch = store.batch(forId: order.handoverBatchId)
         let localReceipt = ImageStorageService.shared.loadImage(relativePath: order.localImagePath)
         let receiptImage = localReceipt ?? cloudReceiptImage
         let batchImage = ImageStorageService.shared.loadImage(relativePath: order.originalBatchImagePath)
 
         return ScrollView {
-            VStack(spacing: 14) {
-                // 1. Customer AI Warning Banner
+            VStack(spacing: 12) {
+                // 1. Cảnh báo khách hàng
                 if let cust = linkedCustomer, cust.hasWarning {
                     CustomerWarningBanner(customer: cust)
                 }
 
-                // 2. Receipt Image + 1-Click Download
+                // 2. Ảnh hóa đơn + Thanh 3 icon gọn (Tải, Xoay 90°, Ảnh gốc)
                 if let img = receiptImage {
                     VStack(spacing: 8) {
                         Button {
@@ -60,54 +61,37 @@ struct OrderDetailView: View {
                             Image(uiImage: img)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
-                                .frame(maxHeight: 240)
+                                .frame(maxHeight: 230)
                                 .frame(maxWidth: .infinity)
                                 .background(Color.black.opacity(0.04))
                                 .cornerRadius(12)
                         }
                         .buttonStyle(.plain)
 
-                        HStack(spacing: 8) {
-                            Button {
-                                saveImageToPhotos(img, label: "ảnh hóa đơn")
-                            } label: {
-                                Label("Tải ảnh", systemImage: "arrow.down.to.line")
-                                    .font(.caption.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
+                        HStack(spacing: 10) {
+                            iconBarButton(icon: "arrow.down.to.line", label: "Lưu ảnh") {
+                                saveImageToPhotos(img, label: "hóa đơn")
                             }
-                            .buttonStyle(.bordered)
-
-                            Button {
+                            iconBarButton(icon: "rotate.right", label: "Xoay 90°") {
                                 rotateSavedReceipt(order: order, image: img)
-                            } label: {
-                                Label("Xoay 90°", systemImage: "rotate.right")
-                                    .font(.caption.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
-
                             if let batchImg = batchImage {
-                                Button {
+                                iconBarButton(icon: "photo", label: "Ảnh gốc") {
                                     zoomTitle = "Ảnh chụp gốc"
                                     showZoomImage = batchImg
-                                } label: {
-                                    Label("Ảnh gốc", systemImage: "photo")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
                                 }
-                                .buttonStyle(.bordered)
                             }
                         }
                     }
                 } else if let cloudUrl = order.cloudImageUrl, !cloudUrl.isEmpty {
                     Group {
                         if isDownloadingCloud {
-                            ProgressView("Đang tải ảnh từ Cloud...").padding()
+                            ProgressView().padding()
                         } else {
                             Button {
                                 loadCloudReceipt(from: cloudUrl)
                             } label: {
-                                Label("Xem & Tải ảnh từ Cloud", systemImage: "icloud.and.arrow.down")
+                                Label("Tải ảnh", systemImage: "arrow.down.circle")
                                     .font(.subheadline.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
@@ -118,7 +102,7 @@ struct OrderDetailView: View {
                     .onAppear { loadCloudReceipt(from: cloudUrl) }
                 }
 
-                // 3. Single Primary Action Button
+                // 3. Nút hành động chính duy nhất
                 if order.needsCashHandover {
                     Button {
                         showHandoverSheet = true
@@ -143,7 +127,7 @@ struct OrderDetailView: View {
                         }
                         updated.status = .pendingHandover
                         store.saveOrder(updated)
-                        store.showToast("Đã chuyển sang CK cá nhân")
+                        store.showToast("Chuyển CK cá nhân → Đưa két")
                     } label: {
                         Label("CK cá nhân → Đưa két", systemImage: "arrow.left.arrow.right.circle.fill")
                             .font(.subheadline.weight(.semibold))
@@ -154,45 +138,44 @@ struct OrderDetailView: View {
                     .tint(.purple)
                 }
 
-                // 4. Unified Info + Payment Card (Ưu tiên Tên khách hàng, không hiện badge Cloud)
+                // 4. Thẻ thông tin chính (Tên khách hàng trên cùng, KHÔNG hiện Cloud)
                 VStack(alignment: .leading, spacing: 9) {
-                    let topCustomerName = linkedCustomer?.name.isEmpty == false ? linkedCustomer!.name : order.customerNameHint
-                    if !topCustomerName.isEmpty {
-                        Text(topCustomerName)
-                            .font(.headline.weight(.bold))
+                    let topName = linkedCustomer?.name.isEmpty == false ? linkedCustomer!.name : order.customerNameHint
+                    HStack(alignment: .center) {
+                        if !topName.isEmpty {
+                            Text(topName)
+                                .font(.headline.weight(.bold))
+                        }
+                        Spacer()
+                        OrderStatusBadge(status: order.status)
                     }
 
-                    HStack {
-                        OrderStatusBadge(status: order.status)
+                    HStack(spacing: 6) {
                         if order.orderType == .delivery || order.paymentMethod == .bankTransferShipper {
                             PaymentBadge(method: order.paymentMethod)
                         }
+                        HStack(spacing: 3) {
+                            Image(systemName: order.orderType.iconName)
+                            Text(order.orderType.shortLabel)
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color(.tertiarySystemFill))
+                        .foregroundColor(.secondary)
+                        .clipShape(Capsule())
                         Spacer()
+                        Text(order.deliveryTime.shortDateTimeVN)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
                     }
 
                     Divider()
 
-                    copyableInfoRow("Số CT (Mã OV)", value: order.invoiceCode)
+                    copyableInfoRow("Số CT", value: order.invoiceCode)
                     if !order.deliveryCode.isEmpty {
-                        copyableInfoRow("Mã đơn giao", value: order.deliveryCode)
+                        copyableInfoRow("Mã ĐGH", value: order.deliveryCode)
                     }
-                    if !order.invoiceCode.isEmpty && !order.deliveryCode.isEmpty {
-                        HStack {
-                            Text("Mã OV đầy đủ").font(.caption).foregroundColor(.secondary)
-                            Spacer()
-                            Button {
-                                let combined = "\(order.invoiceCode)_SOOL_\(order.deliveryCode)"
-                                UIPasteboard.general.string = combined
-                                store.showToast("Đã copy \(combined)")
-                            } label: {
-                                Label("Copy OV_SOOL", systemImage: "doc.on.doc")
-                                    .font(.caption.weight(.semibold))
-                            }
-                        }
-                    }
-
-                    infoRow("Loại đơn", value: order.orderType.displayName)
-                    infoRow("Thời gian", value: order.deliveryTime.shortDateTimeVN)
                     if !order.deliverySlot.isEmpty {
                         infoRow("Mốc giao", value: order.deliverySlot)
                     }
@@ -206,20 +189,20 @@ struct OrderDetailView: View {
                     Divider()
 
                     if order.totalAmount > 0 && order.totalAmount != order.collectAmount {
-                        infoRow("Tổng giá trị đơn", value: order.totalAmount.vndFormatted)
+                        infoRow("Tổng đơn", value: order.totalAmount.vndFormatted)
                     }
                     if order.pointsUsed > 0 {
-                        infoRow("Điểm sử dụng", value: "-\(order.pointsUsed.vndFormatted)")
+                        infoRow("Điểm", value: "-\(order.pointsUsed.vndFormatted)")
                     }
                     if order.transferAmount > 0 {
-                        infoRow("Đã chuyển khoản", value: order.transferAmount.vndFormatted)
+                        infoRow("Đã CK", value: order.transferAmount.vndFormatted)
                     }
 
                     HStack {
-                        Text(order.paymentMethod == .bankTransferShipper ? "Cần đưa két / nộp" : "Tiền thu khách")
+                        Text(order.paymentMethod == .bankTransferShipper ? "Đưa két" : "Thu khách")
                             .font(.subheadline.weight(.bold))
                         Spacer()
-                        Text(order.status == .paidOnline ? "0đ (Đã CK ST)" : order.collectAmount.vndFormatted)
+                        Text(order.status == .paidOnline ? "0đ (CK ST)" : order.collectAmount.vndFormatted)
                             .font(.title3.weight(.bold))
                             .foregroundColor(order.status == .paidOnline ? .blue : (order.paymentMethod == .bankTransferShipper ? .purple : .orange))
                     }
@@ -228,29 +211,40 @@ struct OrderDetailView: View {
                 .background(Color(.secondarySystemGroupedBackground))
                 .cornerRadius(14)
 
-                // 5. Handover Info Card (if handed over)
+                // 5. Đợt nộp tiền / Thu ngân (FK6 & FK7)
                 if order.status == .handedOver || !order.cashierName.isEmpty {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Label(order.cashierName, systemImage: "checkmark.seal.fill")
+                    let resolvedCashierName = store.cashier(forId: order.cashierId)?.name ?? order.cashierName
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .foregroundColor(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(resolvedCashierName)
                                 .font(.subheadline.weight(.bold))
                                 .foregroundColor(.green)
                             if let ht = order.handoverTime {
-                                Text("Lúc \(ht.shortDateTimeVN)")
-                                    .font(.caption)
+                                Text(ht.shortDateTimeVN)
+                                    .font(.caption2)
                                     .foregroundColor(.secondary)
                             }
                         }
                         Spacer()
-                        Button("Đổi tên") { showHandoverSheet = true }
-                            .font(.caption.weight(.bold))
+                        if let batch = linkedBatch,
+                           let collage = ImageStorageService.shared.loadImage(relativePath: batch.collageLocalPath) {
+                            CircleIconButton(systemName: "photo.stack", tint: .green, size: 32, accessibilityLabel: "Ảnh đợt nộp") {
+                                zoomTitle = "Đợt nộp \(resolvedCashierName)"
+                                showZoomImage = collage
+                            }
+                        }
+                        CircleIconButton(systemName: "pencil", tint: .secondary, size: 32, accessibilityLabel: "Đổi thu ngân") {
+                            showHandoverSheet = true
+                        }
                     }
                     .padding(12)
                     .background(Color.green.opacity(0.09))
                     .cornerRadius(12)
                 }
 
-                // 6. Customer & Receiver Contact Card
+                // 6. Thẻ Khách hàng & Liên hệ (Icon-First)
                 let displayName = linkedCustomer?.name.isEmpty == false ? linkedCustomer!.name : order.customerNameHint
                 let displayPhone = linkedCustomer?.normalizedPhone.isEmpty == false ? linkedCustomer!.normalizedPhone : order.customerPhoneHint
                 let displayAddress = !order.deliveryAddress.isEmpty ? order.deliveryAddress : (linkedCustomer?.address ?? "")
@@ -258,27 +252,44 @@ struct OrderDetailView: View {
                 if !displayName.isEmpty || !displayPhone.isEmpty || !order.customerPhoneLast4.isEmpty || !displayAddress.isEmpty || !order.receiverPhone.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("Khách hàng")
-                                .font(.subheadline.weight(.bold))
+                            HStack(spacing: 5) {
+                                Image(systemName: "person.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.accentColor)
+                                Text(displayName.isEmpty ? "Khách hàng" : displayName)
+                                    .font(.subheadline.weight(.bold))
+                                    .lineLimit(1)
+                            }
                             Spacer()
                             if let cust = linkedCustomer {
-                                NavigationLink("Mở hồ sơ ›") {
+                                NavigationLink {
                                     CustomerDetailView(customerId: cust.id)
-                                }
-                                .font(.caption.weight(.bold))
-                            } else {
-                                Button("Lưu danh bạ") { showCreateCustomerSheet = true }
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Text("Hồ sơ")
+                                        Image(systemName: "chevron.right")
+                                    }
                                     .font(.caption.weight(.bold))
+                                }
+                            } else {
+                                Button {
+                                    showCreateCustomerSheet = true
+                                } label: {
+                                    Label("Lưu", systemImage: "person.badge.plus")
+                                        .font(.caption.weight(.bold))
+                                }
                             }
                         }
 
-                        if !displayName.isEmpty {
-                            infoRow("Tên khách", value: displayName, bold: true)
-                        }
                         if !displayPhone.isEmpty {
-                            contactActionRow(label: "SĐT khách", phone: displayPhone, zaloLink: linkedCustomer?.effectiveZaloURL)
+                            contactActionRow(
+                                label: "SĐT",
+                                phone: displayPhone,
+                                zaloLink: linkedCustomer?.effectiveZaloURL,
+                                hasNoZalo: linkedCustomer?.hasNoZalo ?? false
+                            )
                         } else if !order.customerPhoneLast4.isEmpty {
-                            infoRow("4 số cuối SĐT", value: "***\(order.customerPhoneLast4)")
+                            infoRow("SĐT", value: "•••\(order.customerPhoneLast4)")
                         }
 
                         if !order.receiverName.isEmpty || !order.receiverPhone.isEmpty {
@@ -287,32 +298,25 @@ struct OrderDetailView: View {
                                 infoRow("Người nhận", value: order.receiverName, bold: true)
                             }
                             if !order.receiverPhone.isEmpty {
-                                contactActionRow(label: "SĐT người nhận", phone: order.receiverPhone, zaloLink: nil)
+                                contactActionRow(label: "SĐT nhận", phone: order.receiverPhone, zaloLink: nil, hasNoZalo: false)
                             }
                         }
 
                         if !displayAddress.isEmpty || linkedCustomer?.hasCoordinates == true {
                             Divider()
-                            if !displayAddress.isEmpty {
-                                Text(displayAddress).font(.caption)
+                            HStack(alignment: .center, spacing: 8) {
+                                Text(displayAddress.isEmpty ? (linkedCustomer?.coordinateDisplay ?? "GPS") : displayAddress)
+                                    .font(.caption)
+                                    .foregroundColor(.primary)
+                                Spacer()
+                                CircleIconButton(systemName: "map.fill", tint: .blue, size: 36, accessibilityLabel: "Google Maps") {
+                                    ExternalAppsHelper.openGoogleMaps(
+                                        latitude: linkedCustomer?.latitude,
+                                        longitude: linkedCustomer?.longitude,
+                                        address: displayAddress
+                                    )
+                                }
                             }
-                            Button {
-                                ExternalAppsHelper.openGoogleMaps(
-                                    latitude: linkedCustomer?.latitude,
-                                    longitude: linkedCustomer?.longitude,
-                                    address: displayAddress
-                                )
-                            } label: {
-                                Label(
-                                    linkedCustomer?.hasCoordinates == true ? "Chỉ đường Google Maps (GPS)" : "Mở Google Maps",
-                                    systemImage: "map.fill"
-                                )
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.blue)
                         }
 
                         if let cust = linkedCustomer, !cust.loyaltyBarcode.isEmpty,
@@ -322,13 +326,12 @@ struct OrderDetailView: View {
                                 zoomTitle = "Mã tích điểm — \(cust.name)"
                                 showZoomImage = barcodeImg
                             } label: {
-                                Label("Hiện mã tích điểm Barcode (\(cust.loyaltyBarcode))", systemImage: "barcode.viewfinder")
+                                Label(cust.loyaltyBarcode, systemImage: "barcode.viewfinder")
                                     .font(.subheadline.weight(.semibold))
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
+                                    .padding(.vertical, 7)
                             }
                             .buttonStyle(.bordered)
-                            .tint(.accentColor)
                         }
                     }
                     .padding(14)
@@ -345,14 +348,14 @@ struct OrderDetailView: View {
                     Button {
                         showEditSheet = true
                     } label: {
-                        Label("Sửa thông tin đơn", systemImage: "pencil")
+                        Label("Sửa đơn", systemImage: "pencil")
                     }
 
-                    if let img = receiptImage, store.settings.isGeminiConfigured {
+                    if let img = receiptImage {
                         Button {
                             reScanWithGemini(order: order, image: img)
                         } label: {
-                            Label(isReScanning ? "Đang quét AI..." : "Quét AI tự điền lại", systemImage: "sparkles")
+                            Label(isReScanning ? "Đang quét..." : "Quét lại OCR", systemImage: "sparkles")
                         }
                         .disabled(isReScanning)
                     }
@@ -361,7 +364,7 @@ struct OrderDetailView: View {
                         Button(role: .destructive) {
                             showCancelAlert = true
                         } label: {
-                            Label("Hủy / Bom hàng", systemImage: "xmark.octagon")
+                            Label("Hủy đơn", systemImage: "xmark.octagon")
                         }
                     }
 
@@ -370,7 +373,7 @@ struct OrderDetailView: View {
                     Button(role: .destructive) {
                         showDeleteConfirm = true
                     } label: {
-                        Label("Xóa đơn hàng", systemImage: "trash")
+                        Label("Xóa", systemImage: "trash")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -400,25 +403,43 @@ struct OrderDetailView: View {
             CustomerFormView(existingCustomer: nil, prefillCustomer: prefill) { savedCustomer in
                 var updated = order
                 updated.customerId = savedCustomer.id
-                if updated.customerPhoneHint.isEmpty { updated.customerPhoneHint = savedCustomer.phone }
+                let p = savedCustomer.normalizedPhone
+                updated.customerPhone = p.isEmpty ? nil : p
+                if updated.customerPhoneHint.isEmpty { updated.customerPhoneHint = p }
                 store.saveOrder(updated)
             }
         }
-        .alert("Hủy / Hoàn đơn về siêu thị", isPresented: $showCancelAlert) {
-            TextField("Lý do (VD: Khách bom hàng)", text: $cancelReason)
-            Button("Xác nhận hủy", role: .destructive) {
+        .alert("Hủy đơn", isPresented: $showCancelAlert) {
+            TextField("Lý do", text: $cancelReason)
+            Button("Xác nhận", role: .destructive) {
                 store.cancelOrder(order, reason: cancelReason)
                 cancelReason = ""
             }
             Button("Đóng", role: .cancel) {}
         }
-        .confirmationDialog("Xóa vĩnh viễn đơn hàng này?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-            Button("Xóa đơn & ảnh hóa đơn", role: .destructive) {
+        .confirmationDialog("Xóa đơn hàng?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("Xóa", role: .destructive) {
                 store.deleteOrder(order)
                 dismiss()
             }
             Button("Hủy", role: .cancel) {}
         }
+    }
+
+    private func iconBarButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                Text(label)
+            }
+            .font(.caption.weight(.semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Color(.secondarySystemGroupedBackground))
+            .foregroundColor(.accentColor)
+            .cornerRadius(10)
+        }
+        .buttonStyle(.plain)
     }
 
     private func infoRow(_ label: String, value: String, bold: Bool = false) -> some View {
@@ -445,66 +466,38 @@ struct OrderDetailView: View {
                 .textSelection(.enabled)
                 .lineLimit(1)
             if !value.isEmpty {
-                Button {
+                CircleIconButton(systemName: "doc.on.doc", tint: .accentColor, size: 26, accessibilityLabel: "Copy") {
                     UIPasteboard.general.string = value
                     store.showToast("Đã copy \(value)")
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.caption)
-                        .padding(6)
-                        .background(Color.accentColor.opacity(0.12))
-                        .foregroundColor(.accentColor)
-                        .clipShape(Circle())
                 }
-                .buttonStyle(.plain)
             }
         }
     }
 
-    private func contactActionRow(label: String, phone: String, zaloLink: String?) -> some View {
+    private func contactActionRow(label: String, phone: String, zaloLink: String?, hasNoZalo: Bool) -> some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(.caption).foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label).font(.caption2).foregroundColor(.secondary)
                 Text(phone).font(.subheadline.weight(.bold)).textSelection(.enabled)
             }
             Spacer()
-            Button {
+            CircleIconButton(systemName: "doc.on.doc", tint: .secondary, size: 34, accessibilityLabel: "Copy SĐT") {
                 UIPasteboard.general.string = phone.normalizedVNPhone.isEmpty ? phone : phone.normalizedVNPhone
-                store.showToast("Đã copy SĐT \(phone)")
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .font(.caption)
-                    .padding(8)
-                    .background(Color.accentColor.opacity(0.14))
-                    .foregroundColor(.accentColor)
-                    .clipShape(Circle())
+                store.showToast("Đã copy \(phone)")
             }
-            .buttonStyle(.plain)
-
-            Button {
+            CircleIconButton(systemName: "phone.fill", tint: .green, size: 34, accessibilityLabel: "Gọi") {
                 ExternalAppsHelper.callPhone(phone)
-            } label: {
-                Image(systemName: "phone.fill")
-                    .padding(8)
-                    .background(Color.green.opacity(0.16))
-                    .foregroundColor(.green)
-                    .clipShape(Circle())
             }
-            .buttonStyle(.plain)
-
-            Button {
-                ExternalAppsHelper.openZalo(phone: phone, customLink: zaloLink)
-                store.showToast("Đã copy \(phone) & mở Zalo")
-            } label: {
-                Text("Zalo")
-                    .font(.caption.weight(.bold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color.blue)
-                    .foregroundColor(.white)
-                    .clipShape(Capsule())
+            if hasNoZalo {
+                CircleIconButton(systemName: "nosign", tint: .orange, size: 34, accessibilityLabel: "Không Zalo") {
+                    store.showToast("Khách không dùng Zalo")
+                }
+            } else {
+                CircleIconButton(systemName: "message.fill", tint: .blue, size: 34, accessibilityLabel: "Zalo") {
+                    ExternalAppsHelper.openZalo(phone: phone, customLink: zaloLink)
+                    store.showToast("Đã copy & mở Zalo")
+                }
             }
-            .buttonStyle(.plain)
         }
     }
 
@@ -512,9 +505,9 @@ struct OrderDetailView: View {
         photoSaver.save(image) { error in
             DispatchQueue.main.async {
                 if let err = error {
-                    store.showToast("Lỗi lưu \(label): \(err.localizedDescription)")
+                    store.showToast("Lỗi lưu: \(err.localizedDescription)")
                 } else {
-                    store.showToast("Đã tải \(label) về Ảnh iPhone!")
+                    store.showToast("Đã lưu \(label)")
                 }
             }
         }
@@ -534,10 +527,10 @@ struct OrderDetailView: View {
             }
             var updated = order
             updated.localImagePath = newPath
-            updated.cloudImageUrl = nil // Đẩy bản đã xoay đúng chiều lên Cloud
+            updated.cloudImageUrl = nil
             cloudReceiptImage = rotated
             store.saveOrder(updated)
-            store.showToast("Đã xoay ảnh hóa đơn 90°!")
+            store.showToast("Đã xoay 90°")
         }
     }
 
@@ -567,12 +560,11 @@ struct OrderDetailView: View {
                 do {
                     result = try await GeminiService.shared.analyzeImage(image, settings: store.settings)
                 } catch {
-                    // Tự động chuyển sang Apple Vision OCR trên iPhone nếu Gemini hết quota 429 hoặc mất mạng
                     if let fallback = await LocalBHXOCRService.shared.analyzeImage(image) {
                         result = fallback
                         usedOffline = true
                     } else {
-                        store.showToast("Lỗi quét AI: \(error.localizedDescription)")
+                        store.showToast("Lỗi OCR: \(error.localizedDescription)")
                         return
                     }
                 }
@@ -598,15 +590,15 @@ struct OrderDetailView: View {
                 updated.ocrStatus = .done
                 updated.status = first.status
                 store.saveOrder(updated)
-                store.showToast(usedOffline ? "Đã đọc Offline trên iPhone cập nhật xong!" : "Đã quét AI cập nhật xong!")
+                store.showToast(usedOffline ? "Đã đọc Offline" : "Đã quét AI")
             } else {
-                store.showToast("Không nhận diện được hóa đơn trong ảnh này")
+                store.showToast("Không nhận diện được hóa đơn")
             }
         }
     }
 }
 
-// MARK: - Clean Edit Order Modal
+// MARK: - Edit Order Modal (Khóa ngoại SĐT tự cập nhật khách hàng)
 
 private struct OrderEditSheet: View {
     @EnvironmentObject private var store: AppStore
@@ -626,22 +618,22 @@ private struct OrderEditSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Thông tin chính") {
+                Section("Đơn hàng") {
                     TextField("Số CT (OV + 15 số)", text: $order.invoiceCode)
                         .textInputAutocapitalization(.characters)
 
                     if let dup = duplicateInvoiceOrder {
-                        Label("Mã hóa đơn \(dup.invoiceCode) đã tồn tại (không được trùng)!", systemImage: "exclamationmark.triangle.fill")
+                        Label("Trùng \(dup.invoiceCode)", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(.red)
                     } else if hasInvalidInvoiceFormat {
-                        Label("Mã hóa đơn BHX phải bắt đầu bằng OV và đủ 17 ký tự!", systemImage: "exclamationmark.circle.fill")
+                        Label("Phải bắt đầu OV + 15 số", systemImage: "exclamationmark.circle.fill")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(.orange)
                     }
 
-                    TextField("Mã đơn giao hàng", text: $order.deliveryCode)
-                    Picker("Loại đơn", selection: $order.orderType) {
+                    TextField("Mã ĐGH", text: $order.deliveryCode)
+                    Picker("Loại", selection: $order.orderType) {
                         ForEach(OrderType.allCases) { t in Text(t.displayName).tag(t) }
                     }
                     .onChange(of: order.orderType) { newType in
@@ -685,16 +677,16 @@ private struct OrderEditSheet: View {
                         .environment(\.locale, Locale(identifier: "vi_VN"))
                 }
 
-                Section("Số tiền (VNĐ)") {
+                Section("Tiền (VNĐ)") {
                     HStack {
-                        Text(order.paymentMethod == .bankTransferShipper ? "Cần đưa két" : "Tiền thu khách")
+                        Text(order.paymentMethod == .bankTransferShipper ? "Đưa két" : "Thu khách")
                         Spacer()
                         TextField("0", value: $order.collectAmount, format: .number)
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.trailing)
                     }
                     HStack {
-                        Text("Tổng tiền đơn")
+                        Text("Tổng đơn")
                         Spacer()
                         TextField("0", value: $order.totalAmount, format: .number)
                             .keyboardType(.numberPad)
@@ -702,12 +694,40 @@ private struct OrderEditSheet: View {
                     }
                 }
 
-                Section("Khách hàng & Ghi chú") {
-                    TextField("Tên khách hàng", text: $order.customerNameHint)
+                Section("Khách hàng (Khóa ngoại SĐT)") {
                     TextField("SĐT khách", text: $order.customerPhoneHint)
                         .keyboardType(.phonePad)
-                    TextField("Địa chỉ giao", text: $order.deliveryAddress, axis: .vertical)
-                    TextField("Nội dung đơn", text: $order.summary, axis: .vertical)
+                        .onChange(of: order.customerPhoneHint) { newVal in
+                            let clean = newVal.normalizedVNPhone
+                            if clean.count >= 9,
+                               let existing = store.findDuplicatePhoneCustomer(phone: clean) {
+                                order.customerId = existing.id
+                                order.customerPhone = existing.normalizedPhone
+                                if !existing.name.isEmpty {
+                                    order.customerNameHint = existing.name
+                                }
+                                if order.deliveryAddress.isEmpty && !existing.address.isEmpty {
+                                    order.deliveryAddress = existing.address
+                                }
+                            }
+                        }
+
+                    let cleanEditPhone = order.customerPhoneHint.normalizedVNPhone
+                    if cleanEditPhone.count >= 9 {
+                        if let matched = store.findDuplicatePhoneCustomer(phone: cleanEditPhone) {
+                            Label(matched.name, systemImage: "link.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.green)
+                        } else {
+                            Label("Tạo khách mới (\(cleanEditPhone))", systemImage: "person.badge.plus")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.blue)
+                        }
+                    }
+
+                    TextField("Tên khách", text: $order.customerNameHint)
+                    TextField("Địa chỉ", text: $order.deliveryAddress, axis: .vertical)
+                    TextField("Nội dung", text: $order.summary, axis: .vertical)
                     TextField("Ghi chú", text: $order.note, axis: .vertical)
                 }
             }

@@ -4,7 +4,6 @@ import Vision
 import CoreImage
 
 /// Một tờ hóa đơn đã được Apple Vision trên iPhone tách sẵn, cắt sạch nền và xoay đúng chiều thẳng đứng
-/// sẵn sàng gửi song song lên Gemini AI (hoặc dùng ngay kết quả đọc Offline nếu AI hết lượt 429).
 struct PreCroppedReceiptUnit {
     let croppedImage: UIImage
     let originalImage: UIImage
@@ -14,19 +13,16 @@ struct PreCroppedReceiptUnit {
 enum VisionPreSplitOutput {
     /// Apple Vision đã tách sạch được >= 1 hóa đơn giấy riêng biệt (đã cắt nền + xoay đứng) -> gửi song song lên Gemini AI!
     case preCroppedReceipts([PreCroppedReceiptUnit])
-    /// Ảnh chụp màn hình App BHX đã được Apple Vision đọc trọn vẹn 100% trên iPhone (0 token Gemini!)
+    /// Ảnh chụp màn hình App BHX đã được Apple Vision đọc trọn vẹn 100% (kể cả Tên/Địa chỉ xuống nhiều dòng!) -> 0 token Gemini!
     case parsedAppScreenshot(GeminiImageAnalysisResult, originalImage: UIImage)
     /// Ảnh hóa đơn giấy quá mờ/nghiêng chưa tách được mã OV -> gửi nguyên ảnh cho Gemini AI phân tích
     case passOriginalReceiptToAI(UIImage)
 }
 
-/// Bộ đọc & tách hóa đơn BHX chạy 100% OFFLINE trên Neural Engine iPhone 13 (Apple Vision + CoreImage)
-/// Các kỹ thuật tăng độ chính xác tối đa khi không có AI:
-/// 1. CoreImage tăng tương phản & làm sắc nét chữ giấy in nhiệt (grayscale + contrast + unsharp mask) chỉ cho bản đọc OCR.
-/// 2. Từ điển chuyên ngành BHX (`customWords`) cho Neural Engine.
-/// 3. Ghép dòng theo tọa độ không gian 2D (cột trái tên dòng <-> cột phải số tiền cùng hàng `midY`) tránh lệch cột khi bill nghiêng.
-/// 4. Chuẩn hóa lỗi OCR chữ số (O->0, l/I->1, S->5, B->8) + tự đối chiếu kiểm toán (`Tổng tiền - Điểm - CK ≈ Thu khách`).
-/// 5. Tự tách đa hóa đơn & xoay thẳng đứng ĐA LUỒNG bằng TaskGroup trước khi đẩy song song lên Gemini AI!
+/// Bộ đọc & tách hóa đơn BHX V4.0 chạy 100% OFFLINE trên Neural Engine iPhone 13 (Apple Vision + CoreImage)
+/// - State-Machine Multiline Parser cho ảnh App BHX: đọc TRỌN VẸN 100% Tên khách hàng, Tên người nhận, Địa chỉ (2-5 dòng), Ghi chú bị xuống dòng!
+/// - Tách từng thẻ App BHX chuẩn theo thanh Header xanh (`12\d{10}` ngoài `_SOOL_`) hoặc `NV giao hàng:`.
+/// - CoreImage tăng nét giấy nhiệt + Từ điển BHX (`customWords`) + Ghép dòng 2D + Tự kiểm toán số học cho hóa đơn giấy.
 final class LocalBHXOCRService {
     static let shared = LocalBHXOCRService()
 
@@ -39,17 +35,18 @@ final class LocalBHXOCRService {
         "Khung dài 4h", "Khung ngắn 30 phút", "Tiết kiệm 24h", "Siêu tốc",
         "Hóa đơn tích điểm", "SOOL", "Mã OV", "Nhận tại siêu thị",
         "Tên khách hàng", "Số điện thoại", "Tên người nhận", "Số điện thoại người nhận",
-        "Tổng tiền phải thu", "Mốc giao", "Bắt đầu giao"
+        "Tổng tiền phải thu", "Mốc giao", "Bắt đầu giao", "Quản lý đơn hàng",
+        "NV giao hàng", "Chat với khách", "Khoảng cách", "Dự kiến thưởng"
     ]
 
     private init() {}
 
     private struct RecognizedLine {
         let text: String
-        let box: CGRect // Hệ tọa độ Vision (0...1, gốc dưới-trái)
+        let box: CGRect // Vision coordinates (0...1, bottom-left origin)
     }
 
-    // MARK: - 1. Giai đoạn Tiền xử lý trên iPhone (Tách đa hóa đơn + Xoay đứng ĐA LUỒNG trước khi gửi Gemini AI)
+    // MARK: - 1. Stage 1 On-Device Pre-Splitter (Multi-Threaded)
 
     func preSplitImageForParallelAI(_ image: UIImage) async -> VisionPreSplitOutput {
         await Task.detached(priority: .userInitiated) {
@@ -67,10 +64,8 @@ final class LocalBHXOCRService {
             let rawFull = obsLines.map { $0.text }.joined(separator: "\n")
             let normFull = rawFull.vietnameseNormalized
 
-            let isAppScreenshot = self.detectIsBHXAppScreenshot(normFull: normFull)
-
-            if isAppScreenshot {
-                // Đọc lại trên ảnh gốc kỹ thuật số (không qua bộ lọc giấy nhiệt) để giữ nguyên độ nét chữ xanh/xám của App BHX -> 0 token Gemini!
+            if self.detectIsBHXAppScreenshot(normFull: normFull) {
+                // Đọc trực tiếp trên ảnh gốc kỹ thuật số (giữ nguyên chữ xám/xanh mảnh của App BHX -> 0 token Gemini!)
                 let crispObs = await self.recognizeLinesWithBoxes(cgImage: cgImage, accurate: true)
                 let mergedRows = self.mergeObservationsIntoLogicalRows(crispObs.isEmpty ? obsLines : crispObs)
                 let items = self.parseAppScreenshotLines(mergedRows)
@@ -86,7 +81,6 @@ final class LocalBHXOCRService {
 
             let allBoxes = validItems.compactMap { $0.boundingBox }.filter { $0.count == 4 }
 
-            // Cắt + chống lẹm + tự xoay thẳng đứng SONG SONG tất cả các tờ hóa đơn trên đa nhân CPU/Neural Engine iPhone!
             let units: [PreCroppedReceiptUnit] = await withTaskGroup(of: (Int, PreCroppedReceiptUnit).self) { group in
                 for (idx, item) in validItems.enumerated() {
                     group.addTask(priority: .userInitiated) {
@@ -105,9 +99,7 @@ final class LocalBHXOCRService {
                     }
                 }
                 var indexed: [(Int, PreCroppedReceiptUnit)] = []
-                for await pair in group {
-                    indexed.append(pair)
-                }
+                for await pair in group { indexed.append(pair) }
                 return indexed.sorted { $0.0 < $1.0 }.map { $0.1 }
             }
 
@@ -115,7 +107,7 @@ final class LocalBHXOCRService {
         }.value
     }
 
-    // MARK: - 2. Đọc Offline hoàn toàn trên iPhone (0 token)
+    // MARK: - 2. Full Offline Analysis (0 token)
 
     func analyzeImage(_ image: UIImage) async -> GeminiImageAnalysisResult? {
         await Task.detached(priority: .userInitiated) {
@@ -127,8 +119,7 @@ final class LocalBHXOCRService {
             guard !obsLines.isEmpty else { return nil }
 
             let mergedRows = self.mergeObservationsIntoLogicalRows(obsLines)
-            let fullText = mergedRows.joined(separator: "\n")
-            let normFull = fullText.vietnameseNormalized
+            let normFull = mergedRows.joined(separator: "\n").vietnameseNormalized
 
             if self.detectIsBHXAppScreenshot(normFull: normFull) {
                 let crispObs = await self.recognizeLinesWithBoxes(cgImage: cgImage, accurate: true)
@@ -144,18 +135,6 @@ final class LocalBHXOCRService {
         }.value
     }
 
-    private func detectIsBHXAppScreenshot(normFull: String) -> Bool {
-        normFull.contains("bat dau giao") ||
-        normFull.contains("quan ly don hang") ||
-        normFull.contains("ma ov:") ||
-        normFull.contains("_sool_") ||
-        normFull.contains("chat voi khach") ||
-        normFull.contains("tong tien phai thu") ||
-        normFull.contains("ten nguoi nhan") ||
-        (normFull.contains("ten khach hang") && normFull.contains("so dien thoai"))
-    }
-
-    /// Đọc sâu 1 tờ hóa đơn ĐÃ cắt gọn và xoay đứng thẳng (độ chính xác Offline cao nhất)
     func parseSingleUprightReceipt(_ uprightCroppedImage: UIImage) async -> GeminiExtractedItem? {
         guard let cgImage = uprightCroppedImage.cgImage else { return nil }
         let enhancedCG = enhanceThermalReceiptForOCR(cgImage) ?? cgImage
@@ -165,7 +144,19 @@ final class LocalBHXOCRService {
         return parsePaperReceiptLines(logicalRows, boundingBox: nil)
     }
 
-    // MARK: - 3. CoreImage Thermal Receipt Pre-Enhancement (Tăng độ nét chữ in nhiệt mờ)
+    private func detectIsBHXAppScreenshot(normFull: String) -> Bool {
+        normFull.contains("bat dau giao") ||
+        normFull.contains("quan ly don hang") ||
+        normFull.contains("ma ov:") ||
+        normFull.contains("_sool_") ||
+        normFull.contains("chat voi khach") ||
+        normFull.contains("tong tien phai thu") ||
+        normFull.contains("ten nguoi nhan") ||
+        normFull.contains("nv giao hang") ||
+        (normFull.contains("ten khach hang") && normFull.contains("so dien thoai"))
+    }
+
+    // MARK: - 3. CoreImage Thermal Pre-Enhancement
 
     private func enhanceThermalReceiptForOCR(_ cgImage: CGImage) -> CGImage? {
         let input = CIImage(cgImage: cgImage)
@@ -176,24 +167,18 @@ final class LocalBHXOCRService {
             colorControls.setValue(0.0, forKey: kCIInputSaturationKey)
             colorControls.setValue(1.42, forKey: kCIInputContrastKey)
             colorControls.setValue(0.04, forKey: kCIInputBrightnessKey)
-            if let img = colorControls.outputImage {
-                output = img
-            }
+            if let img = colorControls.outputImage { output = img }
         }
-
         if let sharpen = CIFilter(name: "CIUnsharpMask") {
             sharpen.setValue(output, forKey: kCIInputImageKey)
             sharpen.setValue(1.8, forKey: kCIInputRadiusKey)
             sharpen.setValue(0.7, forKey: kCIInputIntensityKey)
-            if let img = sharpen.outputImage {
-                output = img
-            }
+            if let img = sharpen.outputImage { output = img }
         }
-
         return ciContext.createCGImage(output, from: output.extent)
     }
 
-    // MARK: - 4. Native Apple Vision Text Recognition (vi-VN + Custom BHX Vocabulary)
+    // MARK: - 4. Apple Vision Text Recognition & 2D Row Reconstruction
 
     private func recognizeLinesWithBoxes(cgImage: CGImage, accurate: Bool) async -> [RecognizedLine] {
         await withCheckedContinuation { continuation in
@@ -228,7 +213,6 @@ final class LocalBHXOCRService {
         }
     }
 
-    /// Ghép các ô chữ cùng hàng ngang (cột trái Nhãn + cột phải Số tiền) thành 1 dòng logic thống nhất theo tọa độ 2D!
     private func mergeObservationsIntoLogicalRows(_ obsLines: [RecognizedLine]) -> [String] {
         guard !obsLines.isEmpty else { return [] }
         let sortedTopToBottom = obsLines.sorted { $0.box.midY > $1.box.midY }
@@ -237,7 +221,7 @@ final class LocalBHXOCRService {
         for item in sortedTopToBottom {
             let itemH = max(0.010, item.box.height)
             if var lastRow = rows.last, let anchor = lastRow.first {
-                let rowTolerance = max(itemH, anchor.box.height) * 0.80
+                let rowTolerance = max(itemH, anchor.box.height) * 0.78
                 if abs(item.box.midY - anchor.box.midY) <= rowTolerance {
                     lastRow.append(item)
                     rows[rows.count - 1] = lastRow
@@ -255,7 +239,7 @@ final class LocalBHXOCRService {
         }
     }
 
-    // MARK: - 5. Multi-Receipt Paper Parser & Spatial Clustering (PHIẾU THANH TOÁN BÁCH HÓA XANH)
+    // MARK: - 5. Paper Receipt Multi-Receipt Clustering & Parser
 
     private func parseMultiPaperReceipts(_ obsLines: [RecognizedLine]) -> [GeminiExtractedItem] {
         var anchors: [(code: String, box: CGRect)] = []
@@ -279,9 +263,7 @@ final class LocalBHXOCRService {
 
         let xs = anchors.map { $0.box.midX }
         let ys = anchors.map { $0.box.midY }
-        let xSpread = (xs.max() ?? 0) - (xs.min() ?? 0)
-        let ySpread = (ys.max() ?? 0) - (ys.min() ?? 0)
-        let horizontalLayout = xSpread >= ySpread
+        let horizontalLayout = ((xs.max() ?? 0) - (xs.min() ?? 0)) >= ((ys.max() ?? 0) - (ys.min() ?? 0))
 
         let sortedAnchors = anchors.sorted { a, b in
             horizontalLayout ? (a.box.midX < b.box.midX) : (a.box.midY > b.box.midY)
@@ -292,9 +274,7 @@ final class LocalBHXOCRService {
             var bestIdx = 0
             var bestDist = CGFloat.greatestFiniteMagnitude
             for (idx, anchor) in sortedAnchors.enumerated() {
-                let dist = horizontalLayout
-                    ? abs(line.box.midX - anchor.box.midX)
-                    : abs(line.box.midY - anchor.box.midY)
+                let dist = horizontalLayout ? abs(line.box.midX - anchor.box.midX) : abs(line.box.midY - anchor.box.midY)
                 if dist < bestDist {
                     bestDist = dist
                     bestIdx = idx
@@ -317,21 +297,14 @@ final class LocalBHXOCRService {
     private func computeGeminiBoundingBox(for lines: [RecognizedLine]) -> [Double]? {
         guard !lines.isEmpty else { return nil }
         var unionRect = lines[0].box
-        for l in lines.dropFirst() {
-            unionRect = unionRect.union(l.box)
-        }
+        for l in lines.dropFirst() { unionRect = unionRect.union(l.box) }
         let padX = max(0.025, unionRect.width * 0.06)
         let padY = max(0.025, unionRect.height * 0.04)
         let minX = max(0.0, unionRect.minX - padX)
         let maxX = min(1.0, unionRect.maxX + padX)
         let minY = max(0.0, unionRect.minY - padY)
         let maxY = min(1.0, unionRect.maxY + padY)
-
-        let ymin = (1.0 - maxY) * 1000.0
-        let xmin = minX * 1000.0
-        let ymax = (1.0 - minY) * 1000.0
-        let xmax = maxX * 1000.0
-        return [ymin, xmin, ymax, xmax]
+        return [(1.0 - maxY) * 1000.0, minX * 1000.0, (1.0 - minY) * 1000.0, maxX * 1000.0]
     }
 
     private func parsePaperReceiptLines(_ lines: [String], boundingBox: [Double]? = nil) -> GeminiExtractedItem? {
@@ -380,17 +353,12 @@ final class LocalBHXOCRService {
             }
         }
 
-        // Tự kiểm toán số học: Tổng tiền - Điểm sử dụng - Chuyển khoản ≈ Tổng tiền thu khách hàng!
         let resolvedTotal = totalAmount ?? (transferAmount > 0 ? transferAmount : (collectAmount ?? roundedCashAmount ?? 0))
         let computedExpectedCollect = max(0, resolvedTotal - pointsUsed - transferAmount)
 
         let resolvedCollect: Int
         if let explicitCollect = collectAmount {
-            if resolvedTotal > 0 && explicitCollect > resolvedTotal + 1000 {
-                resolvedCollect = computedExpectedCollect
-            } else {
-                resolvedCollect = explicitCollect
-            }
+            resolvedCollect = (resolvedTotal > 0 && explicitCollect > resolvedTotal + 1000) ? computedExpectedCollect : explicitCollect
         } else if hasBankTransferLine {
             resolvedCollect = computedExpectedCollect <= 500 ? 0 : computedExpectedCollect
         } else if let rounded = roundedCashAmount {
@@ -401,12 +369,15 @@ final class LocalBHXOCRService {
 
         let paymentMethod = (hasBankTransferLine && resolvedCollect == 0) ? "CHUYEN_KHOAN_ST" : "TIEN_MAT"
 
+        // Nối phẳng đoạn cuối hóa đơn để đọc TRỌN VẸN tên khách dù bị xuống 2 dòng trên bill giấy!
+        let footerJoined = lines.suffix(5).joined(separator: " ")
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         var customerName = ""
         var phoneLast4 = ""
-        if let m = firstMatchGroups(pattern: #"A/C\s+([^\*\n]+?)\s*\*{2,4}\s*(\d{4})"#, in: fullText) {
+        if let m = firstMatchGroups(pattern: #"A/C\s+([^\*]+?)\s*\*{2,4}\s*(\d{4})"#, in: footerJoined) {
             customerName = "A/C " + m[0].trimmingCharacters(in: .whitespacesAndNewlines)
             phoneLast4 = m[1]
-        } else if let last4 = firstMatch(pattern: #"\*{2,4}\s*(\d{4})"#, in: fullText, group: 1) {
+        } else if let last4 = firstMatch(pattern: #"\*{2,4}\s*(\d{4})"#, in: footerJoined, group: 1) {
             phoneLast4 = last4
         }
 
@@ -454,77 +425,188 @@ final class LocalBHXOCRService {
         )
     }
 
-    // MARK: - 6. BHX App Screenshot Parser (100% Apple Vision — 0 token Gemini, hỗ trợ 1 hoặc nhiều thẻ đơn + địa chỉ nhiều dòng + ẩn mắt)
+    // MARK: - 6. V4.0 State-Machine Multiline BHX App Screenshot Parser (100% Full Name & Full Address!)
 
-    private func parseAppScreenshotLines(_ lines: [String]) -> [GeminiExtractedItem] {
-        // Chia danh sách dòng thành từng thẻ đơn hàng riêng nếu màn hình có >= 2 thẻ (VD: "Quản lý đơn hàng")
+    private enum AppCardField {
+        case deliverySlot
+        case customerName
+        case customerPhone
+        case address
+        case receiverName
+        case receiverPhone
+        case maOV
+        case collectAmount
+        case note
+    }
+
+    /// Tách chính xác từng thẻ đơn hàng trên ảnh App BHX (màn "Giao hàng" & "Quản lý đơn hàng")
+    /// KHÔNG BAO GIỜ cắt đứt 1 thẻ dài làm đôi!
+    func parseAppScreenshotLines(_ lines: [String]) -> [GeminiExtractedItem] {
         let cardChunks = splitAppScreenshotIntoCards(lines)
-        var parsed: [GeminiExtractedItem] = []
-
-        for chunk in cardChunks {
-            if let item = parseSingleAppScreenshotCard(chunk) {
-                parsed.append(item)
-            }
-        }
-        return parsed
+        return cardChunks.compactMap { parseSingleAppScreenshotCard($0) }
     }
 
     private func splitAppScreenshotIntoCards(_ lines: [String]) -> [[String]] {
-        var anchorIndices: [Int] = []
+        var headerStarts: [Int] = []
+
         for (idx, line) in lines.enumerated() {
+            let norm = line.vietnameseNormalized
             let upper = line.uppercased()
-            let hasSool = firstMatch(pattern: #"[O0Q]V\d{15,17}_SOOL_\d{8,16}"#, in: upper) != nil
-            let hasDelCode = firstMatch(pattern: #"\b12\d{10}\b"#, in: upper) != nil
-            if hasSool || (hasDelCode && !upper.contains("_SOOL_")) {
-                // Nếu 2 dòng neo quá sát nhau (cùng thuộc 1 thẻ có cả mã ĐGH ở trên và Mã OV ở dưới) thì gộp chung 1 thẻ
-                if let last = anchorIndices.last, idx - last <= 3 {
+            // Đầu thẻ chuẩn của App BHX:
+            // 1) "NV giao hàng:" (màn Quản lý đơn hàng)
+            // 2) Thanh tiêu đề xanh chứa mã ĐGH 12 số (12xxxxxxxxxx) KHÔNG phải dòng "_SOOL_"
+            let isNVHeader = norm.hasPrefix("nv giao hang")
+            let isDeliveryCodeHeader = !upper.contains("_SOOL_") && !norm.contains("ma ov") &&
+                (firstMatch(pattern: #"\b12\d{10}\b"#, in: upper) != nil)
+
+            if isNVHeader || isDeliveryCodeHeader {
+                // Nếu "NV giao hàng:" ngay phía trên mã 12 số (cách <= 2 dòng) -> cùng 1 đầu thẻ!
+                if let last = headerStarts.last, idx - last <= 2 {
                     continue
                 }
-                anchorIndices.append(idx)
+                headerStarts.append(idx)
             }
         }
 
-        guard anchorIndices.count >= 2 else { return [lines] }
+        guard headerStarts.count >= 2 else { return [lines] }
 
         var chunks: [[String]] = []
-        for i in 0..<anchorIndices.count {
-            let start = max(0, anchorIndices[i] - 1)
-            let end = (i + 1 < anchorIndices.count) ? max(start + 1, anchorIndices[i + 1] - 1) : lines.count
+        for i in 0..<headerStarts.count {
+            let start = headerStarts[i]
+            let end = (i + 1 < headerStarts.count) ? headerStarts[i + 1] : lines.count
             chunks.append(Array(lines[start..<end]))
         }
         return chunks
     }
 
+    /// Máy trạng thái (State Machine) gom TRỌN VẸN mọi trường bị xuống nhiều dòng (Tên khách, Địa chỉ 2-5 dòng, Người nhận, Ghi chú, Mã OV)
     private func parseSingleAppScreenshotCard(_ lines: [String]) -> GeminiExtractedItem? {
         let fullText = lines.joined(separator: "\n")
-        let upperFull = fullText.uppercased()
+        let normFull = fullText.vietnameseNormalized
 
+        // Danh sách nhãn chuẩn (sắp xếp từ dài nhất -> ngắn nhất để không khớp nhầm tiền tố!)
+        let fieldMatchers: [(prefix: String, field: AppCardField)] = [
+            ("so dien thoai nguoi nhan", .receiverPhone),
+            ("tong tien phai thu", .collectAmount),
+            ("ten khach hang", .customerName),
+            ("ten nguoi nhan", .receiverName),
+            ("so dien thoai", .customerPhone),
+            ("moc giao", .deliverySlot),
+            ("dia chi", .address),
+            ("ghi chu", .note),
+            ("ma ov", .maOV)
+        ]
+
+        // Các dòng kết thúc vùng đọc trường (ngăn rác nút bấm/footer tràn vào Địa chỉ hoặc Ghi chú!)
+        let stopPrefixes: [String] = [
+            "trang thai", "khoang cach", "du kien thuong", "nhan vien soan hang",
+            "don hang khach nhan", "dung pmbh", "bat dau giao", "chat voi khach",
+            "nv giao hang", "tim kiem theo", "giao sieu toc", "da soan", "chua soan", "chua gan"
+        ]
+
+        var buffers: [AppCardField: [String]] = [:]
+        var activeField: AppCardField? = nil
+        var headerSlot = ""
+        var headerDeliveryCode = ""
+
+        for rawLine in lines {
+            let cleanedRow = rawLine
+                .replacingOccurrences(of: "   ", with: " ")
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanedRow.isEmpty else { continue }
+
+            let normRow = cleanedRow.vietnameseNormalized
+
+            // Bắt mã ĐGH & mốc giao ngay trên thanh Header xanh của thẻ (VD: "Hôm nay 12:00 - 16:00 4h 127154490310")
+            if !cleanedRow.uppercased().contains("_SOOL_") && !normRow.contains("ma ov"),
+               let del = firstMatch(pattern: #"\b12\d{10}\b"#, in: cleanedRow) {
+                if headerDeliveryCode.isEmpty { headerDeliveryCode = del }
+                if headerSlot.isEmpty {
+                    if let slotMatch = firstMatch(pattern: #"(?:Hôm nay|Ngày mai|Trước)\s+[^|]+?(?=\s+\d+h\b|\s+12\d{10}\b|$)"#, in: cleanedRow) {
+                        headerSlot = slotMatch.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+                activeField = nil
+                continue
+            }
+
+            // Kiểm tra nút / nhãn dừng
+            if stopPrefixes.contains(where: { normRow.hasPrefix($0) }) || normRow == "chon" || normRow == "giao hang" {
+                activeField = nil
+                continue
+            }
+
+            // Kiểm tra xem dòng hiện tại có mở đầu bằng 1 nhãn chuẩn của App BHX không
+            var matchedNewField = false
+            for matcher in fieldMatchers {
+                if normRow.hasPrefix(matcher.prefix) {
+                    activeField = matcher.field
+                    matchedNewField = true
+                    let tail = extractValueAfterColonOrPrefix(cleanedRow, normRow: normRow, normPrefix: matcher.prefix)
+                    if !tail.isEmpty {
+                        buffers[matcher.field, default: []].append(tail)
+                    }
+                    break
+                }
+            }
+            if matchedNewField { continue }
+
+            // Nếu KHÔNG bắt đầu bằng nhãn mới -> đây là DÒNG TIẾP THEO (XUỐNG DÒNG) của trường đang mở!
+            if let current = activeField {
+                switch current {
+                case .customerName, .receiverName, .address, .note, .deliverySlot:
+                    buffers[current, default: []].append(cleanedRow)
+                case .maOV:
+                    if cleanedRow.uppercased().contains("OV") || cleanedRow.uppercased().contains("_SOOL_") {
+                        buffers[current, default: []].append(cleanedRow)
+                        activeField = nil
+                    }
+                case .customerPhone, .receiverPhone:
+                    let digits = cleanedRow.normalizedVNPhone
+                    if digits.count >= 9 && (buffers[current]?.isEmpty ?? true) {
+                        buffers[current, default: []].append(cleanedRow)
+                        activeField = nil
+                    }
+                case .collectAmount:
+                    if lastMoneyNumber(in: cleanedRow) != nil && (buffers[current]?.isEmpty ?? true) {
+                        buffers[current, default: []].append(cleanedRow)
+                        activeField = nil
+                    }
+                }
+            }
+        }
+
+        // Tách Mã OV & Mã ĐGH từ trường `Mã OV:` hoặc toàn thẻ
         var invoiceCode = ""
-        var deliveryCode = ""
+        var deliveryCode = headerDeliveryCode
 
-        if let soolPair = allMatches(pattern: #"([O0Q]V\d{15,17})_SOOL_(\d{8,16})"#, in: upperFull).first {
+        let maOVJoined = (buffers[.maOV] ?? []).joined(separator: "").uppercased()
+        let searchSource = maOVJoined.isEmpty ? fullText.uppercased() : maOVJoined
+        if let soolPair = allMatches(pattern: #"([O0Q]V\d{15,17})_SOOL_(\d{8,16})"#, in: searchSource).first {
             invoiceCode = soolPair[0].normalizedOVCode
             deliveryCode = soolPair[1]
         } else {
-            if let ov = extractSanitizedOVCode(from: fullText) {
+            if let ov = extractSanitizedOVCode(from: searchSource) {
                 invoiceCode = ov
             }
-            if let del = firstMatch(pattern: #"\b12\d{10}\b"#, in: fullText) {
+            if deliveryCode.isEmpty, let del = firstMatch(pattern: #"\b12\d{10}\b"#, in: fullText) {
                 deliveryCode = del
             }
         }
 
-        // Bắt buộc có ít nhất Mã OV, Mã ĐGH, hoặc SĐT khách
-        let customerName = sanitizeAppField(extractAfterLabel("Tên khách hàng:", in: lines))
-        let customerPhone = sanitizeAppPhone(extractAfterLabel("Số điện thoại:", in: lines))
-        let receiverName = sanitizeAppField(extractAfterLabel("Tên người nhận:", in: lines))
-        let receiverPhone = sanitizeAppPhone(extractAfterLabel("Số điện thoại người nhận:", in: lines))
-        let address = sanitizeAppField(extractMultilineAfterLabel("Địa chỉ:", in: lines, maxExtraLines: 2))
-        let note = sanitizeAppField(extractMultilineAfterLabel("Ghi chú:", in: lines, maxExtraLines: 1))
-        let slot = sanitizeAppField(extractAfterLabel("Mốc giao:", in: lines))
-        let collectStr = extractAfterLabel("Tổng tiền phải thu:", in: lines)
-        let collectAmt = parseDigitsInt(collectStr)
-        let isStorePickup = fullText.vietnameseNormalized.contains("nhan tai sieu thi")
+        // Nối TRỌN VẸN các trường nhiều dòng bằng khoảng trắng chuẩn!
+        let customerName = sanitizeMultilineText(buffers[.customerName] ?? [])
+        let receiverName = sanitizeMultilineText(buffers[.receiverName] ?? [])
+        let address = sanitizeMultilineText(buffers[.address] ?? [])
+        let note = sanitizeMultilineText(buffers[.note] ?? [])
+        let slotRaw = sanitizeMultilineText(buffers[.deliverySlot] ?? [])
+        let deliverySlot = slotRaw.isEmpty ? headerSlot : slotRaw
+
+        let customerPhone = sanitizeAppPhone((buffers[.customerPhone] ?? []).joined(separator: " "))
+        let receiverPhone = sanitizeAppPhone((buffers[.receiverPhone] ?? []).joined(separator: " "))
+        let collectAmt = parseDigitsInt((buffers[.collectAmount] ?? []).joined(separator: " "))
+        let isStorePickup = normFull.contains("nhan tai sieu thi")
 
         guard !invoiceCode.isEmpty || !deliveryCode.isEmpty || customerPhone.count >= 9 else {
             return nil
@@ -533,7 +615,7 @@ final class LocalBHXOCRService {
         return GeminiExtractedItem(
             invoiceCode: invoiceCode,
             deliveryCode: deliveryCode,
-            deliverySlot: slot,
+            deliverySlot: deliverySlot,
             deliveryTimeText: "",
             summary: "",
             hasShippingFeeLine: !isStorePickup,
@@ -557,59 +639,43 @@ final class LocalBHXOCRService {
         )
     }
 
-    private let bhxAppFieldLabels: [String] = [
-        "ten khach hang", "so dien thoai", "ten nguoi nhan", "so dien thoai nguoi nhan",
-        "dia chi", "ghi chu", "moc giao", "tong tien phai thu", "ma ov",
-        "bat dau giao", "chat voi khach", "quan ly don hang", "xem chi tiet", "giao hang"
-    ]
-
-    private func isAppFieldLabelLine(_ text: String) -> Bool {
-        let n = text.vietnameseNormalized
-        return bhxAppFieldLabels.contains(where: { n.hasPrefix($0) || n.contains("\($0):") })
+    private func extractValueAfterColonOrPrefix(_ original: String, normRow: String, normPrefix: String) -> String {
+        if let colonIdx = original.firstIndex(of: ":") {
+            let after = String(original[original.index(after: colonIdx)...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return after
+        }
+        // Fallback nếu OCR bỏ sót dấu hai chấm
+        if let range = normRow.range(of: normPrefix) {
+            let dist = normRow.distance(from: normRow.startIndex, to: range.upperBound)
+            if dist < original.count {
+                return String(original.dropFirst(dist)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return ""
     }
 
-    private func sanitizeAppField(_ raw: String) -> String {
-        let trimmed = raw
-            .replacingOccurrences(of: "   ", with: " ")
+    private func sanitizeMultilineText(_ lines: [String]) -> String {
+        let joined = lines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: " ,", with: ",")
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":")))
-        guard trimmed.count >= 2 else { return "" }
-        // Nếu bị che bằng dấu *** hoặc dính sang nhãn dòng kế tiếp -> coi như trống (không bịa dữ liệu)
-        if trimmed.contains("***") || isAppFieldLabelLine(trimmed) {
-            return ""
-        }
-        return trimmed
+
+        // Lọc trường bị che bằng icon con mắt gạch chéo (Vision đôi khi đọc nhầm thành 1-2 ký tự nhiễu như "ø", "Q", "@", "***")
+        guard joined.count >= 2 else { return "" }
+        if joined.contains("***") { return "" }
+        let letters = joined.filter { $0.isLetter || $0.isNumber }
+        guard letters.count >= 2 else { return "" }
+        return joined
     }
 
     private func sanitizeAppPhone(_ raw: String) -> String {
         if raw.contains("*") { return "" }
         let digits = raw.normalizedVNPhone
         return (digits.count >= 9 && digits.count <= 11) ? digits : ""
-    }
-
-    private func extractMultilineAfterLabel(_ label: String, in lines: [String], maxExtraLines: Int) -> String {
-        let normLabel = label.vietnameseNormalized
-        for (idx, line) in lines.enumerated() {
-            let norm = line.vietnameseNormalized
-            if let range = norm.range(of: normLabel) {
-                var parts: [String] = []
-                let offset = norm.distance(from: norm.startIndex, to: range.upperBound)
-                if offset < line.count {
-                    let tail = String(line.dropFirst(offset)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !tail.isEmpty && !isAppFieldLabelLine(tail) {
-                        parts.append(tail)
-                    }
-                }
-                if maxExtraLines > 0 {
-                    for step in 1...maxExtraLines where idx + step < lines.count {
-                        let next = lines[idx + step].trimmingCharacters(in: .whitespacesAndNewlines)
-                        if next.isEmpty || next.contains(":") || isAppFieldLabelLine(next) { break }
-                        parts.append(next)
-                    }
-                }
-                return parts.joined(separator: ", ")
-            }
-        }
-        return ""
     }
 
     // MARK: - 7. OCR Sanitizer, Regex & Money Helpers
@@ -629,25 +695,6 @@ final class LocalBHXOCRService {
             .replacingOccurrences(of: "B", with: "8")
         let candidate = "OV" + suffix
         return candidate.isValidBHXInvoiceCode ? candidate : nil
-    }
-
-    private func extractAfterLabel(_ label: String, in lines: [String]) -> String {
-        let normLabel = label.vietnameseNormalized
-        for (idx, line) in lines.enumerated() {
-            let norm = line.vietnameseNormalized
-            if let range = norm.range(of: normLabel) {
-                let offset = norm.distance(from: norm.startIndex, to: range.upperBound)
-                if offset < line.count {
-                    let tail = String(line.dropFirst(offset)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !tail.isEmpty { return tail }
-                }
-                if idx + 1 < lines.count {
-                    let next = lines[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !next.contains(":") { return next }
-                }
-            }
-        }
-        return ""
     }
 
     private func extractAmountFromLine(_ line: String, fallbackNext: String) -> Int? {

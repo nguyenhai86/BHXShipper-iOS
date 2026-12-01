@@ -77,7 +77,7 @@ final class BackgroundSyncManager {
                 task.setTaskCompleted(success: true)
                 return
             }
-            let summary = await SupabaseSyncService.shared.syncPending(settings: settings)
+            let summary = await SupabaseSyncService.shared.syncAllPending(settings: settings)
             var updatedSettings = settings
             if summary.failedCount == 0 {
                 updatedSettings.lastSyncDate = Date()

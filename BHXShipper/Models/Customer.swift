@@ -1,6 +1,20 @@
 import Foundation
 import SwiftUI
 
+enum LoyaltyBarcodeFormat: String, Codable, CaseIterable, Identifiable {
+    case code128 = "CODE128"
+    case qr = "QR"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .code128: return "Mã vạch (1D)"
+        case .qr: return "QR Code (2D)"
+        }
+    }
+}
+
 enum CustomerSeverity: String, Codable, CaseIterable, Identifiable {
     case red = "red"
     case amber = "amber"
@@ -11,28 +25,28 @@ enum CustomerSeverity: String, Codable, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .red: return "Cảnh báo cao (Đỏ)"
-        case .amber: return "Cần chú ý (Cam)"
-        case .green: return "Khách tốt (Xanh)"
-        case .neutral: return "Bình thường"
+        case .red: return "Rủi ro"
+        case .amber: return "Chú ý"
+        case .green: return "Thân thiện"
+        case .neutral: return "Thường"
         }
     }
 
     var shortName: String {
         switch self {
-        case .red: return "Cảnh báo đỏ"
-        case .amber: return "Cần chú ý"
-        case .green: return "Khách tốt"
-        case .neutral: return "Bình thường"
+        case .red: return "Đỏ"
+        case .amber: return "Chú ý"
+        case .green: return "Tốt"
+        case .neutral: return "Thường"
         }
     }
 
     var color: Color {
         switch self {
-        case .red: return .red
-        case .amber: return .orange
-        case .green: return .green
-        case .neutral: return .gray
+        case .red: return Color(red: 0.88, green: 0.17, blue: 0.17)
+        case .amber: return Color(red: 0.90, green: 0.56, blue: 0.0)
+        case .green: return Color(red: 0.12, green: 0.65, blue: 0.34)
+        case .neutral: return .secondary
         }
     }
 
@@ -40,37 +54,32 @@ enum CustomerSeverity: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .red: return "exclamationmark.triangle.fill"
         case .amber: return "exclamationmark.circle.fill"
-        case .green: return "hand.thumbsup.fill"
+        case .green: return "checkmark.seal.fill"
         case .neutral: return "person.fill"
         }
     }
 }
 
+/// Bảng Khách hàng (`customers`) — Khóa duy nhất theo `phone` (1 SĐT = 1 Khách hàng duy nhất)
 struct Customer: Identifiable, Codable, Equatable {
     var id: String = UUID().uuidString
     var name: String = ""
     var phone: String = ""
     var zaloName: String = ""
     var zaloLink: String = ""
+    /// Cột chuẩn đánh dấu khách không dùng Zalo (bấm 1 chạm, đồng bộ SQLite & Supabase)
+    var hasNoZalo: Bool = false
     var address: String = ""
     var latitude: Double? = nil
     var longitude: Double? = nil
     var mapUrl: String = ""
 
-    /// Ghi chú tự do của shipper
     var note: String = ""
-    /// Mức độ màu do AI tự phân tích từ note (có thể chỉnh tay)
     var severity: CustomerSeverity = .neutral
-    /// Câu cảnh báo ngắn 1 dòng do AI tóm tắt
     var aiWarningSummary: String = ""
-    /// Danh sách nhãn nhanh
     var tags: [String] = []
 
-    /// Danh sách đường dẫn ảnh nhà khách lưu trên iPhone & Cloud
-    var houseImageLocalPaths: [String] = []
-    var houseImageCloudUrls: [String] = []
-
-    /// Mã tích điểm khách hàng (đọc từ ảnh chụp màn hình chứa barcode & tái tạo lại barcode sắc nét)
+    /// Mã tích điểm (quét từ ảnh màn hình & tái tạo lại barcode sắc nét)
     var loyaltyBarcode: String = ""
     var loyaltyBarcodeFormat: LoyaltyBarcodeFormat = .code128
 
@@ -88,9 +97,7 @@ struct Customer: Identifiable, Codable, Equatable {
 
     var effectiveZaloURL: String {
         let trimmed = zaloLink.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            return trimmed
-        }
+        if !trimmed.isEmpty { return trimmed }
         let cleanPhone = normalizedPhone
         return cleanPhone.isEmpty ? "" : "https://zalo.me/\(cleanPhone)"
     }
@@ -104,27 +111,20 @@ struct Customer: Identifiable, Codable, Equatable {
         return String(format: "%.6f, %.6f", lat, lng)
     }
 
-    static let noZaloTag = "Không có Zalo"
-
-    var hasNoZalo: Bool {
-        tags.contains(Self.noZaloTag)
-    }
-
     var hasWarning: Bool {
-        let nonZaloTags = tags.filter { $0 != Self.noZaloTag }
-        return severity == .red || severity == .amber || !nonZaloTags.isEmpty || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        severity == .red || severity == .amber || !tags.isEmpty || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     static let defaultTags: [String] = [
         "Hay bùng hàng",
         "Khó tính",
         "Yêu cầu bỏ bọc",
-        "Gọi trước khi giao",
+        "Gọi trước",
         "Kiểm hàng kỹ",
-        "Giao giờ hành chính",
+        "Giao giờ HC",
         "Nhà chó dữ",
         "Khách quen",
         "Dễ tính",
-        "Hay chuyển khoản"
+        "Hay CK"
     ]
 }

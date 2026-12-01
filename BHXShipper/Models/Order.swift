@@ -10,14 +10,21 @@ enum OrderType: String, Codable, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .delivery: return "Giao hàng"
-        case .storePickup: return "Nhận tại siêu thị"
+        case .storePickup: return "Tại siêu thị"
         }
     }
 
     var shortLabel: String {
         switch self {
-        case .delivery: return "Giao hàng"
-        case .storePickup: return "Tại siêu thị"
+        case .delivery: return "Giao"
+        case .storePickup: return "Tại ST"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .delivery: return "shippingbox.fill"
+        case .storePickup: return "building.2.fill"
         }
     }
 }
@@ -31,37 +38,45 @@ enum PaymentMethod: String, Codable, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .cash: return "Tiền mặt (COD)"
-        case .bankTransferStore: return "Chuyển khoản siêu thị"
-        case .bankTransferShipper: return "CK cá nhân (Cần đưa két / nộp)"
+        case .cash: return "Tiền mặt"
+        case .bankTransferStore: return "CK Siêu thị"
+        case .bankTransferShipper: return "CK Cá nhân (Đưa két)"
         }
     }
 
     var shortLabel: String {
         switch self {
         case .cash: return "Tiền mặt"
-        case .bankTransferStore: return "CK siêu thị"
-        case .bankTransferShipper: return "CK cá nhân"
+        case .bankTransferStore: return "CK ST"
+        case .bankTransferShipper: return "CK Cá nhân"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .cash: return "banknote"
+        case .bankTransferStore: return "creditcard.fill"
+        case .bankTransferShipper: return "arrow.left.arrow.right.circle.fill"
         }
     }
 }
 
 enum OrderStatus: String, Codable, CaseIterable, Identifiable {
     case pendingHandover = "CHO_NOP_TIEN"
-    case handedOver = "DA_NOP_TIEN"
+    case handedOver = "DA_GIAO_THU_NGAN"
     case paidOnline = "DA_THANH_TOAN_CK"
-    case recordedOnly = "LUU_VET"
-    case cancelled = "DA_HUY"
+    case recordedOnly = "LUU_VET_SIEU_THI"
+    case cancelled = "HUY_HOAN"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .pendingHandover: return "Chờ nộp thu ngân"
-        case .handedOver: return "Đã giao thu ngân"
-        case .paidOnline: return "Đã thanh toán CK"
-        case .recordedOnly: return "Lưu vết (Tại ST)"
-        case .cancelled: return "Hủy / Hoàn đơn"
+        case .pendingHandover: return "Chờ nộp"
+        case .handedOver: return "Đã nộp"
+        case .paidOnline: return "Đã CK"
+        case .recordedOnly: return "Tại ST"
+        case .cancelled: return "Đã hủy"
         }
     }
 
@@ -77,7 +92,7 @@ enum OrderStatus: String, Codable, CaseIterable, Identifiable {
 
     var iconName: String {
         switch self {
-        case .pendingHandover: return "banknote"
+        case .pendingHandover: return "clock.fill"
         case .handedOver: return "checkmark.seal.fill"
         case .paidOnline: return "creditcard.fill"
         case .recordedOnly: return "building.2.fill"
@@ -100,10 +115,10 @@ enum SyncStatus: String, Codable, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .pending: return "Chờ cập nhật"
-        case .syncing: return "Đang cập nhật..."
-        case .synced: return "Đã lên Cloud"
-        case .failed: return "Lỗi cập nhật"
+        case .pending: return "Chờ đồng bộ"
+        case .syncing: return "Đang đồng bộ"
+        case .synced: return "Đã đồng bộ"
+        case .failed: return "Lỗi đồng bộ"
         }
     }
 
@@ -126,36 +141,35 @@ enum SyncStatus: String, Codable, CaseIterable {
     }
 }
 
+/// Bảng Đơn hàng (`orders`) — Hội tụ 4 Khóa ngoại chuẩn:
+/// - FK4: `customerPhone` -> `customers(phone)` (Khóa ngoại CHÍNH)
+/// - FK5: `customerId` -> `customers(id)`
+/// - FK6: `handoverBatchId` -> `handover_batches(id)`
+/// - FK7: `cashierId` -> `cashiers(id)`
 struct Order: Identifiable, Codable, Equatable {
     var id: String = UUID().uuidString
     var customerId: String? = nil
+    var customerPhone: String? = nil
+    var handoverBatchId: String? = nil
+    var cashierId: String? = nil
     var batchCaptureId: String? = nil
 
     var orderType: OrderType = .delivery
     var paymentMethod: PaymentMethod = .cash
     var status: OrderStatus = .pendingHandover
 
-    /// Số CT trên phiếu BHX, luôn bắt đầu bằng OV (VD: OV214355611103957)
+    /// Số CT trên phiếu BHX, bắt buộc bắt đầu bằng OV + 15 chữ số (17 ký tự, UNIQUE)
     var invoiceCode: String = ""
-    /// Mã đơn giao hàng (VD: 127154490310, tách từ Mã OV dạng OV..._SOOL_127154490310)
     var deliveryCode: String = ""
-    /// Khung giao hàng / Mốc giao (VD: Hôm nay 12:00 - 16:00, siêu tốc, khung dài 4h)
     var deliverySlot: String = ""
-    /// Tóm tắt nội dung chính (mặt hàng chính)
     var summary: String = ""
-    /// Thời gian giao / thời gian trên hóa đơn
     var deliveryTime: Date = Date()
 
-    /// Tổng giá trị đơn hàng (dòng "Tổng tiền")
     var totalAmount: Int = 0
-    /// Tiền thực thu khách hàng (dòng "Tổng tiền thu khách hàng") — con số dùng tính tiền giao thu ngân!
     var collectAmount: Int = 0
-    /// Tiền đã chuyển khoản / trừ trước
     var transferAmount: Int = 0
-    /// Điểm tích lũy đã sử dụng
     var pointsUsed: Int = 0
 
-    /// Thông tin khách / người nhận đính kèm trực tiếp trên đơn (để hiển thị & tự ghép)
     var customerNameHint: String = ""
     var customerPhoneHint: String = ""
     var customerPhoneLast4: String = ""
@@ -163,11 +177,10 @@ struct Order: Identifiable, Codable, Equatable {
     var receiverPhone: String = ""
     var deliveryAddress: String = ""
 
-    /// Thông tin bàn giao tiền cho thu ngân
+    /// Tên thu ngân cache hiển thị nhanh (đồng bộ theo FK `cashierId`)
     var cashierName: String = ""
     var handoverTime: Date? = nil
 
-    /// Lưu ảnh cục bộ & Cloud
     var localImagePath: String? = nil
     var cloudImageUrl: String? = nil
     var originalBatchImagePath: String? = nil
@@ -180,7 +193,6 @@ struct Order: Identifiable, Codable, Equatable {
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
 
-    /// Xác định trạng thái tự động dựa trên loại đơn, hình thức thanh toán và tiền thu khách
     static func defaultStatus(
         orderType: OrderType,
         paymentMethod: PaymentMethod,
@@ -190,7 +202,6 @@ struct Order: Identifiable, Codable, Equatable {
         if !cashierName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .handedOver
         }
-        // Dù là đơn Giao hàng hay Nhận tại siêu thị: nếu khách CK vào TK cá nhân -> PHẢI đưa két / nộp thu ngân!
         if paymentMethod == .bankTransferShipper && collectAmount > 0 {
             return .pendingHandover
         }
@@ -206,7 +217,6 @@ struct Order: Identifiable, Codable, Equatable {
         return .pendingHandover
     }
 
-    /// Số tiền mặt cần giao cho thu ngân (chỉ tính với đơn đang chờ nộp hoặc đã nộp)
     var cashObligationAmount: Int {
         switch status {
         case .pendingHandover, .handedOver:
@@ -216,7 +226,6 @@ struct Order: Identifiable, Codable, Equatable {
         }
     }
 
-    /// Có cần nộp tiền thu ngân không
     var needsCashHandover: Bool {
         status == .pendingHandover && collectAmount > 0
     }

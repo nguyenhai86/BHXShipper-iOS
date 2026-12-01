@@ -13,9 +13,9 @@ enum QuickDatePreset: String, CaseIterable, Identifiable {
 
 enum QuickShiftPreset: String, CaseIterable, Identifiable {
     case allDay = "Cả ngày"
-    case morning = "Sáng (6-12h)"
-    case afternoon = "Chiều (12-18h)"
-    case evening = "Tối (18-23h)"
+    case morning = "Sáng"
+    case afternoon = "Chiều"
+    case evening = "Tối"
     case custom = "Tùy giờ"
 
     var id: String { rawValue }
@@ -29,7 +29,6 @@ struct OrdersListView: View {
     @State private var filterOrderType: OrderType? = nil
     @State private var filterPayment: PaymentMethod? = nil
 
-    // 1-tap Date & Shift filter
     @State private var datePreset: QuickDatePreset = .all
     @State private var startDate: Date = Calendar.current.startOfDay(for: Date())
     @State private var endDate: Date = Date()
@@ -38,7 +37,6 @@ struct OrdersListView: View {
     @State private var endHour: Int = 22
     @State private var showFilterSheet: Bool = false
 
-    // Chế độ nộp gộp nhiều đơn
     @State private var isBatchMode: Bool = false
     @State private var selectedIdsForHandover: Set<String> = []
     @State private var showBatchHandoverSheet: Bool = false
@@ -59,7 +57,6 @@ struct OrdersListView: View {
             if let ot = filterOrderType, order.orderType != ot { return false }
             if let pm = filterPayment, order.paymentMethod != pm { return false }
 
-            // Date filter
             switch datePreset {
             case .all:
                 break
@@ -76,7 +73,6 @@ struct OrdersListView: View {
                 if order.deliveryTime < sDay || order.deliveryTime >= eDay { return false }
             }
 
-            // Shift / Time filter
             let hour = cal.component(.hour, from: order.deliveryTime)
             switch shiftPreset {
             case .allDay: break
@@ -96,7 +92,7 @@ struct OrdersListView: View {
                         return true
                     }
                 }
-                let customer = store.customer(forId: order.customerId)
+                let customer = store.customer(forOrder: order)
                 let haystack = [
                     order.invoiceCode,
                     order.deliveryCode,
@@ -130,14 +126,14 @@ struct OrdersListView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Clean 5-chip status bar
+                // Status chips (Icon-first)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        statusChip("Tất cả (\(store.orders.count))", active: filterStatus == nil) {
+                    HStack(spacing: 7) {
+                        statusChip("Tất cả (\(store.orders.count))", icon: nil, active: filterStatus == nil) {
                             filterStatus = nil
                         }
                         ForEach(quickStatuses) { st in
-                            statusChip(st.displayName, active: filterStatus == st) {
+                            statusChip(st.displayName, icon: st.iconName, active: filterStatus == st) {
                                 filterStatus = (filterStatus == st) ? nil : st
                             }
                         }
@@ -147,7 +143,7 @@ struct OrdersListView: View {
                 }
 
                 if hasExtraFilters {
-                    HStack {
+                    HStack(spacing: 6) {
                         Image(systemName: "line.3.horizontal.decrease.circle.fill")
                             .foregroundColor(.accentColor)
                         Text(filterSummaryText)
@@ -155,8 +151,12 @@ struct OrdersListView: View {
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                         Spacer()
-                        Button("Xóa lọc") { resetFilters() }
-                            .font(.caption.weight(.bold))
+                        Button {
+                            resetFilters()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(.secondary)
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 6)
@@ -167,10 +167,10 @@ struct OrdersListView: View {
                     VStack(spacing: 8) {
                         Spacer()
                         Image(systemName: "doc.text.magnifyingglass")
-                            .font(.system(size: 40))
+                            .font(.system(size: 38))
                             .foregroundColor(.secondary)
-                        Text(isBatchMode ? "Không có đơn chờ nộp / đưa két" : "Không tìm thấy đơn hàng")
-                            .font(.subheadline.weight(.semibold))
+                        Text(isBatchMode ? "Không có đơn chờ nộp" : "Chưa có đơn hàng")
+                            .font(.subheadline.weight(.medium))
                             .foregroundColor(.secondary)
                         Spacer()
                     }
@@ -185,7 +185,7 @@ struct OrdersListView: View {
                                         Image(systemName: selectedIdsForHandover.contains(order.id) ? "checkmark.circle.fill" : "circle")
                                             .font(.title2)
                                             .foregroundColor(selectedIdsForHandover.contains(order.id) ? .orange : .gray)
-                                        OrderRowCard(order: order, linkedCustomer: store.customer(forId: order.customerId))
+                                        OrderRowCard(order: order, linkedCustomer: store.customer(forOrder: order))
                                     }
                                 }
                                 .buttonStyle(.plain)
@@ -195,7 +195,7 @@ struct OrdersListView: View {
                                 NavigationLink {
                                     OrderDetailView(orderId: order.id)
                                 } label: {
-                                    OrderRowCard(order: order, linkedCustomer: store.customer(forId: order.customerId))
+                                    OrderRowCard(order: order, linkedCustomer: store.customer(forOrder: order))
                                 }
                                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                     if order.needsCashHandover {
@@ -203,7 +203,7 @@ struct OrdersListView: View {
                                             quickHandoverOrder = order
                                         } label: {
                                             Label(
-                                                order.paymentMethod == .bankTransferShipper ? "Đưa két" : "Nộp tiền",
+                                                order.paymentMethod == .bankTransferShipper ? "Đưa két" : "Nộp",
                                                 systemImage: "banknote.fill"
                                             )
                                         }
@@ -217,7 +217,7 @@ struct OrdersListView: View {
                                             }
                                             updated.status = .pendingHandover
                                             store.saveOrder(updated)
-                                            store.showToast("Chuyển CK cá nhân → Cần đưa két")
+                                            store.showToast("Chuyển CK cá nhân → Đưa két")
                                         } label: {
                                             Label("CK cá nhân", systemImage: "arrow.left.arrow.right")
                                         }
@@ -225,7 +225,7 @@ struct OrdersListView: View {
                                     }
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    let linkedCust = store.customer(forId: order.customerId)
+                                    let linkedCust = store.customer(forOrder: order)
                                     let quickPhone = linkedCust?.normalizedPhone.isEmpty == false
                                         ? linkedCust!.normalizedPhone
                                         : (!order.customerPhoneHint.isEmpty ? order.customerPhoneHint : order.receiverPhone)
@@ -240,9 +240,9 @@ struct OrdersListView: View {
 
                                         Button {
                                             UIPasteboard.general.string = quickPhone
-                                            store.showToast("Đã copy SĐT \(quickPhone)")
+                                            store.showToast("Đã copy \(quickPhone)")
                                         } label: {
-                                            Label("Copy SĐT", systemImage: "doc.on.doc")
+                                            Label("Copy", systemImage: "doc.on.doc")
                                         }
                                         .tint(.blue)
                                     } else if !order.invoiceCode.isEmpty {
@@ -250,7 +250,7 @@ struct OrdersListView: View {
                                             UIPasteboard.general.string = order.invoiceCode
                                             store.showToast("Đã copy \(order.invoiceCode)")
                                         } label: {
-                                            Label("Copy OV", systemImage: "doc.on.doc")
+                                            Label("OV", systemImage: "doc.on.doc")
                                         }
                                         .tint(.indigo)
                                     }
@@ -259,17 +259,17 @@ struct OrdersListView: View {
                                     if !order.invoiceCode.isEmpty {
                                         Button {
                                             UIPasteboard.general.string = order.invoiceCode
-                                            store.showToast("Đã copy Số CT: \(order.invoiceCode)")
+                                            store.showToast("Đã copy \(order.invoiceCode)")
                                         } label: {
-                                            Label("Copy Số CT (\(order.invoiceCode))", systemImage: "doc.on.doc")
+                                            Label("Copy OV", systemImage: "doc.on.doc")
                                         }
                                     }
                                     if !order.deliveryCode.isEmpty {
                                         Button {
                                             UIPasteboard.general.string = order.deliveryCode
-                                            store.showToast("Đã copy Mã đơn: \(order.deliveryCode)")
+                                            store.showToast("Đã copy \(order.deliveryCode)")
                                         } label: {
-                                            Label("Copy Mã đơn (\(order.deliveryCode))", systemImage: "doc.on.doc")
+                                            Label("Copy ĐGH", systemImage: "doc.on.doc")
                                         }
                                     }
                                 }
@@ -282,13 +282,12 @@ struct OrdersListView: View {
                     .background(Color(.systemGroupedBackground))
                 }
 
-                // Batch Handover & Collage Sticky Bar
                 if isBatchMode {
                     let chosenOrders = batchEligibleOrders.filter { selectedIdsForHandover.contains($0.id) }
                     let totalCash = chosenOrders.reduce(0) { $0 + $1.collectAmount }
 
                     HStack(spacing: 10) {
-                        Button(selectedIdsForHandover.count == batchEligibleOrders.count ? "Bỏ chọn" : "Chọn hết") {
+                        Button(selectedIdsForHandover.count == batchEligibleOrders.count ? "Bỏ hết" : "Chọn hết") {
                             if selectedIdsForHandover.count == batchEligibleOrders.count {
                                 selectedIdsForHandover.removeAll()
                             } else {
@@ -316,10 +315,12 @@ struct OrdersListView: View {
                         .buttonStyle(.bordered)
                         .disabled(chosenOrders.isEmpty)
 
-                        Button("Giao / Đưa két") {
+                        Button {
                             showBatchHandoverSheet = true
+                        } label: {
+                            Label("Nộp", systemImage: "banknote.fill")
+                                .font(.subheadline.weight(.bold))
                         }
-                        .font(.subheadline.weight(.bold))
                         .buttonStyle(.borderedProminent)
                         .tint(.orange)
                         .disabled(chosenOrders.isEmpty)
@@ -331,16 +332,21 @@ struct OrdersListView: View {
             }
             .navigationTitle("Đơn hàng")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "Tìm khách, SĐT, mã OV...")
+            .searchable(text: $searchText, prompt: "Tên, SĐT, mã OV...")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button(isBatchMode ? "Xong" : "Nộp gộp") {
+                    Button {
                         withAnimation {
                             isBatchMode.toggle()
                             selectedIdsForHandover.removeAll()
                         }
+                    } label: {
+                        if isBatchMode {
+                            Text("Xong").fontWeight(.bold)
+                        } else {
+                            Label("Nộp gộp", systemImage: "checklist")
+                        }
                     }
-                    .fontWeight(.semibold)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -392,15 +398,21 @@ struct OrdersListView: View {
         }
     }
 
-    private func statusChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+    private func statusChip(_ title: String, icon: String?, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(active ? Color.accentColor : Color(.secondarySystemBackground))
-                .foregroundColor(active ? .white : .primary)
-                .clipShape(Capsule())
+            HStack(spacing: 4) {
+                if let icon = icon {
+                    Image(systemName: icon)
+                        .font(.caption2)
+                }
+                Text(title)
+                    .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(active ? Color.accentColor : Color(.secondarySystemBackground))
+            .foregroundColor(active ? .white : .primary)
+            .clipShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -428,7 +440,7 @@ struct OrdersListView: View {
     }
 }
 
-// MARK: - Minimalist Order Row Card
+// MARK: - Icon-First Order Row Card (Ưu tiên Tên khách hàng, KHÔNG hiện icon Cloud)
 
 struct OrderRowCard: View {
     let order: Order
@@ -444,18 +456,18 @@ struct OrderRowCard: View {
                 } else {
                     ZStack {
                         Color(.tertiarySystemFill)
-                        Image(systemName: order.orderType == .storePickup ? "building.2" : "doc.text")
+                        Image(systemName: order.orderType.iconName)
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                     }
                 }
             }
-            .frame(width: 46, height: 62)
+            .frame(width: 44, height: 58)
             .clipped()
             .cornerRadius(8)
 
             VStack(alignment: .leading, spacing: 4) {
-                // Dòng 1 (Ưu tiên): Tên khách hàng + Số tiền
+                // Dòng 1: Tên khách hàng (in đậm ưu tiên) + Số tiền
                 let customerTitle: String = {
                     if let name = linkedCustomer?.name.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
                         return name
@@ -482,14 +494,14 @@ struct OrderRowCard: View {
                         .foregroundColor(order.needsCashHandover ? (order.paymentMethod == .bankTransferShipper ? .purple : .orange) : (order.status == .paidOnline ? .blue : .primary))
                 }
 
-                // Dòng 2 (Phụ): Mã đơn + Giờ giao
+                // Dòng 2: Mã OV + Giờ giao
                 let codeDisplay = !order.invoiceCode.isEmpty
                     ? order.invoiceCode
                     : (!order.deliveryCode.isEmpty ? "ĐGH \(order.deliveryCode)" : order.summary)
                 HStack(spacing: 5) {
                     if !codeDisplay.isEmpty && codeDisplay != customerTitle {
                         Text(codeDisplay)
-                            .font(.caption)
+                            .font(.caption2)
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
@@ -499,24 +511,23 @@ struct OrderRowCard: View {
                         .foregroundColor(.secondary)
                 }
 
-                // Dòng 3: Trạng thái gọn (không hiện icon Cloud)
+                // Dòng 3: Icon trạng thái + thu ngân (gọn tối đa)
                 HStack(spacing: 6) {
-                    Text(order.status.displayName)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(order.status.color)
-                    if order.paymentMethod == .bankTransferShipper {
-                        Text("• CK cá nhân")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.purple)
+                    HStack(spacing: 3) {
+                        Image(systemName: order.status.iconName)
+                        Text(order.status.displayName)
                     }
-                    if order.status == .paidOnline && order.totalAmount > 0 {
-                        Text("• \(order.totalAmount.vndFormatted)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(order.status.color)
+
+                    if order.paymentMethod == .bankTransferShipper {
+                        Image(systemName: "arrow.left.arrow.right.circle.fill")
                             .font(.caption2)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.purple)
                     }
                     if !order.cashierName.isEmpty {
                         Text("• \(order.cashierName)")
-                            .font(.caption2)
+                            .font(.caption2.weight(.medium))
                             .foregroundColor(.green)
                             .lineLimit(1)
                     }
@@ -531,7 +542,7 @@ struct OrderRowCard: View {
     }
 }
 
-// MARK: - 1-Tap Date & Shift Filter Sheet (Zero toggles!)
+// MARK: - 1-Tap Filter Sheet
 
 private struct OrderFilterSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -549,7 +560,7 @@ private struct OrderFilterSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Ngày giao (1 chạm)") {
+                Section("Ngày") {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(QuickDatePreset.allCases) { p in
@@ -560,14 +571,14 @@ private struct OrderFilterSheet: View {
                     }
 
                     if datePreset == .custom {
-                        DatePicker("Từ ngày", selection: $startDate, displayedComponents: .date)
+                        DatePicker("Từ", selection: $startDate, displayedComponents: .date)
                             .environment(\.locale, Locale(identifier: "vi_VN"))
-                        DatePicker("Đến ngày", selection: $endDate, displayedComponents: .date)
+                        DatePicker("Đến", selection: $endDate, displayedComponents: .date)
                             .environment(\.locale, Locale(identifier: "vi_VN"))
                     }
                 }
 
-                Section("Khung giờ / Ca giao (1 chạm)") {
+                Section("Ca") {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(QuickShiftPreset.allCases) { s in
@@ -578,8 +589,8 @@ private struct OrderFilterSheet: View {
                     }
 
                     if shiftPreset == .custom {
-                        Stepper("Từ giờ: \(String(format: "%02d:00", startHour))", value: $startHour, in: 0...23)
-                        Stepper("Đến giờ: \(String(format: "%02d:59", endHour))", value: $endHour, in: startHour...23)
+                        Stepper("Từ: \(String(format: "%02d:00", startHour))", value: $startHour, in: 0...23)
+                        Stepper("Đến: \(String(format: "%02d:59", endHour))", value: $endHour, in: startHour...23)
                     }
                 }
 
@@ -598,11 +609,11 @@ private struct OrderFilterSheet: View {
                     }
                 }
             }
-            .navigationTitle("Lọc Ngày & Giờ")
+            .navigationTitle("Lọc")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Xóa lọc") {
+                    Button("Xóa") {
                         filterStatus = nil
                         filterOrderType = nil
                         filterPayment = nil
@@ -611,7 +622,7 @@ private struct OrderFilterSheet: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Áp dụng") { dismiss() }
+                    Button("Xong") { dismiss() }
                         .fontWeight(.bold)
                 }
             }

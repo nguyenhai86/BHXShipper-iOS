@@ -2,14 +2,14 @@ import SwiftUI
 import UIKit
 
 enum CollageScopeOption: String, CaseIterable, Identifiable {
-    case all = "Tất cả đơn"
-    case deliveryOnly = "Chỉ đơn giao hàng"
-    case cashOnly = "Chỉ đơn thu tiền mặt"
+    case all = "Tất cả"
+    case deliveryOnly = "Giao hàng"
+    case cashOnly = "Tiền mặt"
 
     var id: String { rawValue }
 }
 
-/// Màn hình xem trước ảnh ghép tổng hợp hóa đơn (đã đánh số #1, #2, #3...) + Tải xuống 1 click về Ảnh iPhone + Chia sẻ Zalo
+/// Xem trước ảnh ghép tổng hợp hóa đơn (đánh số 1, 2, 3...) + Tải xuống / Chia sẻ 1 chạm
 struct ReceiptCollageSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -46,7 +46,7 @@ struct ReceiptCollageSheet: View {
         NavigationStack {
             VStack(spacing: 12) {
                 if allowScopeFilter {
-                    Picker("Phạm vi ghép ảnh", selection: $scope) {
+                    Picker("Phạm vi", selection: $scope) {
                         ForEach(CollageScopeOption.allCases) { opt in
                             Text(opt.rawValue).tag(opt)
                         }
@@ -62,12 +62,12 @@ struct ReceiptCollageSheet: View {
 
                 if isGenerating {
                     Spacer()
-                    ProgressView("Đang ghép \(filteredOrders.count) hóa đơn & đánh số...")
+                    ProgressView("Đang ghép \(filteredOrders.count) đơn...")
                         .font(.subheadline)
                     Spacer()
                 } else if let img = generatedImage {
                     ScrollView {
-                        VStack(spacing: 12) {
+                        VStack(spacing: 10) {
                             Button {
                                 showZoom = true
                             } label: {
@@ -77,12 +77,11 @@ struct ReceiptCollageSheet: View {
                                     .cornerRadius(12)
                                     .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
                                     .overlay(
-                                        Label("Bấm để phóng to kiểm tra", systemImage: "magnifyingglass")
-                                            .font(.caption.weight(.semibold))
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
+                                        Image(systemName: "magnifyingglass")
+                                            .font(.caption.weight(.bold))
+                                            .padding(8)
                                             .background(.ultraThinMaterial)
-                                            .clipShape(Capsule())
+                                            .clipShape(Circle())
                                             .padding(10),
                                         alignment: .bottomTrailing
                                     )
@@ -99,39 +98,36 @@ struct ReceiptCollageSheet: View {
                         .padding(.horizontal, 16)
                     }
 
-                    // 1-Click Download & Share Footer
-                    VStack(spacing: 10) {
+                    HStack(spacing: 10) {
                         Button {
                             downloadOneClick(image: img)
                         } label: {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 if isSavingPhoto {
                                     ProgressView().tint(.white)
                                 } else {
-                                    Image(systemName: savedSuccess ? "checkmark.circle.fill" : "arrow.down.to.line.circle.fill")
-                                        .font(.title3)
+                                    Image(systemName: savedSuccess ? "checkmark.circle.fill" : "arrow.down.to.line")
                                 }
-                                Text(savedSuccess ? "Đã tải vào Thư viện ảnh iPhone!" : "Tải xuống ảnh ghép (\(filteredOrders.count) đơn) — 1 Click")
-                                    .font(.headline)
+                                Text(savedSuccess ? "Đã lưu" : "Lưu ảnh (\(filteredOrders.count))")
+                                    .font(.subheadline.weight(.bold))
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
+                            .padding(.vertical, 13)
                             .background(savedSuccess ? Color.green : Color.accentColor)
                             .foregroundColor(.white)
-                            .cornerRadius(14)
+                            .cornerRadius(13)
                         }
                         .disabled(isSavingPhoto)
 
                         Button {
                             showShareSheet = true
                         } label: {
-                            Label("Gửi nhanh qua Zalo / Chia sẻ", systemImage: "square.and.arrow.up")
-                                .font(.subheadline.weight(.bold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.headline)
+                                .frame(width: 52, height: 46)
                                 .background(Color(.secondarySystemBackground))
                                 .foregroundColor(.primary)
-                                .cornerRadius(12)
+                                .cornerRadius(13)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -139,18 +135,23 @@ struct ReceiptCollageSheet: View {
                 } else {
                     Spacer()
                     Image(systemName: "photo.stack")
-                        .font(.system(size: 46))
+                        .font(.system(size: 44))
                         .foregroundColor(.secondary)
-                    Text("Không có đơn nào để ghép ảnh")
-                        .font(.headline)
+                    Text("Không có ảnh")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
                     Spacer()
                 }
             }
-            .navigationTitle("Ghép ảnh tổng hợp")
+            .navigationTitle("Ảnh ghép (\(filteredOrders.count))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { dismiss() }
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
                 }
             }
             .onAppear {
@@ -181,7 +182,6 @@ struct ReceiptCollageSheet: View {
         let cashierCopy = cashierName
 
         Task.detached(priority: .userInitiated) {
-            // Nếu ảnh trên máy đã được dọn hoặc vừa khôi phục từ Supabase -> tự tải tạm từ cloudImageUrl để ghép đủ hóa đơn
             var cloudImages: [String: UIImage] = [:]
             for order in targetOrders {
                 if ImageStorageService.shared.loadImage(relativePath: order.localImagePath) == nil,
@@ -214,10 +214,10 @@ struct ReceiptCollageSheet: View {
             DispatchQueue.main.async {
                 self.isSavingPhoto = false
                 if let err = error {
-                    self.saveError = "Không lưu được vào Ảnh: \(err.localizedDescription). Hãy cấp quyền Thêm ảnh trong Cài đặt iPhone."
+                    self.saveError = err.localizedDescription
                 } else {
                     self.savedSuccess = true
-                    self.store.showToast("Đã tải ảnh ghép (\(self.filteredOrders.count) đơn) vào Thư viện ảnh!")
+                    self.store.showToast("Đã lưu ảnh ghép (\(self.filteredOrders.count) đơn)")
                 }
             }
         }

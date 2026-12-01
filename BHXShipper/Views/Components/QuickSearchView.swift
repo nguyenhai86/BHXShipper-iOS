@@ -1,14 +1,15 @@
 import SwiftUI
+import UIKit
 
 enum QuickSearchMode: String, CaseIterable, Identifiable {
     case all = "Tất cả"
-    case customers = "Khách hàng"
-    case orders = "Đơn hàng"
+    case customers = "Khách"
+    case orders = "Đơn"
 
     var id: String { rawValue }
 }
 
-/// Màn hình Tìm kiếm nhanh toàn hệ thống & Tìm kiếm khách hàng siêu nhanh (0ms, không dấu, tìm bằng 4 số cuối SĐT, có ngay nút Gọi/Zalo/Maps)
+/// Tìm kiếm siêu nhanh toàn hệ thống (0ms, không dấu, tìm bằng 4 số cuối SĐT, icon-first)
 struct QuickSearchView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -32,7 +33,7 @@ struct QuickSearchView: View {
         } else if quickFilter == "amber" {
             list = list.filter { $0.severity == .amber }
         } else if quickFilter == "house" {
-            list = list.filter { !$0.houseImageLocalPaths.isEmpty }
+            list = list.filter { !store.photos(for: $0).isEmpty }
         } else if quickFilter == "gps" {
             list = list.filter { $0.hasCoordinates }
         }
@@ -57,7 +58,6 @@ struct QuickSearchView: View {
             ].joined(separator: " ").vietnameseNormalized
             return hay.contains(normQuery)
         }.sorted { a, b in
-            // Ưu tiên khớp chính xác 4 số cuối hoặc đầu tên lên trên cùng
             let aLast4 = !digitsOnly.isEmpty && a.phoneLast4 == digitsOnly
             let bLast4 = !digitsOnly.isEmpty && b.phoneLast4 == digitsOnly
             if aLast4 != bLast4 { return aLast4 }
@@ -92,7 +92,7 @@ struct QuickSearchView: View {
                     return true
                 }
             }
-            let cust = store.customer(forId: o.customerId)
+            let cust = store.customer(forOrder: o)
             let hay = [
                 o.invoiceCode,
                 o.deliveryCode,
@@ -115,11 +115,10 @@ struct QuickSearchView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Instant Search Bar (auto-focus ngay khi mở!)
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundColor(.accentColor)
-                    TextField("Gõ 4 số cuối SĐT, tên khách, mã OV, số tiền...", text: $query)
+                    TextField("4 số cuối SĐT, tên, mã OV, số tiền...", text: $query)
                         .focused($isSearchFocused)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -150,17 +149,16 @@ struct QuickSearchView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
 
-                // Quick 1-Tap Filter Shortcuts
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        quickChip("Cảnh báo Đỏ", id: "red", color: .red)
-                        quickChip("Cần chú ý", id: "amber", color: .orange)
-                        quickChip("Có ảnh nhà", id: "house", color: .green)
-                        quickChip("Có GPS", id: "gps", color: .blue)
-                        quickChip("Chờ nộp tiền", id: "pending", color: .orange)
-                        quickChip("Đơn hôm nay", id: "today", color: .accentColor)
-                        quickChip("Chuyển khoản", id: "ck", color: .blue)
-                        quickChip("Tại siêu thị", id: "pickup", color: .teal)
+                    HStack(spacing: 7) {
+                        quickChip("Đỏ", icon: "exclamationmark.triangle.fill", id: "red", color: .red)
+                        quickChip("Chú ý", icon: "exclamationmark.circle.fill", id: "amber", color: .orange)
+                        quickChip("Nhà", icon: "house.fill", id: "house", color: .green)
+                        quickChip("GPS", icon: "mappin.and.ellipse", id: "gps", color: .blue)
+                        quickChip("Chờ nộp", icon: "banknote", id: "pending", color: .orange)
+                        quickChip("Hôm nay", icon: "calendar", id: "today", color: .accentColor)
+                        quickChip("CK", icon: "creditcard.fill", id: "ck", color: .blue)
+                        quickChip("Tại ST", icon: "building.2.fill", id: "pickup", color: .teal)
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 8)
@@ -168,9 +166,9 @@ struct QuickSearchView: View {
 
                 List {
                     if mode == .all || mode == .customers {
-                        Section("Khách hàng (\(matchedCustomers.count))") {
+                        Section("Khách (\(matchedCustomers.count))") {
                             if matchedCustomers.isEmpty {
-                                Text("Không tìm thấy khách hàng nào.")
+                                Text("Không có kết quả")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             } else {
@@ -186,9 +184,9 @@ struct QuickSearchView: View {
                     }
 
                     if mode == .all || mode == .orders {
-                        Section("Đơn hàng (\(matchedOrders.count))") {
+                        Section("Đơn (\(matchedOrders.count))") {
                             if matchedOrders.isEmpty {
-                                Text("Không tìm thấy đơn hàng nào.")
+                                Text("Không có kết quả")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             } else {
@@ -196,7 +194,7 @@ struct QuickSearchView: View {
                                     NavigationLink {
                                         OrderDetailView(orderId: order.id)
                                     } label: {
-                                        OrderRowCard(order: order, linkedCustomer: store.customer(forId: order.customerId))
+                                        OrderRowCard(order: order, linkedCustomer: store.customer(forOrder: order))
                                     }
                                     .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
                                 }
@@ -206,11 +204,15 @@ struct QuickSearchView: View {
                 }
                 .listStyle(.insetGrouped)
             }
-            .navigationTitle("Tìm kiếm siêu nhanh")
+            .navigationTitle("Tìm nhanh")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { dismiss() }
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
                 }
             }
             .onAppear {
@@ -222,106 +224,91 @@ struct QuickSearchView: View {
         }
     }
 
-    private func quickChip(_ title: String, id: String, color: Color) -> some View {
+    private func quickChip(_ title: String, icon: String, id: String, color: Color) -> some View {
         let selected = (quickFilter == id)
         return Button {
             quickFilter = selected ? nil : id
         } label: {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(selected ? color : Color(.secondarySystemBackground))
-                .foregroundColor(selected ? .white : .primary)
-                .clipShape(Capsule())
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.caption2)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(selected ? color : Color(.secondarySystemBackground))
+            .foregroundColor(selected ? .white : .primary)
+            .clipShape(Capsule())
         }
         .buttonStyle(.plain)
     }
 
     private func quickCustomerRow(_ cust: Customer) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(cust.severity.color)
-                    .frame(width: 10, height: 10)
-                Text(cust.name.isEmpty ? "Khách \(cust.phoneLast4)" : cust.name)
-                    .font(.subheadline.weight(.bold))
-                Spacer()
+        let photoCount = store.photos(for: cust).count
+        return HStack(spacing: 10) {
+            Circle()
+                .fill(cust.severity.color)
+                .frame(width: 9, height: 9)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(cust.name.isEmpty ? "Khách \(cust.phoneLast4)" : cust.name)
+                        .font(.subheadline.weight(.bold))
+                        .lineLimit(1)
+                    if photoCount > 0 {
+                        HStack(spacing: 2) {
+                            Image(systemName: "house.fill")
+                            Text("\(photoCount)")
+                        }
+                        .font(.caption2)
+                        .foregroundColor(.green)
+                    }
+                }
+
                 if !cust.normalizedPhone.isEmpty {
                     Text(cust.normalizedPhone)
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.blue)
-                }
-            }
-
-            if !cust.aiWarningSummary.isEmpty || !cust.note.isEmpty {
-                Text(!cust.aiWarningSummary.isEmpty ? cust.aiWarningSummary : cust.note)
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(cust.severity == .neutral ? .secondary : cust.severity.color)
-                    .lineLimit(1)
-            }
-
-            if !cust.address.isEmpty {
-                Text(cust.address)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-
-            // 1-Tap Instant Actions right on Search Result
-            HStack(spacing: 8) {
-                if !cust.normalizedPhone.isEmpty {
-                    Button {
-                        ExternalAppsHelper.callPhone(cust.phone)
-                    } label: {
-                        Label("Gọi", systemImage: "phone.fill")
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Color.green.opacity(0.16))
-                            .foregroundColor(.green)
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        ExternalAppsHelper.openZalo(phone: cust.phone, customLink: cust.effectiveZaloURL)
-                        store.showToast("Đã copy \(cust.normalizedPhone) & mở Zalo")
-                    } label: {
-                        Label("Zalo", systemImage: "message.fill")
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Color.blue.opacity(0.16))
-                            .foregroundColor(.blue)
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if cust.hasCoordinates || !cust.address.isEmpty {
-                    Button {
-                        ExternalAppsHelper.openGoogleMaps(latitude: cust.latitude, longitude: cust.longitude, address: cust.address)
-                    } label: {
-                        Label(cust.hasCoordinates ? "GPS Maps" : "Maps", systemImage: "map.fill")
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Color.orange.opacity(0.16))
-                            .foregroundColor(.orange)
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Spacer()
-                if !cust.houseImageLocalPaths.isEmpty {
-                    Label("\(cust.houseImageLocalPaths.count)", systemImage: "house.fill")
-                        .font(.caption2)
+                        .font(.caption.weight(.medium))
                         .foregroundColor(.secondary)
+                }
+
+                if !cust.aiWarningSummary.isEmpty || !cust.note.isEmpty {
+                    Text(!cust.aiWarningSummary.isEmpty ? cust.aiWarningSummary : cust.note)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(cust.severity == .neutral ? .secondary : cust.severity.color)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 6) {
+                if !cust.normalizedPhone.isEmpty {
+                    CircleIconButton(systemName: "doc.on.doc", tint: .secondary, size: 30, accessibilityLabel: "Copy SĐT") {
+                        UIPasteboard.general.string = cust.normalizedPhone
+                        store.showToast("Đã copy \(cust.normalizedPhone)")
+                    }
+                    CircleIconButton(systemName: "phone.fill", tint: .green, size: 30, accessibilityLabel: "Gọi") {
+                        ExternalAppsHelper.callPhone(cust.phone)
+                    }
+                    if cust.hasNoZalo {
+                        CircleIconButton(systemName: "nosign", tint: .orange, size: 30, accessibilityLabel: "Không Zalo") {
+                            store.showToast("Khách không dùng Zalo")
+                        }
+                    } else {
+                        CircleIconButton(systemName: "message.fill", tint: .blue, size: 30, accessibilityLabel: "Zalo") {
+                            ExternalAppsHelper.openZalo(phone: cust.phone, customLink: cust.effectiveZaloURL)
+                            store.showToast("Đã copy & mở Zalo")
+                        }
+                    }
+                }
+                if cust.hasCoordinates || !cust.address.isEmpty {
+                    CircleIconButton(systemName: "map.fill", tint: .orange, size: 30, accessibilityLabel: "Maps") {
+                        ExternalAppsHelper.openGoogleMaps(latitude: cust.latitude, longitude: cust.longitude, address: cust.address)
+                    }
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 }

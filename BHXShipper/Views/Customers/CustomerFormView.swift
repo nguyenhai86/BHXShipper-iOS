@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// Form Thêm / Sửa khách hàng tinh gọn (6 mục gọn gàng):
-/// - Chặn trùng tuyệt đối 1 SĐT = 1 Tên khách hàng duy nhất
-/// - Gõ lưu ý tự phân tích màu AI (4 nút chấm màu 1 hàng) + 6 nhãn hay dùng nhất
-/// - 1 chạm Lấy GPS hiện tại HOẶC 1 chạm Dán link Google Maps thẳng từ Clipboard
+/// Form Thêm / Sửa khách hàng V4.0:
+/// - Ràng buộc 1 SĐT = 1 Khách hàng duy nhất
+/// - AI Local trên iPhone (0 token) + nút hỏi Gemini tùy chọn
+/// - Ảnh nhà lưu vào bảng con `customer_photos` (FK2 `customer_id` + FK3 `customer_phone`)
 struct CustomerFormView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -14,6 +14,9 @@ struct CustomerFormView: View {
     var onSaved: ((Customer) -> Void)? = nil
 
     @State private var customer: Customer = Customer()
+    @State private var pendingNewPhotos: [UIImage] = []
+    @State private var photoIdsToDelete: Set<String> = []
+
     @State private var isAnalyzingNoteAI = false
     @State private var didAnalyzeCurrentNoteWithAI = false
     @State private var isLocatingGPS = false
@@ -40,10 +43,14 @@ struct CustomerFormView: View {
         store.findDuplicatePhoneCustomer(phone: customer.phone, excludingId: customer.id)
     }
 
+    private var savedPhotosForCustomer: [CustomerPhoto] {
+        store.photos(for: customer).filter { !photoIdsToDelete.contains($0.id) }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                // 1. Tên & SĐT (1 SĐT = 1 khách duy nhất)
+                // 1. Tên & SĐT
                 Section("Khách hàng") {
                     TextField("Tên khách hàng", text: $customer.name)
                         .textInputAutocapitalization(.words)
@@ -51,27 +58,25 @@ struct CustomerFormView: View {
                         .keyboardType(.phonePad)
 
                     if let owner = duplicatePhoneOwner {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label(
-                                "SĐT \(owner.normalizedPhone) đã thuộc về \"\(owner.name)\". Mỗi SĐT chỉ được có 1 khách hàng!",
-                                systemImage: "exclamationmark.triangle.fill"
-                            )
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.red)
-
-                            Button("Mở hồ sơ \"\(owner.name)\" để sửa") {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Label("SĐT thuộc \"\(owner.name)\"", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.red)
+                            Button("Mở \"\(owner.name)\" để sửa") {
                                 customer = owner
+                                photoIdsToDelete.removeAll()
                                 didAnalyzeCurrentNoteWithAI = false
                             }
                             .font(.caption.weight(.bold))
                         }
-                        .padding(.vertical, 3)
                     }
+
+                    Toggle("Không dùng Zalo", isOn: $customer.hasNoZalo)
                 }
 
-                // 2. Lưu ý + AI Local trên iPhone (0 token) + 4 nút chấm màu + 1 hàng chip nhãn gọn
+                // 2. Lưu ý & Màu AI Local
                 Section("Lưu ý") {
-                    TextField("Ghi chú khách hàng...", text: $customer.note, axis: .vertical)
+                    TextField("Ghi chú...", text: $customer.note, axis: .vertical)
                         .lineLimit(2...5)
                         .onChange(of: customer.note) { newVal in
                             didAnalyzeCurrentNoteWithAI = false
@@ -84,11 +89,10 @@ struct CustomerFormView: View {
                             }
                         }
 
-                    // Hiển thị kết quả AI Local tức thì + nút tùy chọn hỏi Gemini nếu gặp câu quá lắt léo
                     if !customer.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         HStack(spacing: 8) {
                             Label(
-                                customer.aiWarningSummary.isEmpty ? "AI Local: \(customer.severity.shortName)" : customer.aiWarningSummary,
+                                customer.aiWarningSummary.isEmpty ? customer.severity.shortName : customer.aiWarningSummary,
                                 systemImage: "cpu"
                             )
                             .font(.caption2.weight(.semibold))
@@ -103,11 +107,11 @@ struct CustomerFormView: View {
                                 } label: {
                                     HStack(spacing: 4) {
                                         if isAnalyzingNoteAI {
-                                            ProgressView().scaleEffect(0.75)
+                                            ProgressView().scaleEffect(0.7)
                                         } else {
                                             Image(systemName: "sparkles")
                                         }
-                                        Text(isAnalyzingNoteAI ? "Đang hỏi..." : "Hỏi Gemini")
+                                        Text("Gemini")
                                             .font(.caption2.weight(.semibold))
                                     }
                                     .padding(.horizontal, 8)
@@ -122,8 +126,7 @@ struct CustomerFormView: View {
                         }
                     }
 
-                    // 4 nút màu gọn 1 hàng
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         ForEach(CustomerSeverity.allCases) { sev in
                             let selected = (customer.severity == sev)
                             Button {
@@ -133,12 +136,12 @@ struct CustomerFormView: View {
                                 HStack(spacing: 4) {
                                     Circle()
                                         .fill(sev.color)
-                                        .frame(width: 10, height: 10)
+                                        .frame(width: 9, height: 9)
                                     Text(sev.shortName)
                                         .font(.caption2.weight(selected ? .bold : .medium))
                                         .lineLimit(1)
                                 }
-                                .padding(.horizontal, 8)
+                                .padding(.horizontal, 6)
                                 .padding(.vertical, 7)
                                 .frame(maxWidth: .infinity)
                                 .background(selected ? sev.color.opacity(0.18) : Color(.tertiarySystemGroupedBackground))
@@ -152,7 +155,6 @@ struct CustomerFormView: View {
                         }
                     }
 
-                    // 1 hàng 6 nhãn nhanh
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(quickTags, id: \.self) { tag in
@@ -166,8 +168,8 @@ struct CustomerFormView: View {
                                 } label: {
                                     Text(tag)
                                         .font(.caption.weight(.medium))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
                                         .background(isSelected ? customer.severity.color : Color(.secondarySystemBackground))
                                         .foregroundColor(isSelected ? .white : .primary)
                                         .clipShape(Capsule())
@@ -179,6 +181,7 @@ struct CustomerFormView: View {
                     }
                 }
 
+                // 3. Địa chỉ & GPS
                 Section("Địa chỉ") {
                     TextField("Địa chỉ", text: $customer.address, axis: .vertical)
                         .lineLimit(1...3)
@@ -186,16 +189,18 @@ struct CustomerFormView: View {
                     if let coord = customer.coordinateDisplay {
                         HStack {
                             Label(coord, systemImage: "mappin.and.ellipse")
-                                .font(.caption.monospaced())
+                                .font(.caption2.monospaced())
                                 .foregroundColor(.green)
                             Spacer()
-                            Button("Xóa") {
+                            Button {
                                 customer.latitude = nil
                                 customer.longitude = nil
                                 customer.mapUrl = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(.red)
                             }
-                            .font(.caption)
-                            .foregroundColor(.red)
+                            .buttonStyle(.plain)
                         }
                     }
 
@@ -209,7 +214,7 @@ struct CustomerFormView: View {
                             }
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 7)
                         }
                         .buttonStyle(.bordered)
                         .disabled(isLocatingGPS)
@@ -223,7 +228,7 @@ struct CustomerFormView: View {
                             }
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 7)
                         }
                         .buttonStyle(.bordered)
                         .disabled(isParsingMapLink)
@@ -236,21 +241,18 @@ struct CustomerFormView: View {
                     }
                 }
 
-                // 4. Ảnh nhà
-                Section("Ảnh nhà (\(customer.houseImageLocalPaths.count))") {
+                // 4. Ảnh nhà (`customer_photos` child table)
+                let totalPhotoCount = savedPhotosForCustomer.count + pendingNewPhotos.count
+                Section("Ảnh nhà (\(totalPhotoCount))") {
                     HStack(spacing: 10) {
-                        Button {
-                            showHouseCamera = true
-                        } label: {
+                        Button { showHouseCamera = true } label: {
                             Label("Chụp", systemImage: "camera.fill")
                                 .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
 
-                        Button {
-                            showHouseLibrary = true
-                        } label: {
+                        Button { showHouseLibrary = true } label: {
                             Label("Thư viện", systemImage: "photo")
                                 .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
@@ -258,27 +260,49 @@ struct CustomerFormView: View {
                         .buttonStyle(.bordered)
                     }
 
-                    if !customer.houseImageLocalPaths.isEmpty {
+                    if totalPhotoCount > 0 {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
-                                ForEach(customer.houseImageLocalPaths, id: \.self) { path in
+                                ForEach(savedPhotosForCustomer) { photo in
                                     ZStack(alignment: .topTrailing) {
-                                        if let img = ImageStorageService.shared.loadImage(relativePath: path) {
+                                        if let img = ImageStorageService.shared.loadImage(relativePath: photo.localPath) {
                                             Image(uiImage: img)
                                                 .resizable()
                                                 .aspectRatio(contentMode: .fill)
-                                                .frame(width: 82, height: 82)
+                                                .frame(width: 78, height: 78)
                                                 .clipped()
                                                 .cornerRadius(10)
+                                        } else {
+                                            ZStack {
+                                                Color(.tertiarySystemFill)
+                                                Image(systemName: "photo")
+                                                    .foregroundColor(.secondary)
+                                            }
+                                            .frame(width: 78, height: 78)
+                                            .cornerRadius(10)
                                         }
                                         Button {
-                                            if let idx = customer.houseImageLocalPaths.firstIndex(of: path) {
-                                                customer.houseImageLocalPaths.remove(at: idx)
-                                                if idx < customer.houseImageCloudUrls.count {
-                                                    customer.houseImageCloudUrls.remove(at: idx)
-                                                }
-                                            }
-                                            ImageStorageService.shared.deleteImage(relativePath: path)
+                                            photoIdsToDelete.insert(photo.id)
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .foregroundColor(.red)
+                                                .background(Color.white.clipShape(Circle()))
+                                        }
+                                        .offset(x: 4, y: -4)
+                                    }
+                                    .padding(.top, 4)
+                                }
+
+                                ForEach(Array(pendingNewPhotos.enumerated()), id: \.offset) { idx, img in
+                                    ZStack(alignment: .topTrailing) {
+                                        Image(uiImage: img)
+                                            .resizable()
+                                            .aspectRatio(contentMode: .fill)
+                                            .frame(width: 78, height: 78)
+                                            .clipped()
+                                            .cornerRadius(10)
+                                        Button {
+                                            pendingNewPhotos.remove(at: idx)
                                         } label: {
                                             Image(systemName: "xmark.circle.fill")
                                                 .foregroundColor(.red)
@@ -299,11 +323,7 @@ struct CustomerFormView: View {
                         showBarcodeImagePicker = true
                     } label: {
                         HStack(spacing: 8) {
-                            if isReadingBarcode {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "barcode.viewfinder")
-                            }
+                            if isReadingBarcode { ProgressView() } else { Image(systemName: "barcode.viewfinder") }
                             Text("Đọc ảnh Barcode")
                                 .font(.subheadline.weight(.semibold))
                         }
@@ -341,7 +361,7 @@ struct CustomerFormView: View {
                             Image(uiImage: generated)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
-                                .frame(maxHeight: 150)
+                                .frame(maxHeight: 140)
                                 .frame(maxWidth: .infinity)
                                 .padding(8)
                                 .background(Color.white)
@@ -356,9 +376,9 @@ struct CustomerFormView: View {
                     }
                 }
 
-                // 6. Tên Zalo (tùy chọn)
-                Section("Zalo (tùy chọn)") {
-                    TextField("Tên hiển thị Zalo nếu khác tên thật", text: $customer.zaloName)
+                // 6. Tên Zalo
+                Section("Zalo") {
+                    TextField("Tên Zalo (tùy chọn)", text: $customer.zaloName)
                 }
             }
             .navigationTitle(existingCustomer == nil ? "Thêm khách" : "Sửa khách")
@@ -369,7 +389,7 @@ struct CustomerFormView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Lưu") {
-                        saveWithOptionalAIUpgrade()
+                        saveCustomerAndPhotos()
                     }
                     .fontWeight(.bold)
                     .disabled(
@@ -386,11 +406,11 @@ struct CustomerFormView: View {
                 }
             }
             .sheet(isPresented: $showHouseCamera) {
-                ImagePicker(sourceType: .camera) { img in appendHousePhoto(img) }
+                ImagePicker(sourceType: .camera) { img in pendingNewPhotos.append(img) }
                     .ignoresSafeArea()
             }
             .sheet(isPresented: $showHouseLibrary) {
-                ImagePicker(sourceType: .photoLibrary) { img in appendHousePhoto(img) }
+                ImagePicker(sourceType: .photoLibrary) { img in pendingNewPhotos.append(img) }
                     .ignoresSafeArea()
             }
             .sheet(isPresented: $showBarcodeImagePicker) {
@@ -408,20 +428,14 @@ struct CustomerFormView: View {
             if let detected = await BarcodeService.shared.detectBarcode(in: image) {
                 customer.loyaltyBarcode = detected.code
                 customer.loyaltyBarcodeFormat = detected.format
-                barcodeStatusMessage = "Đã đọc & tái tạo mã thành công: \(detected.code)"
+                barcodeStatusMessage = "Đã đọc: \(detected.code)"
             } else if let aiFallback = await GeminiService.shared.extractLoyaltyBarcodeFallback(image, settings: store.settings) {
                 customer.loyaltyBarcode = aiFallback
                 customer.loyaltyBarcodeFormat = .code128
-                barcodeStatusMessage = "AI đã đọc & tái tạo mã: \(aiFallback)"
+                barcodeStatusMessage = "AI đọc: \(aiFallback)"
             } else {
-                barcodeStatusMessage = "Không tìm thấy mã vạch / QR rõ ràng trong ảnh vừa chọn."
+                barcodeStatusMessage = "Không tìm thấy mã vạch"
             }
-        }
-    }
-
-    private func appendHousePhoto(_ img: UIImage) {
-        if let path = ImageStorageService.shared.saveImage(img, folder: .housePhotos, maxDimension: 1600, quality: 0.78) {
-            customer.houseImageLocalPaths.append(path)
         }
     }
 
@@ -434,7 +448,7 @@ struct CustomerFormView: View {
                 let coord = try await LocationService.shared.requestCurrentLocation()
                 customer.latitude = coord.latitude
                 customer.longitude = coord.longitude
-                statusMessage = String(format: "Đã lấy GPS: %.5f, %.5f", coord.latitude, coord.longitude)
+                statusMessage = String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
             } catch {
                 statusMessage = "Lỗi GPS: \(error.localizedDescription)"
             }
@@ -444,7 +458,7 @@ struct CustomerFormView: View {
     private func pasteAndExtractMapsFromClipboard() {
         guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else {
-            statusMessage = "Clipboard đang trống — hãy copy link Google Maps hoặc tọa độ trước."
+            statusMessage = "Clipboard trống"
             return
         }
         isParsingMapLink = true
@@ -455,9 +469,9 @@ struct CustomerFormView: View {
                 customer.latitude = coord.lat
                 customer.longitude = coord.lng
                 customer.mapUrl = raw
-                statusMessage = String(format: "Đã tách tọa độ: %.5f, %.5f", coord.lat, coord.lng)
+                statusMessage = String(format: "%.5f, %.5f", coord.lat, coord.lng)
             } else {
-                statusMessage = "Không tìm thấy tọa độ trong link vừa copy."
+                statusMessage = "Không tìm thấy tọa độ"
             }
         }
     }
@@ -472,7 +486,6 @@ struct CustomerFormView: View {
             userManuallyPickedSeverity = false
             customer.severity = result.severity
             customer.aiWarningSummary = result.shortWarning
-            // Cập nhật gọn gàng tối đa 3 nhãn chuẩn từ AI (không nối dồn gây loạn nhãn)
             if !result.suggestedTags.isEmpty {
                 customer.tags = Array(result.suggestedTags.prefix(3))
             }
@@ -480,23 +493,34 @@ struct CustomerFormView: View {
         }
     }
 
-    private func saveWithOptionalAIUpgrade() {
-        let appStore = store
+    private func saveCustomerAndPhotos() {
         let trimmedNote = customer.note.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        // Mặc định chạy AI Local trên iPhone (0ms, 0 token Gemini, hiểu phủ định & mệnh đề đối lập)
-        var savedCustomer = customer
+        var candidate = customer
         if !userManuallyPickedSeverity && !didAnalyzeCurrentNoteWithAI {
             let localAI = LocalCustomerNoteAI.shared.analyze(trimmedNote)
-            savedCustomer.severity = localAI.severity
-            savedCustomer.aiWarningSummary = localAI.shortWarning
-            if savedCustomer.tags.isEmpty && !localAI.suggestedTags.isEmpty {
-                savedCustomer.tags = localAI.suggestedTags
+            candidate.severity = localAI.severity
+            candidate.aiWarningSummary = localAI.shortWarning
+            if candidate.tags.isEmpty && !localAI.suggestedTags.isEmpty {
+                candidate.tags = localAI.suggestedTags
             }
         }
 
-        appStore.saveCustomer(savedCustomer)
-        onSaved?(savedCustomer)
+        // 1. Lưu khách hàng trước (đảm bảo Cha tồn tại trong `customers` trước khi chèn FK2/FK3 `customer_photos`)
+        let persisted = store.saveCustomer(candidate)
+
+        // 2. Xóa các ảnh đã đánh dấu xóa
+        for photoId in photoIdsToDelete {
+            if let existingPhoto = store.customerPhotos.first(where: { $0.id == photoId }) {
+                store.deleteCustomerPhoto(existingPhoto)
+            }
+        }
+
+        // 3. Lưu các ảnh nhà mới chọn vào bảng `customer_photos`
+        for img in pendingNewPhotos {
+            store.addCustomerPhoto(image: img, for: persisted)
+        }
+
+        onSaved?(persisted)
         dismiss()
     }
 }

@@ -1,8 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Màn hình Cài đặt gọn 3 khối chính (Gemini AI, Supabase Cloud, Bộ nhớ & Dữ liệu)
-/// Các tùy chọn ít dùng được gom sạch vào màn hình con "Cài đặt đồng bộ nâng cao"
+/// Màn hình Cài đặt V4.0 tối giản (3 khối: AI, Cloud Supabase, Dữ liệu)
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
 
@@ -17,8 +16,8 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                // 1. AI Đọc Hóa Đơn (gọn gàng)
-                Section("AI Đọc Hóa Đơn") {
+                // 1. AI Đọc Hóa Đơn
+                Section("AI") {
                     Toggle("Ưu tiên đọc Offline", isOn: $draftSettings.preferOfflineOCR)
 
                     NavigationLink {
@@ -35,7 +34,7 @@ struct SettingsView: View {
                     }
                 }
 
-                // 2. Cloud (chỉ hiển thị trong Cài đặt)
+                // 2. Cloud (Supabase — chỉ hiện duy nhất trong Cài đặt)
                 Section("Cloud (Supabase)") {
                     Toggle("Đồng bộ Cloud", isOn: $draftSettings.cloudSyncEnabled)
 
@@ -89,20 +88,22 @@ struct SettingsView: View {
                                 .foregroundColor(.secondary)
                         }
 
-                        NavigationLink("Nâng cao") {
+                        NavigationLink {
                             AdvancedSyncSettingsView(draftSettings: $draftSettings, onSave: saveSettings)
+                        } label: {
+                            Label("Nâng cao & SQL", systemImage: "slider.horizontal.3")
                         }
                     }
                 }
 
-                // 3. Bộ nhớ & Dữ liệu
+                // 3. Dữ liệu & Thu ngân (5 bảng chuẩn V4.0)
                 Section("Dữ liệu") {
                     let _ = storageRefreshTick
                     let totalStats = ImageStorageService.shared.totalLocalStorageStats()
                     let cleanable = store.cleanableSyncedImageStats(olderThanDays: cleanupAgeDays)
 
                     HStack {
-                        Text("Ảnh trên máy")
+                        Label("Ảnh trên máy", systemImage: "internaldrive")
                         Spacer()
                         Text("\(totalStats.fileCount) • \(ImageStorageService.formatBytes(totalStats.totalBytes))")
                             .font(.caption.weight(.semibold))
@@ -127,14 +128,28 @@ struct SettingsView: View {
                     }
                     .disabled(cleanable.fileCount == 0)
 
-                    NavigationLink("Tên thu ngân (\(draftSettings.savedCashierNames.count))") {
-                        CashierNamesManagerView(draftSettings: $draftSettings, onSave: saveSettings)
+                    NavigationLink {
+                        CashiersManagerView()
+                    } label: {
+                        HStack {
+                            Label("Thu ngân / Két", systemImage: "person.badge.key.fill")
+                            Spacer()
+                            Text("\(store.cashiers.count)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                        }
                     }
 
                     Button {
                         exportLocalBackup()
                     } label: {
-                        Label("Sao lưu JSON (\(store.orders.count))", systemImage: "square.and.arrow.up")
+                        HStack {
+                            Label("Sao lưu JSON", systemImage: "square.and.arrow.up")
+                            Spacer()
+                            Text("\(store.orders.count) đơn • \(store.customers.count) khách")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
                     }
                 }
             }
@@ -151,17 +166,17 @@ struct SettingsView: View {
                 }
             }
             .confirmationDialog(
-                "Dọn ảnh đã lưu trên Cloud khỏi iPhone?",
+                "Dọn ảnh đã lưu trên Cloud?",
                 isPresented: $showCleanupConfirm,
                 titleVisibility: .visible
             ) {
-                Button("Xóa bản trên máy (Giữ trên Cloud)", role: .destructive) {
+                Button("Xóa bản trên máy", role: .destructive) {
                     _ = store.cleanSyncedLocalImages(olderThanDays: cleanupAgeDays)
                     storageRefreshTick += 1
                 }
                 Button("Hủy", role: .cancel) {}
             } message: {
-                Text("Ảnh chưa đồng bộ lên Supabase sẽ KHÔNG bị xóa.")
+                Text("Ảnh chưa lên Cloud sẽ không bị xóa.")
             }
         }
     }
@@ -173,12 +188,12 @@ struct SettingsView: View {
     private func exportLocalBackup() {
         guard let data = DatabaseManager.shared.exportBackupJSON() else { return }
         let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("bhx_shipper_backup_\(Int(Date().timeIntervalSince1970)).json")
+            .appendingPathComponent("bhx_shipper_v4_backup_\(Int(Date().timeIntervalSince1970)).json")
         do {
             try data.write(to: tempURL, options: .atomic)
             exportFileURL = tempURL
         } catch {
-            store.showToast("Không xuất được file backup")
+            store.showToast("Lỗi xuất backup")
         }
     }
 }
@@ -268,7 +283,7 @@ private struct GeminiKeysSettingsView: View {
                         .fontWeight(.semibold)
                 }
             } header: {
-                Text("API Key (\(draftSettings.activeGeminiKeyEntries.count)/\(draftSettings.geminiKeyEntries.count))")
+                Text("Key (\(draftSettings.activeGeminiKeyEntries.count)/\(draftSettings.geminiKeyEntries.count))")
             }
 
             if !draftSettings.activeGeminiKeyEntries.isEmpty {
@@ -369,16 +384,16 @@ private struct GeminiKeyEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Thông tin API Key") {
-                    TextField("Tên gợi nhớ (VD: Gmail chính, Gmail 2...)", text: $entry.name)
+                Section("API Key") {
+                    TextField("Tên (VD: Gmail 1)", text: $entry.name)
 
                     HStack {
                         if showKeyText {
-                            TextField("Dán Gemini API Key (AIza...)", text: $entry.apiKey)
+                            TextField("AIza...", text: $entry.apiKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         } else {
-                            SecureField("Dán Gemini API Key (AIza...)", text: $entry.apiKey)
+                            SecureField("AIza...", text: $entry.apiKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
@@ -388,35 +403,36 @@ private struct GeminiKeyEditorSheet: View {
                         }
                         .buttonStyle(.plain)
 
-                        Button("Dán") {
+                        Button {
                             if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
                                !clip.isEmpty {
                                 entry.apiKey = clip
                             }
+                        } label: {
+                            Image(systemName: "doc.on.clipboard")
                         }
-                        .font(.caption.weight(.bold))
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                     }
 
                     if !entry.cleanedKey.isEmpty && !entry.cleanedKey.hasPrefix("AIza") {
-                        Text("API Key Google AI Studio chuẩn thường bắt đầu bằng 'AIza...'.")
+                        Text("Key chuẩn bắt đầu bằng 'AIza...'")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }
 
-                    Toggle("Bật sử dụng Key này", isOn: $entry.isEnabled)
+                    Toggle("Bật Key", isOn: $entry.isEnabled)
                 }
 
-                Section("Loại Model cho Key này") {
-                    Picker("Model AI", selection: $entry.model) {
+                Section("Model") {
+                    Picker("Loại Model", selection: $entry.model) {
                         ForEach(GeminiModelOption.allCases) { opt in
                             Text(opt.displayName).tag(opt.rawValue)
                         }
                     }
 
                     if entry.model == GeminiModelOption.custom.rawValue {
-                        TextField("Nhập tên model (VD: gemini-2.5-flash-lite)", text: $entry.customModel)
+                        TextField("VD: gemini-2.5-flash-lite", text: $entry.customModel)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
@@ -428,7 +444,7 @@ private struct GeminiKeyEditorSheet: View {
                     } label: {
                         HStack {
                             if isTestingSingle { ProgressView() }
-                            Text("Kiểm tra riêng Key này")
+                            Label("Kiểm tra Key", systemImage: "checkmark.shield")
                         }
                     }
                     .disabled(entry.cleanedKey.isEmpty || isTestingSingle)
@@ -446,12 +462,12 @@ private struct GeminiKeyEditorSheet: View {
                             onDelete(entry.id)
                             dismiss()
                         } label: {
-                            Label("Xóa API Key này", systemImage: "trash")
+                            Label("Xóa Key", systemImage: "trash")
                         }
                     }
                 }
             }
-            .navigationTitle(isNew ? "Thêm API Key" : "Sửa API Key")
+            .navigationTitle(isNew ? "Thêm Key" : "Sửa Key")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -484,7 +500,7 @@ private struct GeminiKeyEditorSheet: View {
     }
 }
 
-// MARK: - Sub-screen: Cài đặt đồng bộ nâng cao
+// MARK: - Sub-screen: Đồng bộ nâng cao
 
 private struct AdvancedSyncSettingsView: View {
     @EnvironmentObject private var store: AppStore
@@ -498,18 +514,18 @@ private struct AdvancedSyncSettingsView: View {
     var body: some View {
         Form {
             Section("Lịch chạy ngầm") {
-                Toggle("Chỉ đồng bộ khi có Wi-Fi", isOn: $draftSettings.syncWifiOnly)
-                Toggle("Tự đồng bộ ban khuya (iOS BGTask)", isOn: $draftSettings.nightSyncEnabled)
+                Toggle("Chỉ qua Wi-Fi", isOn: $draftSettings.syncWifiOnly)
+                Toggle("Tự đồng bộ đêm", isOn: $draftSettings.nightSyncEnabled)
                 if draftSettings.nightSyncEnabled {
                     Stepper(
-                        "Giờ chạy ngầm: \(String(format: "%02d:%02d", draftSettings.nightSyncHour, draftSettings.nightSyncMinute))",
+                        "Giờ: \(String(format: "%02d:%02d", draftSettings.nightSyncHour, draftSettings.nightSyncMinute))",
                         value: $draftSettings.nightSyncHour,
                         in: 0...23
                     )
                 }
                 if let lastSync = store.settings.lastSyncDate {
                     HStack {
-                        Text("Lần đồng bộ cuối")
+                        Text("Lần cuối")
                         Spacer()
                         Text(lastSync.shortDateTimeVN)
                             .font(.caption)
@@ -518,14 +534,14 @@ private struct AdvancedSyncSettingsView: View {
                 }
             }
 
-            Section("Công cụ kiểm tra & Khởi tạo") {
+            Section("Công cụ") {
                 Button {
                     onSave()
                     testSupabase()
                 } label: {
                     HStack {
                         if isTestingSupabase { ProgressView() }
-                        Text("Kiểm tra kết nối Supabase")
+                        Label("Kiểm tra kết nối", systemImage: "network")
                     }
                 }
                 .disabled(isTestingSupabase)
@@ -533,23 +549,25 @@ private struct AdvancedSyncSettingsView: View {
                 if let msg = supabaseTestResult {
                     Text(msg)
                         .font(.caption)
-                        .foregroundColor(msg.contains("thành công") ? .green : .red)
+                        .foregroundColor(msg.contains("thành công") || msg.contains("OK") ? .green : .red)
                 }
 
                 Button {
                     onSave()
                     Task { await store.forceResyncAll() }
                 } label: {
-                    Label("Đẩy cập nhật lại toàn bộ dữ liệu", systemImage: "arrow.clockwise.icloud")
+                    Label("Đẩy lại toàn bộ 5 bảng", systemImage: "arrow.clockwise.icloud")
                 }
                 .disabled(store.isSyncing)
 
-                Button("Xem & Copy SQL tạo bảng Supabase") {
+                Button {
                     showSQLSheet = true
+                } label: {
+                    Label("Copy SQL V4.0 (5 bảng & 7 FK)", systemImage: "doc.plaintext")
                 }
             }
         }
-        .navigationTitle("Đồng bộ nâng cao")
+        .navigationTitle("Cloud nâng cao")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showSQLSheet) {
             SupabaseSQLSheet()
@@ -570,65 +588,119 @@ private struct AdvancedSyncSettingsView: View {
     }
 }
 
-// MARK: - Sub-screen: Quản lý danh sách thu ngân
+// MARK: - Sub-screen: Quản lý bảng Thu ngân (`cashiers` — FK1 & FK7)
 
-private struct CashierNamesManagerView: View {
-    @Binding var draftSettings: AppSettings
-    let onSave: () -> Void
+private struct CashiersManagerView: View {
+    @EnvironmentObject private var store: AppStore
 
     @State private var newName = ""
+    @State private var editingCashier: Cashier? = nil
+    @State private var editNameText = ""
 
     var body: some View {
         Form {
-            Section("Thêm tên thu ngân") {
+            Section("Thêm thu ngân") {
                 HStack {
                     TextField("VD: Chị Lan, Anh Minh...", text: $newName)
-                    Button("Thêm") {
+                        .textInputAutocapitalization(.words)
+                    Button {
                         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty && !draftSettings.savedCashierNames.contains(trimmed) {
-                            draftSettings.savedCashierNames.append(trimmed)
-                            onSave()
+                        if !trimmed.isEmpty {
+                            store.findOrCreateCashier(named: trimmed)
                             newName = ""
                         }
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.title3)
                     }
                     .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
 
-            Section("Danh sách đã lưu") {
-                if draftSettings.savedCashierNames.isEmpty {
-                    Text("Chưa có tên thu ngân nào.")
-                        .foregroundColor(.secondary)
-                } else {
-                    ForEach(draftSettings.savedCashierNames, id: \.self) { name in
-                        Text(name)
+            Section("Danh sách (\(store.cashiers.count))") {
+                ForEach(store.cashiers) { cashier in
+                    HStack(spacing: 10) {
+                        Image(systemName: cashier.isSafeDeposit ? "lock.shield.fill" : "person.crop.circle.fill")
+                            .foregroundColor(cashier.isSafeDeposit ? .orange : .accentColor)
+                        Text(cashier.name)
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        let batchCount = store.handoverBatches.filter { $0.cashierId == cashier.id }.count
+                        if batchCount > 0 {
+                            Text("\(batchCount) đợt")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                        if !cashier.isSafeDeposit {
+                            Button {
+                                editingCashier = cashier
+                                editNameText = cashier.name
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .onDelete { idx in
-                        draftSettings.savedCashierNames.remove(atOffsets: idx)
-                        onSave()
+                    .swipeActions(edge: .trailing) {
+                        if !cashier.isSafeDeposit {
+                            Button(role: .destructive) {
+                                store.deleteCashier(cashier)
+                            } label: {
+                                Label("Xóa", systemImage: "trash")
+                            }
+                        }
                     }
                 }
             }
         }
-        .navigationTitle("Thu ngân hay giao")
+        .navigationTitle("Thu ngân / Két")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("Đổi tên thu ngân", isPresented: Binding(
+            get: { editingCashier != nil },
+            set: { if !$0 { editingCashier = nil } }
+        )) {
+            TextField("Tên mới", text: $editNameText)
+            Button("Lưu") {
+                if var c = editingCashier {
+                    c.name = editNameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    store.saveCashier(c)
+                }
+                editingCashier = nil
+            }
+            Button("Hủy", role: .cancel) { editingCashier = nil }
+        }
     }
 }
 
-// MARK: - SQL Schema Viewer
+// MARK: - SQL Schema Viewer V4.0 (Khớp 100% với supabase_schema.sql)
 
 private struct SupabaseSQLSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
 
     private let sqlText = """
-    -- Chạy 1 lần trong Supabase -> SQL Editor
+    -- BHX Shipper iOS V4.0 — 5 Bảng & 7 Khóa ngoại
+    create table if not exists public.cashiers (
+      id text primary key,
+      name text not null unique,
+      is_safe_deposit boolean not null default false,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    );
+
+    insert into public.cashiers (id, name, is_safe_deposit)
+    values ('cashier_safe_deposit', 'Đưa két', true)
+    on conflict (id) do nothing;
+
     create table if not exists public.customers (
       id text primary key,
       name text not null default '',
-      phone text not null default '',
+      phone text unique,
       zalo_name text not null default '',
       zalo_link text not null default '',
+      has_no_zalo boolean not null default false,
       address text not null default '',
       latitude double precision,
       longitude double precision,
@@ -637,22 +709,58 @@ private struct SupabaseSQLSheet: View {
       severity text not null default 'neutral',
       ai_warning_summary text not null default '',
       tags jsonb not null default '[]'::jsonb,
-      house_image_cloud_urls jsonb not null default '[]'::jsonb,
       loyalty_barcode text not null default '',
       loyalty_barcode_format text not null default 'CODE128',
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
     );
 
+    alter table public.customers add column if not exists has_no_zalo boolean not null default false;
     alter table public.customers add column if not exists loyalty_barcode text not null default '';
     alter table public.customers add column if not exists loyalty_barcode_format text not null default 'CODE128';
+    alter table public.customers alter column phone drop not null;
+    alter table public.customers alter column phone drop default;
+    update public.customers set phone = null where phone = '';
 
-    create unique index if not exists idx_customers_phone_unique
-    on public.customers(phone) where phone <> '';
+    create index if not exists idx_customers_phone on public.customers(phone);
+    create unique index if not exists idx_customers_phone_unique on public.customers(phone) where phone is not null and phone <> '';
+    create index if not exists idx_customers_severity on public.customers(severity);
+
+    create table if not exists public.customer_photos (
+      id text primary key,
+      customer_id text not null references public.customers(id) on delete cascade,
+      customer_phone text references public.customers(phone) on update cascade on delete set null,
+      cloud_url text,
+      sort_order integer not null default 0,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    );
+
+    create index if not exists idx_customer_photos_customer_id on public.customer_photos(customer_id);
+    create index if not exists idx_customer_photos_customer_phone on public.customer_photos(customer_phone);
+
+    create table if not exists public.handover_batches (
+      id text primary key,
+      cashier_id text not null references public.cashiers(id) on update cascade on delete restrict,
+      cashier_name text not null default '',
+      total_amount integer not null default 0,
+      order_count integer not null default 0,
+      collage_cloud_url text,
+      handover_time timestamptz not null default now(),
+      note text not null default '',
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    );
+
+    create index if not exists idx_handover_batches_cashier_id on public.handover_batches(cashier_id);
+    create index if not exists idx_handover_batches_time on public.handover_batches(handover_time desc);
 
     create table if not exists public.orders (
       id text primary key,
       customer_id text references public.customers(id) on delete set null,
+      customer_phone text references public.customers(phone) on update cascade on delete set null,
+      handover_batch_id text references public.handover_batches(id) on delete set null,
+      cashier_id text references public.cashiers(id) on update cascade on delete set null,
       batch_capture_id text,
       order_type text not null default 'GIAO_HANG',
       payment_method text not null default 'TIEN_MAT',
@@ -682,30 +790,43 @@ private struct SupabaseSQLSheet: View {
       updated_at timestamptz not null default now()
     );
 
-    create unique index if not exists idx_orders_invoice_code_unique
-    on public.orders(invoice_code) where invoice_code <> '';
+    alter table public.orders add column if not exists customer_phone text references public.customers(phone) on update cascade on delete set null;
+    alter table public.orders add column if not exists handover_batch_id text references public.handover_batches(id) on delete set null;
+    alter table public.orders add column if not exists cashier_id text references public.cashiers(id) on update cascade on delete set null;
 
+    create index if not exists idx_orders_delivery_time on public.orders(delivery_time desc);
+    create index if not exists idx_orders_invoice_code on public.orders(invoice_code);
+    create unique index if not exists idx_orders_invoice_code_unique on public.orders(invoice_code) where invoice_code <> '';
+    create index if not exists idx_orders_delivery_code on public.orders(delivery_code);
+    create index if not exists idx_orders_customer_id on public.orders(customer_id);
+    create index if not exists idx_orders_customer_phone on public.orders(customer_phone);
+    create index if not exists idx_orders_handover_batch_id on public.orders(handover_batch_id);
+    create index if not exists idx_orders_cashier_id on public.orders(cashier_id);
+
+    alter table public.cashiers disable row level security;
     alter table public.customers disable row level security;
+    alter table public.customer_photos disable row level security;
+    alter table public.handover_batches disable row level security;
     alter table public.orders disable row level security;
 
     insert into storage.buckets (id, name, public)
-    values ('receipts', 'receipts', true), ('house-photos', 'house-photos', true)
+    values ('receipts', 'receipts', true), ('house-photos', 'house-photos', true), ('collages', 'collages', true)
     on conflict (id) do nothing;
 
-    drop policy if exists "Allow public read receipts & house photos" on storage.objects;
-    create policy "Allow public read receipts & house photos"
+    drop policy if exists "Allow public read bhx buckets" on storage.objects;
+    create policy "Allow public read bhx buckets"
     on storage.objects for select
-    using (bucket_id in ('receipts', 'house-photos'));
+    using (bucket_id in ('receipts', 'house-photos', 'collages'));
 
-    drop policy if exists "Allow anon upload receipts & house photos" on storage.objects;
-    create policy "Allow anon upload receipts & house photos"
+    drop policy if exists "Allow anon upload bhx buckets" on storage.objects;
+    create policy "Allow anon upload bhx buckets"
     on storage.objects for insert
-    with check (bucket_id in ('receipts', 'house-photos'));
+    with check (bucket_id in ('receipts', 'house-photos', 'collages'));
 
-    drop policy if exists "Allow anon update receipts & house photos" on storage.objects;
-    create policy "Allow anon update receipts & house photos"
+    drop policy if exists "Allow anon update bhx buckets" on storage.objects;
+    create policy "Allow anon update bhx buckets"
     on storage.objects for update
-    using (bucket_id in ('receipts', 'house-photos'));
+    using (bucket_id in ('receipts', 'house-photos', 'collages'));
     """
 
     var body: some View {
@@ -720,14 +841,14 @@ private struct SupabaseSQLSheet: View {
                     .textSelection(.enabled)
                     .padding(16)
             }
-            .navigationTitle("SQL khởi tạo Supabase")
+            .navigationTitle("SQL V4.0 Supabase")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { dismiss() }
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(copied ? "Đã copy!" : "Copy SQL") {
+                    Button(copied ? "Đã copy!" : "Copy") {
                         UIPasteboard.general.string = sqlText
                         copied = true
                     }

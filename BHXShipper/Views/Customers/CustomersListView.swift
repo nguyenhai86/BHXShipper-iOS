@@ -16,7 +16,7 @@ struct CustomersListView: View {
 
         return store.customers.filter { customer in
             if let sev = selectedSeverity, customer.severity != sev { return false }
-            if onlyWithHousePhoto && customer.houseImageLocalPaths.isEmpty { return false }
+            if onlyWithHousePhoto && store.photos(for: customer).isEmpty { return false }
             if onlyWithGPS && !customer.hasCoordinates { return false }
 
             if !normQuery.isEmpty {
@@ -48,23 +48,23 @@ struct CustomersListView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Filter by AI Color Severity & Quick Attributes
+                // 5 compact icon-first filter chips
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        filterChip("Tất cả (\(store.customers.count))", color: .accentColor, isSelected: selectedSeverity == nil && !onlyWithHousePhoto && !onlyWithGPS) {
+                    HStack(spacing: 7) {
+                        filterChip("Tất cả (\(store.customers.count))", icon: nil, color: .accentColor, isSelected: selectedSeverity == nil && !onlyWithHousePhoto && !onlyWithGPS) {
                             selectedSeverity = nil
                             onlyWithHousePhoto = false
                             onlyWithGPS = false
                         }
                         ForEach([CustomerSeverity.red, .amber], id: \.self) { sev in
-                            filterChip(sev.shortName, color: sev.color, isSelected: selectedSeverity == sev) {
+                            filterChip(sev.shortName, icon: sev.iconName, color: sev.color, isSelected: selectedSeverity == sev) {
                                 selectedSeverity = (selectedSeverity == sev) ? nil : sev
                             }
                         }
-                        filterChip("Ảnh nhà", color: .teal, isSelected: onlyWithHousePhoto) {
+                        filterChip("Nhà", icon: "house.fill", color: .teal, isSelected: onlyWithHousePhoto) {
                             onlyWithHousePhoto.toggle()
                         }
-                        filterChip("GPS", color: .blue, isSelected: onlyWithGPS) {
+                        filterChip("GPS", icon: "mappin", color: .blue, isSelected: onlyWithGPS) {
                             onlyWithGPS.toggle()
                         }
                     }
@@ -76,10 +76,10 @@ struct CustomersListView: View {
                     VStack(spacing: 8) {
                         Spacer()
                         Image(systemName: "person.2.slash")
-                            .font(.system(size: 38))
+                            .font(.system(size: 36))
                             .foregroundColor(.secondary)
                         Text("Chưa có khách hàng")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.subheadline.weight(.medium))
                             .foregroundColor(.secondary)
                         Spacer()
                     }
@@ -91,14 +91,18 @@ struct CustomersListView: View {
                             } label: {
                                 CustomerRowCard(
                                     customer: customer,
+                                    firstPhotoPath: store.photos(for: customer).first?.localPath,
                                     orderCount: store.orders(for: customer).count,
                                     onCopyPhoneTap: {
                                         UIPasteboard.general.string = customer.normalizedPhone
-                                        store.showToast("Đã copy SĐT \(customer.normalizedPhone)")
+                                        store.showToast("Đã copy \(customer.normalizedPhone)")
                                     },
                                     onZaloTap: {
                                         ExternalAppsHelper.openZalo(phone: customer.phone, customLink: customer.effectiveZaloURL)
-                                        store.showToast("Đã copy \(customer.normalizedPhone) & mở Zalo")
+                                        store.showToast("Đã copy & mở Zalo")
+                                    },
+                                    onNoZaloTap: {
+                                        store.showToast("Khách không dùng Zalo")
                                     },
                                     onMapTap: {
                                         ExternalAppsHelper.openGoogleMaps(
@@ -109,7 +113,7 @@ struct CustomersListView: View {
                                     }
                                 )
                             }
-                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
                             .listRowBackground(Color.clear)
                         }
                     }
@@ -119,7 +123,7 @@ struct CustomersListView: View {
             }
             .navigationTitle("Khách hàng")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "Tìm khách, SĐT...")
+            .searchable(text: $searchText, prompt: "Tên, SĐT...")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -135,15 +139,21 @@ struct CustomersListView: View {
         }
     }
 
-    private func filterChip(_ title: String, color: Color, isSelected: Bool, action: @escaping () -> Void) -> some View {
+    private func filterChip(_ title: String, icon: String?, color: Color, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(isSelected ? color : Color(.secondarySystemBackground))
-                .foregroundColor(isSelected ? .white : .primary)
-                .clipShape(Capsule())
+            HStack(spacing: 4) {
+                if let icon = icon {
+                    Image(systemName: icon)
+                        .font(.caption2)
+                }
+                Text(title)
+                    .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(isSelected ? color : Color(.secondarySystemBackground))
+            .foregroundColor(isSelected ? .white : .primary)
+            .clipShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -151,20 +161,21 @@ struct CustomersListView: View {
 
 private struct CustomerRowCard: View {
     let customer: Customer
+    let firstPhotoPath: String?
     let orderCount: Int
     let onCopyPhoneTap: () -> Void
     let onZaloTap: () -> Void
+    let onNoZaloTap: () -> Void
     let onMapTap: () -> Void
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
-                if let firstPhoto = customer.houseImageLocalPaths.first,
-                   let img = ImageStorageService.shared.loadImage(relativePath: firstPhoto) {
+                if let img = ImageStorageService.shared.loadImage(relativePath: firstPhotoPath) {
                     Image(uiImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .frame(width: 46, height: 46)
+                        .frame(width: 44, height: 44)
                         .clipped()
                         .cornerRadius(10)
                 } else {
@@ -174,28 +185,32 @@ private struct CustomerRowCard: View {
                             .font(.subheadline)
                             .foregroundColor(customer.severity.color)
                     }
-                    .frame(width: 46, height: 46)
+                    .frame(width: 44, height: 44)
                     .cornerRadius(10)
                 }
 
                 if customer.severity != .neutral {
                     Circle()
                         .fill(customer.severity.color)
-                        .frame(width: 11, height: 11)
+                        .frame(width: 10, height: 10)
                         .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
                         .offset(x: 2, y: 2)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
                     Text(customer.name.isEmpty ? "Khách \(customer.phoneLast4)" : customer.name)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.subheadline.weight(.bold))
                         .lineLimit(1)
                     if orderCount > 0 {
-                        Text("\(orderCount) đơn")
-                            .font(.caption2)
+                        Text("\(orderCount)")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color(.tertiarySystemFill))
                             .foregroundColor(.secondary)
+                            .clipShape(Capsule())
                     }
                 }
 
@@ -220,47 +235,15 @@ private struct CustomerRowCard: View {
 
             HStack(spacing: 6) {
                 if !customer.normalizedPhone.isEmpty {
-                    Button(action: onCopyPhoneTap) {
-                        Image(systemName: "doc.on.doc")
-                            .font(.caption2)
-                            .padding(6)
-                            .background(Color.accentColor.opacity(0.12))
-                            .foregroundColor(.accentColor)
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-
+                    CircleIconButton(systemName: "doc.on.doc", tint: .secondary, size: 30, accessibilityLabel: "Copy SĐT", action: onCopyPhoneTap)
                     if customer.hasNoZalo {
-                        Text("Ko Zalo")
-                            .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 5)
-                            .background(Color.gray.opacity(0.15))
-                            .foregroundColor(.secondary)
-                            .clipShape(Capsule())
+                        CircleIconButton(systemName: "nosign", tint: .orange, size: 30, accessibilityLabel: "Không Zalo", action: onNoZaloTap)
                     } else {
-                        Button(action: onZaloTap) {
-                            Text("Zalo")
-                                .font(.caption2.weight(.bold))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(Color.blue.opacity(0.12))
-                                .foregroundColor(.blue)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
+                        CircleIconButton(systemName: "message.fill", tint: .blue, size: 30, accessibilityLabel: "Zalo", action: onZaloTap)
                     }
                 }
                 if customer.hasCoordinates || !customer.address.isEmpty {
-                    Button(action: onMapTap) {
-                        Image(systemName: "map.fill")
-                            .font(.caption)
-                            .padding(6)
-                            .background(Color.green.opacity(0.12))
-                            .foregroundColor(.green)
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
+                    CircleIconButton(systemName: "map.fill", tint: .green, size: 30, accessibilityLabel: "Maps", action: onMapTap)
                 }
             }
         }

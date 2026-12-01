@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 
-/// Dữ liệu nháp cho từng đơn được AI bóc tách (hỗ trợ 1 hoặc nhiều đơn trong 1 ảnh, kèm gợi ý tự ghép)
+/// Dữ liệu nháp cho từng đơn được AI/OCR bóc tách (hỗ trợ nhiều đơn trong 1 ảnh, kèm gợi ý tự ghép)
 struct DraftScannedOrder: Identifiable {
     let id = UUID()
     var isSelected: Bool = true
@@ -33,9 +33,8 @@ struct DraftScannedOrder: Identifiable {
 
     /// Ảnh đã cắt + xoay thẳng đứng (cho hóa đơn giấy)
     var croppedImage: UIImage? = nil
-    /// Ảnh gốc của chính tấm chụp chứa đơn này (hỗ trợ chọn nhiều ảnh cùng lúc)
+    /// Ảnh gốc của chính tấm chụp chứa đơn này
     var sourceOriginalImage: UIImage? = nil
-    /// Có dùng ảnh cắt hay giữ ảnh gốc
     var useCroppedImage: Bool = true
 
     /// Tự động ghép với đơn có sẵn (giữa hóa đơn giấy <-> ảnh chụp màn hình app BHX)
@@ -47,13 +46,13 @@ struct DraftScannedOrder: Identifiable {
     var duplicateWarning: String? = nil
     var isDuplicateBlocked: Bool = false
 
-    /// Thông báo trường hợp ngoại lệ (VD: trùng 4 số cuối nhưng khác mã OV, nhiều đơn cùng 4 số cuối, SĐT khác tên đã lưu, ảnh App không khớp đơn nào...)
+    /// Thông báo trường hợp ngoại lệ (5 loại ngoại lệ chuẩn V4.0)
     var exceptionWarning: String? = nil
 
-    /// Khách hàng khớp trong danh bạ (để bật cảnh báo màu Đỏ / Cam / Xanh ngay khi quét)
+    /// Khách hàng khớp trong danh bạ
     var matchedCustomerId: String? = nil
 
-    /// ID bộ đệm thông tin App BHX gửi trước đó (nếu tự động khớp & đắp vào hóa đơn giấy này)
+    /// ID bộ đệm thông tin App BHX gửi trước đó
     var matchedPendingAppInfoId: String? = nil
 }
 
@@ -80,7 +79,8 @@ struct PendingAppDeliveryInfo: Identifiable, Codable, Equatable {
 }
 
 struct CashierBreakdownItem: Identifiable {
-    var id: String { cashierName }
+    var id: String { cashierId ?? cashierName }
+    let cashierId: String?
     let cashierName: String
     let orderCount: Int
     let totalAmount: Int
@@ -88,8 +88,13 @@ struct CashierBreakdownItem: Identifiable {
 
 @MainActor
 final class AppStore: ObservableObject {
-    @Published var orders: [Order] = []
+    // 5 bảng chuẩn hóa V4.0
+    @Published var cashiers: [Cashier] = []
     @Published var customers: [Customer] = []
+    @Published var customerPhotos: [CustomerPhoto] = []
+    @Published var handoverBatches: [HandoverBatch] = []
+    @Published var orders: [Order] = []
+
     @Published var pendingDeletionCount: Int = 0
     @Published var settings: AppSettings = AppSettings.load()
 
@@ -103,7 +108,279 @@ final class AppStore: ObservableObject {
 
     init() {
         loadPendingAppInfos()
+        migrateLegacySettingsCashiersIfNeeded()
         reloadAll()
+    }
+
+    /// Di chuyển danh sách tên thu ngân cũ trong AppSettings (V3) sang bảng `cashiers` (V4) 1 lần duy nhất
+    private func migrateLegacySettingsCashiersIfNeeded() {
+        let existing = DatabaseManager.shared.fetchAllCashiers()
+        for rawName in settings.savedCashierNames {
+            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if !existing.contains(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                let isSafe = trimmed.vietnameseNormalized.contains("ket")
+                let c = Cashier(
+                    id: isSafe ? Cashier.safeDepositId : UUID().uuidString,
+                    name: trimmed,
+                    isSafeDeposit: isSafe,
+                    syncStatus: .pending,
+                    createdAt: Date(),
+                    updatedAt: Date()
+                )
+                DatabaseManager.shared.upsertCashier(c)
+            }
+        }
+    }
+
+    func reloadAll() {
+        cashiers = DatabaseManager.shared.fetchAllCashiers()
+        customers = DatabaseManager.shared.fetchAllCustomers()
+        customerPhotos = DatabaseManager.shared.fetchAllCustomerPhotos()
+        handoverBatches = DatabaseManager.shared.fetchAllHandoverBatches()
+        orders = DatabaseManager.shared.fetchAllOrders()
+        pendingDeletionCount = DatabaseManager.shared.fetchPendingDeletions().count
+    }
+
+    func updateSettings(_ newSettings: AppSettings) {
+        let syncConfigChanged =
+            settings.cloudSyncEnabled != newSettings.cloudSyncEnabled ||
+            settings.nightSyncEnabled != newSettings.nightSyncEnabled ||
+            settings.nightSyncHour != newSettings.nightSyncHour ||
+            settings.nightSyncMinute != newSettings.nightSyncMinute ||
+            settings.supabaseUrl != newSettings.supabaseUrl
+        settings = newSettings
+        settings.save()
+        if syncConfigChanged {
+            BackgroundSyncManager.shared.scheduleNightSync(settings: settings)
+        }
+    }
+
+    func showToast(_ message: String) {
+        toastMessage = message
+        Task {
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            if self.toastMessage == message {
+                self.toastMessage = nil
+            }
+        }
+    }
+
+    // MARK: - 1. Cashiers CRUD (FK1 handover_batches.cashier_id & FK7 orders.cashier_id)
+
+    var defaultSafeDepositCashier: Cashier {
+        if let found = cashiers.first(where: { $0.isSafeDeposit || $0.id == Cashier.safeDepositId }) {
+            return found
+        }
+        let fallback = Cashier.defaultSafeDeposit()
+        DatabaseManager.shared.upsertCashier(fallback)
+        reloadAll()
+        return fallback
+    }
+
+    func cashier(forId id: String?) -> Cashier? {
+        guard let id = id, !id.isEmpty else { return nil }
+        return cashiers.first { $0.id == id }
+    }
+
+    @discardableResult
+    func findOrCreateCashier(named rawName: String, isSafeDeposit: Bool = false) -> Cashier {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return defaultSafeDepositCashier }
+
+        if let existing = cashiers.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return existing
+        }
+        let isSafe = isSafeDeposit || trimmed.vietnameseNormalized == "dua ket"
+        let newCashier = Cashier(
+            id: isSafe ? Cashier.safeDepositId : UUID().uuidString,
+            name: trimmed,
+            isSafeDeposit: isSafe,
+            syncStatus: .pending,
+            createdAt: Date(),
+            updatedAt: Date()
+        )
+        DatabaseManager.shared.upsertCashier(newCashier)
+        reloadAll()
+        return cashiers.first(where: { $0.id == newCashier.id }) ?? newCashier
+    }
+
+    func saveCashier(_ cashier: Cashier) {
+        var updated = cashier
+        updated.name = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !updated.name.isEmpty else { return }
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertCashier(updated)
+        reloadAll()
+    }
+
+    @discardableResult
+    func deleteCashier(_ cashier: Cashier) -> Bool {
+        if cashier.isSafeDeposit || cashier.id == Cashier.safeDepositId {
+            showToast("Không thể xóa mục mặc định Đưa két")
+            return false
+        }
+        let ok = DatabaseManager.shared.deleteCashier(id: cashier.id)
+        if ok {
+            reloadAll()
+            showToast("Đã xóa \(cashier.name)")
+        } else {
+            showToast("Không thể xóa — đã có đợt nộp tiền gắn với \(cashier.name)")
+        }
+        return ok
+    }
+
+    // MARK: - 2. Customer Photos CRUD (FK2 customer_id & FK3 customer_phone)
+
+    func photos(for customer: Customer) -> [CustomerPhoto] {
+        let cleanPhone = customer.normalizedPhone
+        return customerPhotos
+            .filter { photo in
+                photo.customerId == customer.id ||
+                (!cleanPhone.isEmpty && photo.customerPhone?.normalizedVNPhone == cleanPhone)
+            }
+            .sorted {
+                if $0.sortOrder != $1.sortOrder { return $0.sortOrder < $1.sortOrder }
+                return $0.createdAt < $1.createdAt
+            }
+    }
+
+    @discardableResult
+    func addCustomerPhoto(image: UIImage, for customer: Customer) -> CustomerPhoto? {
+        guard let relPath = ImageStorageService.shared.saveImage(
+            image,
+            folder: .housePhotos,
+            fileName: "house_\(customer.id.prefix(8))_\(UUID().uuidString.prefix(6))",
+            maxDimension: 1400,
+            quality: 0.78
+        ) else {
+            return nil
+        }
+
+        let currentPhotos = photos(for: customer)
+        let nextOrder = (currentPhotos.map { $0.sortOrder }.max() ?? -1) + 1
+        let cleanPhone = customer.normalizedPhone
+        let photo = CustomerPhoto(
+            id: UUID().uuidString,
+            customerId: customer.id,
+            customerPhone: cleanPhone.isEmpty ? nil : cleanPhone,
+            localPath: relPath,
+            cloudUrl: nil,
+            sortOrder: nextOrder,
+            syncStatus: .pending,
+            createdAt: Date(),
+            updatedAt: Date()
+        )
+        DatabaseManager.shared.upsertCustomerPhoto(photo)
+        reloadAll()
+        return photo
+    }
+
+    func deleteCustomerPhoto(_ photo: CustomerPhoto) {
+        if let path = photo.localPath {
+            ImageStorageService.shared.deleteImage(relativePath: path)
+        }
+        DatabaseManager.shared.deleteCustomerPhoto(id: photo.id)
+        reloadAll()
+    }
+
+    // MARK: - 3. Handover Batches (FK1 cashier_id, FK6 orders.handover_batch_id, FK7 orders.cashier_id)
+
+    func batch(forId id: String?) -> HandoverBatch? {
+        guard let id = id, !id.isEmpty else { return nil }
+        return handoverBatches.first { $0.id == id }
+    }
+
+    func orders(inBatch batchId: String) -> [Order] {
+        orders.filter { $0.handoverBatchId == batchId }
+    }
+
+    func batches(on date: Date) -> [HandoverBatch] {
+        let cal = Calendar.current
+        return handoverBatches.filter { cal.isDate($0.handoverTime, inSameDayAs: date) }
+    }
+
+    /// Giao tiền cho thu ngân / Đưa két (1 hoặc nhiều đơn) -> Tạo bản ghi `HandoverBatch` + gắn đủ FK1, FK6, FK7!
+    @discardableResult
+    func handoverOrders(
+        orderIds: [String],
+        cashier: Cashier,
+        collageImage: UIImage? = nil,
+        note: String = "",
+        customTimestamp: Date = Date()
+    ) -> HandoverBatch? {
+        let targetOrders = orders.filter { orderIds.contains($0.id) }
+        guard !targetOrders.isEmpty else { return nil }
+
+        // Đảm bảo thu ngân tồn tại trong bảng `cashiers` trước khi gắn FK
+        let persistedCashier = cashiers.first(where: { $0.id == cashier.id })
+            ?? findOrCreateCashier(named: cashier.name, isSafeDeposit: cashier.isSafeDeposit)
+
+        let now = customTimestamp
+        let totalAmount = targetOrders.reduce(0) { $0 + $1.collectAmount }
+        let batchId = UUID().uuidString
+
+        var collagePath: String? = nil
+        if let img = collageImage {
+            collagePath = ImageStorageService.shared.saveImage(
+                img,
+                folder: .collages,
+                fileName: "collage_\(batchId.prefix(8))",
+                maxDimension: 2000,
+                quality: 0.82
+            )
+        }
+
+        let batch = HandoverBatch(
+            id: batchId,
+            cashierId: persistedCashier.id,
+            cashierName: persistedCashier.name,
+            totalAmount: totalAmount,
+            orderCount: targetOrders.count,
+            collageLocalPath: collagePath,
+            collageCloudUrl: nil,
+            handoverTime: now,
+            note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+            syncStatus: .pending,
+            createdAt: now,
+            updatedAt: now
+        )
+        DatabaseManager.shared.upsertHandoverBatch(batch)
+
+        for var order in targetOrders {
+            order.cashierId = persistedCashier.id
+            order.cashierName = persistedCashier.name
+            order.handoverBatchId = batch.id
+            order.handoverTime = now
+            order.status = .handedOver
+            order.updatedAt = now
+            order.syncStatus = .pending
+            DatabaseManager.shared.upsertOrder(order)
+        }
+
+        reloadAll()
+        showToast("Đã nộp \(persistedCashier.name) • \(totalAmount.vndFormatted) (\(now.shortTimeVN))")
+        return batch
+    }
+
+    /// Overload tiện lợi theo tên thu ngân (tự tìm hoặc tạo mới trong bảng `cashiers`)
+    @discardableResult
+    func handoverOrders(
+        orderIds: [String],
+        cashierName: String,
+        collageImage: UIImage? = nil,
+        note: String = "",
+        customTimestamp: Date = Date()
+    ) -> HandoverBatch? {
+        let cashier = findOrCreateCashier(named: cashierName)
+        return handoverOrders(
+            orderIds: orderIds,
+            cashier: cashier,
+            collageImage: collageImage,
+            note: note,
+            customTimestamp: customTimestamp
+        )
     }
 
     // MARK: - 48h Pending App Delivery Info Cache & Duplicate Pre-Check
@@ -118,17 +395,12 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// Đánh dấu / Bỏ đánh dấu "Không có Zalo" cho khách hàng (1 chạm, tự đồng bộ Cloud qua mảng tags)
+    /// Đánh dấu / Bỏ đánh dấu "Không có Zalo" bằng cột chuẩn `hasNoZalo`
     func toggleCustomerNoZalo(_ customer: Customer) {
         var updated = customer
-        if updated.hasNoZalo {
-            updated.tags.removeAll { $0 == Customer.noZaloTag }
-            showToast("Đã bỏ đánh dấu Không Zalo")
-        } else {
-            updated.tags.append(Customer.noZaloTag)
-            showToast("Đã đánh dấu Không có Zalo")
-        }
+        updated.hasNoZalo.toggle()
         saveCustomer(updated)
+        showToast(updated.hasNoZalo ? "Đã đánh dấu Không Zalo" : "Đã bật lại Zalo")
     }
 
     private func loadPendingAppInfos() {
@@ -164,7 +436,6 @@ final class AppStore: ObservableObject {
         let normInv = draft.invoiceCode.normalizedOVCode
         let last4 = draft.customerPhoneLast4.count == 4 ? draft.customerPhoneLast4 : draft.customerPhoneHint.phoneLast4
 
-        // Tránh lưu trùng cùng 1 thông tin App BHX
         pendingAppInfos.removeAll { existing in
             if !normInv.isEmpty && existing.invoiceCode == normInv { return true }
             if !draft.deliveryCode.isEmpty && existing.deliveryCode == draft.deliveryCode { return true }
@@ -224,55 +495,26 @@ final class AppStore: ObservableObject {
         persistPendingAppInfos()
     }
 
-    func reloadAll() {
-        orders = DatabaseManager.shared.fetchAllOrders()
-        customers = DatabaseManager.shared.fetchAllCustomers()
-        pendingDeletionCount = DatabaseManager.shared.fetchPendingDeletions().count
-    }
-
-    func updateSettings(_ newSettings: AppSettings) {
-        let syncConfigChanged =
-            settings.cloudSyncEnabled != newSettings.cloudSyncEnabled ||
-            settings.nightSyncEnabled != newSettings.nightSyncEnabled ||
-            settings.nightSyncHour != newSettings.nightSyncHour ||
-            settings.nightSyncMinute != newSettings.nightSyncMinute ||
-            settings.supabaseUrl != newSettings.supabaseUrl
-        settings = newSettings
-        settings.save()
-        if syncConfigChanged {
-            BackgroundSyncManager.shared.scheduleNightSync(settings: settings)
-        }
-    }
-
-    func showToast(_ message: String) {
-        toastMessage = message
-        Task {
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
-            if self.toastMessage == message {
-                self.toastMessage = nil
-            }
-        }
-    }
-
-    // MARK: - Pending Sync Count
+    // MARK: - Pending Sync Count & Cloud Cleanup (5 bảng)
 
     var pendingSyncCount: Int {
-        let pendingOrders = orders.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
-        let pendingCustomers = customers.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
-        return pendingOrders + pendingCustomers + pendingDeletionCount
+        let pCashiers = cashiers.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
+        let pCustomers = customers.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
+        let pPhotos = customerPhotos.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
+        let pBatches = handoverBatches.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
+        let pOrders = orders.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
+        return pCashiers + pCustomers + pPhotos + pBatches + pOrders + pendingDeletionCount
     }
 
-    /// Đánh dấu toàn bộ dữ liệu trên máy cần cập nhật lại lên Supabase (Force Re-sync)
     func forceResyncAll() async {
-        DatabaseManager.shared.markAllRecordsPendingSync()
+        DatabaseManager.shared.markAllRecordsPendingForResync()
         reloadAll()
         await syncNow(silentIfNotConfigured: false)
     }
 
-    /// Tải / Khôi phục dữ liệu từ Supabase về iPhone (Đồng bộ 2 chiều)
     func pullFromCloud() async {
         guard settings.isSupabaseConfigured else {
-            showToast("Chưa bật đồng bộ Supabase trong Cài đặt")
+            showToast("Chưa bật Supabase trong Cài đặt")
             return
         }
         guard !isSyncing else { return }
@@ -283,18 +525,18 @@ final class AppStore: ObservableObject {
         reloadAll()
 
         if let err = summary.errorMessage {
-            lastSyncMessage = "Lỗi tải từ Supabase: \(err)"
-            showToast("Tải dữ liệu từ Cloud bị lỗi")
+            lastSyncMessage = "Lỗi tải về: \(err)"
+            showToast("Lỗi tải dữ liệu từ Cloud")
         } else {
             var updated = settings
             updated.lastSyncDate = Date()
             updateSettings(updated)
-            lastSyncMessage = "Đã tải về \(summary.restoredOrders) đơn & \(summary.restoredCustomers) khách từ Supabase."
-            showToast(lastSyncMessage ?? "Khôi phục thành công!")
+            lastSyncMessage = "Tải về \(summary.restoredOrders) đơn, \(summary.restoredCustomers) khách, \(summary.restoredCustomerPhotos) ảnh, \(summary.restoredBatches) đợt nộp."
+            showToast("Đã tải \(summary.totalRestored) mục từ Cloud")
         }
     }
 
-    /// Tính số ảnh cục bộ có thể dọn an toàn (CHỈ các ảnh đã lên Supabase Cloud thành công)
+    /// Tính dung lượng ảnh cục bộ có thể dọn an toàn (CHỈ các ảnh đã lên Supabase Cloud)
     func cleanableSyncedImageStats(olderThanDays: Int) -> (fileCount: Int, totalBytes: Int64) {
         let cutoff = olderThanDays > 0
             ? (Calendar.current.date(byAdding: .day, value: -olderThanDays, to: Date()) ?? Date())
@@ -314,20 +556,25 @@ final class AppStore: ObservableObject {
             }
         }
 
-        for customer in customers where customer.syncStatus == .synced {
-            if olderThanDays > 0 && customer.updatedAt > cutoff { continue }
-            for (idx, localPath) in customer.houseImageLocalPaths.enumerated() where !localPath.isEmpty {
-                if idx < customer.houseImageCloudUrls.count && !customer.houseImageCloudUrls[idx].isEmpty {
-                    let sz = ImageStorageService.shared.fileSizeBytes(relativePath: localPath)
-                    if sz > 0 { count += 1; bytes += sz }
-                }
+        for photo in customerPhotos where photo.syncStatus == .synced && !(photo.cloudUrl ?? "").isEmpty {
+            if olderThanDays > 0 && photo.updatedAt > cutoff { continue }
+            if let local = photo.localPath, !local.isEmpty {
+                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
+                if sz > 0 { count += 1; bytes += sz }
+            }
+        }
+
+        for batch in handoverBatches where batch.syncStatus == .synced && !(batch.collageCloudUrl ?? "").isEmpty {
+            if olderThanDays > 0 && batch.handoverTime > cutoff { continue }
+            if let local = batch.collageLocalPath, !local.isEmpty {
+                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
+                if sz > 0 { count += 1; bytes += sz }
             }
         }
 
         return (count, bytes)
     }
 
-    /// Xóa file ảnh chiếm dung lượng trên iPhone cho các bản ghi ĐÃ LƯU AN TOÀN trên Supabase Cloud
     @discardableResult
     func cleanSyncedLocalImages(olderThanDays: Int) -> (deletedFiles: Int, freedBytes: Int64) {
         let cutoff = olderThanDays > 0
@@ -354,48 +601,58 @@ final class AppStore: ObservableObject {
                 changed = true
             }
             if changed {
-                // Giữ nguyên syncStatus = .synced để không ảnh hưởng cloud_image_url trên Supabase
                 DatabaseManager.shared.upsertOrder(order)
             }
         }
 
-        for var customer in customers where customer.syncStatus == .synced {
-            if olderThanDays > 0 && customer.updatedAt > cutoff { continue }
-            var changed = false
-            var newLocalPaths = customer.houseImageLocalPaths
-            for idx in 0..<newLocalPaths.count {
-                let path = newLocalPaths[idx]
-                if !path.isEmpty && idx < customer.houseImageCloudUrls.count && !customer.houseImageCloudUrls[idx].isEmpty {
-                    let sz = ImageStorageService.shared.fileSizeBytes(relativePath: path)
-                    ImageStorageService.shared.deleteImage(relativePath: path)
-                    newLocalPaths[idx] = ""
-                    if sz > 0 { deletedFiles += 1; freedBytes += sz }
-                    changed = true
-                }
+        for var photo in customerPhotos where photo.syncStatus == .synced && !(photo.cloudUrl ?? "").isEmpty {
+            if olderThanDays > 0 && photo.updatedAt > cutoff { continue }
+            if let local = photo.localPath, !local.isEmpty {
+                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
+                ImageStorageService.shared.deleteImage(relativePath: local)
+                photo.localPath = nil
+                if sz > 0 { deletedFiles += 1; freedBytes += sz }
+                DatabaseManager.shared.upsertCustomerPhoto(photo)
             }
-            if changed {
-                customer.houseImageLocalPaths = newLocalPaths.allSatisfy({ $0.isEmpty }) ? [] : newLocalPaths
-                DatabaseManager.shared.upsertCustomer(customer)
+        }
+
+        for var batch in handoverBatches where batch.syncStatus == .synced && !(batch.collageCloudUrl ?? "").isEmpty {
+            if olderThanDays > 0 && batch.handoverTime > cutoff { continue }
+            if let local = batch.collageLocalPath, !local.isEmpty {
+                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
+                ImageStorageService.shared.deleteImage(relativePath: local)
+                batch.collageLocalPath = nil
+                if sz > 0 { deletedFiles += 1; freedBytes += sz }
+                DatabaseManager.shared.upsertHandoverBatch(batch)
             }
         }
 
         reloadAll()
         if deletedFiles > 0 {
-            showToast("Đã giải phóng \(ImageStorageService.formatBytes(freedBytes)) (\(deletedFiles) ảnh) — ảnh gốc vẫn còn trên Cloud!")
+            showToast("Đã giải phóng \(ImageStorageService.formatBytes(freedBytes)) (\(deletedFiles) ảnh)")
         } else {
-            showToast("Không có ảnh đã lên Cloud nào cần dọn.")
+            showToast("Không có ảnh đã lên Cloud cần dọn")
         }
         return (deletedFiles, freedBytes)
     }
 
-    // MARK: - Customer Lookup & Matching
+    // MARK: - 4. Customer Lookup, Strict Phone FK & CRUD
 
     func customer(forId id: String?) -> Customer? {
         guard let id = id, !id.isEmpty else { return nil }
         return customers.first { $0.id == id }
     }
 
-    /// Tìm khách hàng theo SĐT đủ 10 số, hoặc theo 4 số cuối + tên gợi ý trên bill giấy (VD: A/C Tuyết ***6677)
+    /// Tra cứu đúng 1 khách hàng của đơn qua FK4 (`customerPhone`), dự phòng FK5 (`customerId`)
+    func customer(forOrder order: Order) -> Customer? {
+        if let fkPhone = order.customerPhone?.normalizedVNPhone, !fkPhone.isEmpty {
+            if let byPhone = customers.first(where: { $0.normalizedPhone == fkPhone }) {
+                return byPhone
+            }
+        }
+        return customer(forId: order.customerId)
+    }
+
     func findMatchingCustomer(phone: String, last4: String, nameHint: String) -> Customer? {
         let cleanPhone = phone.normalizedVNPhone
         if cleanPhone.count >= 9 {
@@ -425,8 +682,7 @@ final class AppStore: ObservableObject {
         return candidates.first
     }
 
-    /// Liên kết khách hàng hiện có theo SĐT — CHỈ cập nhật nếu thiếu thông tin, CHỈ tạo mới khi SĐT chưa tồn tại!
-    /// Nếu khách hàng đã lưu và thông tin không khác/không thiếu -> KHÔNG tạo mới, KHÔNG ghi DB thừa, chỉ trả về để liên kết.
+    /// Liên kết khách hàng hiện có theo SĐT — KHÔNG tạo mới / KHÔNG ghi thừa nếu dữ liệu đã đủ & không đổi!
     @discardableResult
     func upsertCustomerFromOrderInfo(
         name: String,
@@ -453,7 +709,7 @@ final class AppStore: ObservableObject {
                 existing.updatedAt = Date()
                 existing.syncStatus = .pending
                 saveCustomer(existing)
-                return (existing, .updated)
+                return (customers.first(where: { $0.id == existing.id }) ?? existing, .updated)
             }
             return (existing, .linkedUnchanged)
         } else {
@@ -467,11 +723,10 @@ final class AppStore: ObservableObject {
                 updatedAt: Date()
             )
             saveCustomer(newCustomer)
-            return (newCustomer, .created)
+            return (customers.first(where: { $0.id == newCustomer.id }) ?? newCustomer, .created)
         }
     }
 
-    /// Kiểm tra xem SĐT đã thuộc về khách hàng khác chưa (Mỗi SĐT chỉ được có 1 tên khách hàng duy nhất)
     func findDuplicatePhoneCustomer(phone: String, excludingId: String? = nil) -> Customer? {
         let cleanPhone = phone.normalizedVNPhone
         guard !cleanPhone.isEmpty else { return nil }
@@ -480,54 +735,61 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func saveCustomer(_ customer: Customer) {
+    /// Lưu khách hàng và trả về bản ghi chính thức sau khi áp dụng quy tắc UNIQUE `phone` (gộp nếu trùng SĐT)
+    @discardableResult
+    func saveCustomer(_ customer: Customer) -> Customer {
         var updated = customer
         updated.phone = updated.phone.normalizedVNPhone
         if updated.zaloLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !updated.phone.isEmpty {
             updated.zaloLink = "https://zalo.me/\(updated.phone)"
         }
 
-        // Ràng buộc nghiệp vụ: Mỗi SĐT chỉ có duy nhất 1 khách hàng (1 tên duy nhất)
+        // Ràng buộc nghiệp vụ: 1 SĐT = 1 Khách hàng duy nhất -> gộp + chuyển toàn bộ đơn & ảnh nhà sang chủ SĐT
         if !updated.phone.isEmpty,
            var existing = findDuplicatePhoneCustomer(phone: updated.phone, excludingId: updated.id) {
-            // Gộp thông tin bổ sung vào khách hàng chuẩn của SĐT đó, KHÔNG tạo thêm bản ghi trùng SĐT
             if existing.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !updated.name.isEmpty {
                 existing.name = updated.name
             }
             if existing.address.isEmpty && !updated.address.isEmpty { existing.address = updated.address }
             if existing.zaloName.isEmpty && !updated.zaloName.isEmpty { existing.zaloName = updated.zaloName }
+            if updated.hasNoZalo { existing.hasNoZalo = true }
             if existing.latitude == nil, let lat = updated.latitude, let lng = updated.longitude {
                 existing.latitude = lat
                 existing.longitude = lng
             }
+            if existing.mapUrl.isEmpty && !updated.mapUrl.isEmpty { existing.mapUrl = updated.mapUrl }
             if !updated.note.isEmpty && existing.note.isEmpty {
                 existing.note = updated.note
                 existing.severity = updated.severity
                 existing.aiWarningSummary = updated.aiWarningSummary
             }
+            if existing.loyaltyBarcode.isEmpty && !updated.loyaltyBarcode.isEmpty {
+                existing.loyaltyBarcode = updated.loyaltyBarcode
+                existing.loyaltyBarcodeFormat = updated.loyaltyBarcodeFormat
+            }
             for tag in updated.tags where !existing.tags.contains(tag) {
                 existing.tags.append(tag)
-            }
-            for path in updated.houseImageLocalPaths where !existing.houseImageLocalPaths.contains(path) {
-                existing.houseImageLocalPaths.append(path)
             }
             existing.updatedAt = Date()
             existing.syncStatus = .pending
             DatabaseManager.shared.upsertCustomer(existing)
-            DatabaseManager.shared.relinkOrders(fromCustomerId: updated.id, toCustomerId: existing.id)
+            DatabaseManager.shared.relinkCustomerChildren(
+                fromCustomerId: updated.id,
+                toCustomerId: existing.id,
+                toPhone: existing.normalizedPhone.isEmpty ? nil : existing.normalizedPhone
+            )
             reloadAll()
             linkUnlinkedOrders(for: existing)
-            showToast("SĐT \(updated.phone) đã thuộc về \(existing.name) — đã tự gộp thông tin!")
-            return
+            showToast("Đã gộp vào \(existing.name) (\(existing.phone))")
+            return customers.first(where: { $0.id == existing.id }) ?? existing
         }
 
         updated.updatedAt = Date()
         updated.syncStatus = .pending
         DatabaseManager.shared.upsertCustomer(updated)
         reloadAll()
-
-        // Tự động liên kết các đơn cũ có trùng SĐT hoặc 4 số cuối chưa có customerId
         linkUnlinkedOrders(for: updated)
+        return customers.first(where: { $0.id == updated.id }) ?? updated
     }
 
     private func linkUnlinkedOrders(for customer: Customer) {
@@ -536,12 +798,15 @@ final class AppStore: ObservableObject {
         guard !phone.isEmpty else { return }
 
         var anyChanged = false
-        for var order in orders where order.customerId == nil {
+        for var order in orders where (order.customerId == nil || order.customerPhone == nil) {
             let phoneMatch = (!order.customerPhoneHint.isEmpty && order.customerPhoneHint.normalizedVNPhone == phone)
-            let last4Match = (order.customerPhoneLast4 == last4 && last4.count == 4)
-            if phoneMatch || last4Match {
+            let idMatch = (order.customerId == customer.id)
+            let last4Match = (order.customerId == nil && order.customerPhoneLast4 == last4 && last4.count == 4)
+            if phoneMatch || idMatch || last4Match {
                 order.customerId = customer.id
+                order.customerPhone = phone
                 if order.customerPhoneHint.isEmpty { order.customerPhoneHint = phone }
+                if order.customerPhoneLast4.isEmpty { order.customerPhoneLast4 = last4 }
                 if order.deliveryAddress.isEmpty && !customer.address.isEmpty {
                     order.deliveryAddress = customer.address
                 }
@@ -557,9 +822,12 @@ final class AppStore: ObservableObject {
     }
 
     func deleteCustomer(_ customer: Customer) {
-        for path in customer.houseImageLocalPaths {
-            ImageStorageService.shared.deleteImage(relativePath: path)
+        for photo in photos(for: customer) {
+            if let path = photo.localPath {
+                ImageStorageService.shared.deleteImage(relativePath: path)
+            }
         }
+        // DatabaseManager tự ON DELETE CASCADE xóa customer_photos + SET NULL trên orders + enqueueDeletion!
         DatabaseManager.shared.deleteCustomer(id: customer.id)
         reloadAll()
     }
@@ -568,6 +836,7 @@ final class AppStore: ObservableObject {
         let cleanPhone = customer.normalizedPhone
         let last4 = customer.phoneLast4
         return orders.filter { order in
+            if !cleanPhone.isEmpty && order.customerPhone?.normalizedVNPhone == cleanPhone { return true }
             if order.customerId == customer.id { return true }
             if !cleanPhone.isEmpty && order.customerPhoneHint.normalizedVNPhone == cleanPhone { return true }
             if last4.count == 4 && order.customerPhoneLast4 == last4 && !order.customerNameHint.isEmpty {
@@ -582,9 +851,8 @@ final class AppStore: ObservableObject {
         }
     }
 
-    // MARK: - Order CRUD & Cashier Handover
+    // MARK: - 5. Order CRUD (FK4 customer_phone, FK5 customer_id, FK6 handover_batch_id, FK7 cashier_id)
 
-    /// Kiểm tra trùng Mã hóa đơn (Số CT OV...) — Không cho phép 2 đơn có cùng mã hóa đơn
     func findDuplicateInvoiceOrder(invoiceCode: String, excludingId: String? = nil) -> Order? {
         let norm = invoiceCode.normalizedOVCode
         guard !norm.isEmpty else { return nil }
@@ -596,33 +864,68 @@ final class AppStore: ObservableObject {
         updated.invoiceCode = updated.invoiceCode.normalizedOVCode
         if !updated.invoiceCode.isEmpty,
            let dup = findDuplicateInvoiceOrder(invoiceCode: updated.invoiceCode, excludingId: updated.id) {
-            showToast("Mã hóa đơn \(dup.invoiceCode) đã tồn tại — không thể lưu trùng!")
+            showToast("Trùng mã \(dup.invoiceCode) — không thể lưu")
             return
         }
         updated.customerPhoneHint = updated.customerPhoneHint.normalizedVNPhone
-        if updated.customerPhoneLast4.isEmpty && !updated.customerPhoneHint.isEmpty {
+        if !updated.customerPhoneHint.isEmpty {
             updated.customerPhoneLast4 = updated.customerPhoneHint.phoneLast4
         }
         updated.receiverPhone = updated.receiverPhone.normalizedVNPhone
         updated.updatedAt = Date()
         updated.syncStatus = .pending
 
-        // Liên kết khách hàng nếu có SĐT đầy đủ (không tạo mới nếu đã lưu trùng thông tin)
-        if updated.customerId == nil && updated.customerPhoneHint.count >= 9 {
+        // FK7: Đảm bảo cashierId hợp lệ nếu có cashierName
+        let trimmedCashier = updated.cashierName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCashier.isEmpty {
+            if updated.cashierId == nil || cashier(forId: updated.cashierId) == nil {
+                let c = findOrCreateCashier(named: trimmedCashier)
+                updated.cashierId = c.id
+                updated.cashierName = c.name
+            }
+        } else {
+            updated.cashierId = nil
+        }
+
+        // FK4 + FK5: Mỗi đơn chỉ thuộc về DUY NHẤT 1 khách hàng qua SĐT (`customerPhone -> customers.phone`)
+        // Khi điền hoặc sửa SĐT trong đơn -> tự động liên kết/cập nhật/tạo khách hàng!
+        if updated.customerPhoneHint.count >= 9 {
             if let linked = upsertCustomerFromOrderInfo(
                 name: updated.customerNameHint,
                 phone: updated.customerPhoneHint,
                 address: updated.deliveryAddress
             ) {
                 updated.customerId = linked.customer.id
+                updated.customerPhone = linked.customer.normalizedPhone.isEmpty ? nil : linked.customer.normalizedPhone
+                if !linked.customer.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    updated.customerNameHint = linked.customer.name
+                }
+                if updated.deliveryAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !linked.customer.address.isEmpty {
+                    updated.deliveryAddress = linked.customer.address
+                }
             }
-        } else if updated.customerId == nil {
-            if let matched = findMatchingCustomer(
+        } else {
+            if let existingById = customer(forId: updated.customerId) {
+                let p = existingById.normalizedPhone
+                updated.customerPhone = p.isEmpty ? nil : p
+                if updated.customerPhoneHint.isEmpty && !p.isEmpty {
+                    updated.customerPhoneHint = p
+                    updated.customerPhoneLast4 = p.phoneLast4
+                }
+            } else if let matched = findMatchingCustomer(
                 phone: updated.customerPhoneHint,
                 last4: updated.customerPhoneLast4,
                 nameHint: updated.customerNameHint
             ) {
                 updated.customerId = matched.id
+                let p = matched.normalizedPhone
+                updated.customerPhone = p.isEmpty ? nil : p
+                if !p.isEmpty {
+                    updated.customerPhoneHint = p
+                    updated.customerPhoneLast4 = p.phoneLast4
+                }
+            } else {
+                updated.customerPhone = nil
             }
         }
 
@@ -636,35 +939,6 @@ final class AppStore: ObservableObject {
         reloadAll()
     }
 
-    /// Giao tiền cho thu ngân (hỗ trợ 1 đơn lẻ hoặc nhiều đơn nộp gộp cùng lúc)
-    /// Tự động khóa thời gian giao tiền = đúng thời điểm cập nhật tên thu ngân!
-    func handoverOrders(orderIds: [String], cashierName: String, customTimestamp: Date = Date()) {
-        let trimmedCashier = cashierName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedCashier.isEmpty else { return }
-
-        // Lưu tên thu ngân vào danh sách gợi ý 1 chạm
-        if !settings.savedCashierNames.contains(where: { $0.caseInsensitiveCompare(trimmedCashier) == .orderedSame }) {
-            var newSettings = settings
-            newSettings.savedCashierNames.insert(trimmedCashier, at: 0)
-            updateSettings(newSettings)
-        }
-
-        let now = customTimestamp
-        for id in orderIds {
-            if var order = orders.first(where: { $0.id == id }) {
-                order.cashierName = trimmedCashier
-                order.handoverTime = now
-                order.status = .handedOver
-                order.updatedAt = now
-                order.syncStatus = .pending
-                DatabaseManager.shared.upsertOrder(order)
-            }
-        }
-        reloadAll()
-        showToast("Đã ghi nhận giao tiền cho \(trimmedCashier) lúc \(now.shortTimeVN)")
-    }
-
-    /// Hủy / Hoàn đơn về siêu thị
     func cancelOrder(_ order: Order, reason: String = "") {
         var updated = order
         updated.status = .cancelled
@@ -687,7 +961,6 @@ final class AppStore: ObservableObject {
         var drafts: [DraftScannedOrder] = []
 
         for item in analysis.items {
-            // Tách chuỗi Mã OV nếu có dạng OV214355611103957_SOOL_127154490310
             var invCode = (item.invoiceCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             var delCode = (item.deliveryCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -700,8 +973,7 @@ final class AppStore: ObservableObject {
             }
             invCode = invCode.normalizedOVCode
 
-            // QUY TẮC BẮT BUỘC: Hóa đơn giấy phải có Số CT bắt đầu bằng OV và đủ 17 ký tự (OV + 15 chữ số)
-            // Nếu không đủ ký tự hoặc không bắt đầu bằng OV -> KHÔNG phải hóa đơn hợp lệ, tự động loại bỏ!
+            // QUY TẮC BẮT BUỘC: Hóa đơn giấy phải có Số CT bắt đầu bằng OV và đủ 17 ký tự
             if analysis.sourceType == .receiptPhoto && !invCode.isValidBHXInvoiceCode {
                 continue
             }
@@ -719,7 +991,6 @@ final class AppStore: ObservableObject {
             let transferAmt = item.transferAmount ?? 0
             let rawPM = (item.paymentMethod ?? "").vietnameseNormalized
 
-            // Nhận diện 3 lớp cho đơn Chuyển khoản cho siêu thị (tránh nhầm sang Tiền mặt COD)
             let isBankTransferStore: Bool = {
                 if rawPM.contains("chuyen") || rawPM.contains("transfer") || rawPM.contains("ck") {
                     return true
@@ -743,15 +1014,7 @@ final class AppStore: ObservableObject {
                 collectAmt = totalAmt
             }
 
-            let paymentMethod: PaymentMethod
-            if isBankTransferStore && collectAmt == 0 {
-                paymentMethod = .bankTransferStore
-            } else if isBankTransferStore && transferAmt > 0 && collectAmt == 0 {
-                paymentMethod = .bankTransferStore
-            } else {
-                paymentMethod = .cash
-            }
-
+            let paymentMethod: PaymentMethod = (isBankTransferStore && collectAmt == 0) ? .bankTransferStore : .cash
             let autoStatus = Order.defaultStatus(
                 orderType: orderType,
                 paymentMethod: paymentMethod,
@@ -762,10 +1025,8 @@ final class AppStore: ObservableObject {
             let cleanPhone = (item.customerPhone ?? "").normalizedVNPhone
             let last4 = (item.customerPhoneLast4?.filter({ $0.isNumber })).flatMap({ $0.count == 4 ? $0 : nil })
                 ?? (cleanPhone.count >= 4 ? cleanPhone.phoneLast4 : "")
-
             let custName = (item.customerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
-            // Cắt & xoay thẳng đứng nếu là hóa đơn giấy (tái sử dụng ngay ảnh đã tách ở luồng nền nếu có!)
             let cropped: UIImage?
             if analysis.sourceType == .receiptPhoto {
                 if let alreadyCropped = preCroppedImage {
@@ -783,7 +1044,6 @@ final class AppStore: ObservableObject {
                 cropped = nil
             }
 
-            // Tìm đơn có sẵn để tự động so sánh & ghép thông tin (theo đúng quy tắc: trùng Mã OV hoặc trùng 4 số cuối + bắt ngoại lệ)
             let (matchedOrder, reason, matchException) = findExistingOrderToMerge(
                 sourceType: analysis.sourceType,
                 invoiceCode: invCode,
@@ -794,7 +1054,6 @@ final class AppStore: ObservableObject {
                 deliveryTime: parsedDate
             )
 
-            // Kiểm tra chặn trùng mã hóa đơn: nếu Số CT OV đã tồn tại & đã có ảnh bill -> khóa cứng không cho lưu trùng!
             var dupWarning: String? = nil
             var isDupBlocked = false
             if let existing = matchedOrder,
@@ -802,11 +1061,10 @@ final class AppStore: ObservableObject {
                !invCode.isEmpty,
                existing.invoiceCode.normalizedOVCode == invCode,
                (existing.localImagePath != nil || !(existing.cloudImageUrl ?? "").isEmpty) {
-                dupWarning = "Mã hóa đơn \(invCode) đã tồn tại — không được lưu trùng!"
+                dupWarning = "Trùng \(invCode) — không lưu trùng"
                 isDupBlocked = true
             }
 
-            // Nếu là hóa đơn giấy mới -> tự kiểm tra bộ đệm 48h xem có thông tin Ảnh App BHX gửi trước đó không!
             var resolvedDelCode = delCode
             var resolvedSlot = item.deliverySlot ?? ""
             var resolvedCustName = custName
@@ -822,9 +1080,8 @@ final class AppStore: ObservableObject {
 
             if analysis.sourceType == .receiptPhoto && !isDupBlocked && matchedOrder == nil,
                let pendingInfo = findMatchingPendingAppInfo(invoiceCode: invCode, phoneLast4: last4, nameHint: custName) {
-                // Không ghép nếu cả 2 đều có Mã OV nhưng khác nhau!
                 if !pendingInfo.invoiceCode.isEmpty && !invCode.isEmpty && pendingInfo.invoiceCode != invCode {
-                    exceptionNote = "Ngoại lệ: Trùng •••\(last4) nhưng khác Mã OV (\(pendingInfo.invoiceCode))"
+                    exceptionNote = "Trùng •••\(last4) nhưng khác Mã OV (\(pendingInfo.invoiceCode))"
                 } else {
                     matchedPendingInfoId = pendingInfo.id
                     if resolvedDelCode.isEmpty { resolvedDelCode = pendingInfo.deliveryCode }
@@ -838,15 +1095,14 @@ final class AppStore: ObservableObject {
                     if !pendingInfo.note.isEmpty {
                         resolvedNote = resolvedNote.isEmpty ? pendingInfo.note : "\(resolvedNote)\n\(pendingInfo.note)"
                     }
-                    finalMatchReason = "Tự ghép từ ảnh App BHX trước đó"
+                    finalMatchReason = "Ghép từ ảnh App trước đó"
                     if !invCode.isEmpty && pendingInfo.invoiceCode == invCode &&
                         last4.count == 4 && pendingInfo.customerPhoneLast4.count == 4 && last4 != pendingInfo.customerPhoneLast4 {
-                        exceptionNote = "Ngoại lệ: Trùng Mã OV nhưng SĐT App khác •••\(last4) trên bill"
+                        exceptionNote = "Trùng OV nhưng SĐT App khác •••\(last4)"
                     }
                 }
             }
 
-            // Tìm khách hàng cũ trong danh bạ để liên kết & kiểm tra ngoại lệ lệch tên
             let matchedCustomer = findMatchingCustomer(phone: resolvedPhone, last4: resolvedLast4, nameHint: resolvedCustName)
             if let existingCust = matchedCustomer,
                !resolvedPhone.isEmpty,
@@ -856,7 +1112,7 @@ final class AppStore: ObservableObject {
                 let nExist = existingCust.name.vietnameseNormalized
                 let nNew = resolvedCustName.vietnameseNormalized.replacingOccurrences(of: "a/c ", with: "")
                 if !nExist.contains(nNew) && !nNew.contains(nExist) {
-                    exceptionNote = exceptionNote ?? "Ngoại lệ: SĐT đã lưu tên '\(existingCust.name)' (ảnh ghi '\(resolvedCustName)')"
+                    exceptionNote = exceptionNote ?? "SĐT đã lưu '\(existingCust.name)' ≠ '\(resolvedCustName)'"
                 }
             }
 
@@ -901,9 +1157,6 @@ final class AppStore: ObservableObject {
         return drafts
     }
 
-    /// Tự động ghép chéo các đơn trong CÙNG MỘT LÔ (Bill giấy <-> Ảnh App BHX)
-    /// Quy tắc chuẩn: Trùng Mã OV (ưu tiên 1) HOẶC Trùng 4 số cuối SĐT (khi 1 bên không có Mã OV).
-    /// Mọi trường hợp ngoại lệ (trùng 4 số cuối nhưng khác Mã OV, trùng Mã OV nhưng khác 4 số cuối, nhiều đơn cùng 4 số cuối, ảnh App không khớp đơn nào) đều được gắn `exceptionWarning`!
     func mergeDraftsWithinBatch(_ incoming: [DraftScannedOrder]) -> [DraftScannedOrder] {
         var result: [DraftScannedOrder] = []
 
@@ -911,7 +1164,6 @@ final class AppStore: ObservableObject {
             let draftOV = draft.invoiceCode.normalizedOVCode
             let draftLast4 = draft.customerPhoneLast4
 
-            // 1. Ưu tiên khớp chính xác Mã OV
             var matchedIndex: Int? = nil
             var matchByOV = false
             var conflictingOVFound = false
@@ -926,7 +1178,6 @@ final class AppStore: ObservableObject {
                 if matchedIndex != nil { matchByOV = true }
             }
 
-            // 2. Nếu chưa khớp OV -> thử khớp Mã ĐGH
             if matchedIndex == nil && !draft.deliveryCode.isEmpty {
                 matchedIndex = result.firstIndex { existing in
                     existing.sourceType != draft.sourceType &&
@@ -935,7 +1186,6 @@ final class AppStore: ObservableObject {
                 }
             }
 
-            // 3. Nếu chưa khớp -> thử khớp 4 số cuối SĐT (CHỈ khi KHÔNG có xung đột khác Mã OV!)
             if matchedIndex == nil && draftLast4.count == 4 {
                 var last4Candidates: [Int] = []
                 for (idx, existing) in result.enumerated() {
@@ -943,7 +1193,6 @@ final class AppStore: ObservableObject {
                           existing.customerPhoneLast4 == draftLast4 else { continue }
                     let existOV = existing.invoiceCode.normalizedOVCode
                     if !existOV.isEmpty && !draftOV.isEmpty && existOV != draftOV {
-                        // NGOẠI LỆ: Trùng 4 số cuối nhưng KHÁC Mã OV -> TUYỆT ĐỐI KHÔNG ghép nhầm!
                         conflictingOVFound = true
                         continue
                     }
@@ -990,17 +1239,16 @@ final class AppStore: ObservableObject {
                     merged.matchedCustomerId = cid
                 }
                 merged.matchReason = matchByOV
-                    ? "Khớp Mã OV (Bill + App BHX)"
-                    : "Khớp •••\(merged.customerPhoneLast4) (Bill + App BHX)"
+                    ? "Khớp OV"
+                    : "Khớp •••\(merged.customerPhoneLast4)"
 
-                // Gắn thông báo ngoại lệ nếu có bất thường khi ghép
                 if matchByOV &&
                     receiptPart.customerPhoneLast4.count == 4 &&
                     appPart.customerPhoneLast4.count == 4 &&
                     receiptPart.customerPhoneLast4 != appPart.customerPhoneLast4 {
-                    merged.exceptionWarning = "Ngoại lệ: Trùng Mã OV nhưng khác 4 số cuối (\(receiptPart.customerPhoneLast4) ≠ \(appPart.customerPhoneLast4))"
+                    merged.exceptionWarning = "Trùng OV nhưng khác 4 số cuối (\(receiptPart.customerPhoneLast4) ≠ \(appPart.customerPhoneLast4))"
                 } else if ambiguousLast4Count > 1 {
-                    merged.exceptionWarning = "Ngoại lệ: Có \(ambiguousLast4Count) đơn trùng •••\(draftLast4) — kiểm tra ghép đúng đơn"
+                    merged.exceptionWarning = "\(ambiguousLast4Count) đơn cùng •••\(draftLast4) — kiểm tra lại"
                 } else {
                     merged.exceptionWarning = appPart.exceptionWarning ?? receiptPart.exceptionWarning
                 }
@@ -1008,18 +1256,17 @@ final class AppStore: ObservableObject {
             } else {
                 var unmatched = draft
                 if conflictingOVFound {
-                    unmatched.exceptionWarning = "Ngoại lệ: Trùng •••\(draftLast4) nhưng khác Mã OV nên không tự ghép"
+                    unmatched.exceptionWarning = "Trùng •••\(draftLast4) nhưng khác Mã OV"
                 }
                 result.append(unmatched)
             }
         }
 
-        // Kiểm tra ngoại lệ: ảnh App BHX không khớp được với bất kỳ hóa đơn nào (cả trong lô lẫn trong DB)
         for i in result.indices {
             if result[i].sourceType == .appScreenshot &&
                 result[i].matchedExistingOrderId == nil &&
                 result[i].exceptionWarning == nil {
-                result[i].exceptionWarning = "Ngoại lệ: Không khớp Mã OV hoặc 4 số cuối đơn nào"
+                result[i].exceptionWarning = "Chưa khớp Mã OV hoặc •••4 số đơn nào"
             }
         }
 
@@ -1035,26 +1282,23 @@ final class AppStore: ObservableObject {
         collectAmount: Int,
         deliveryTime: Date
     ) -> (order: Order?, reason: String?, exception: String?) {
-        // Ưu tiên 1: Khớp chính xác Số CT (OV...)
         if !invoiceCode.isEmpty {
             if let exact = orders.first(where: { $0.invoiceCode.normalizedOVCode == invoiceCode }) {
                 var exc: String? = nil
                 let existingLast4 = exact.customerPhoneLast4.count == 4 ? exact.customerPhoneLast4 : exact.customerPhoneHint.phoneLast4
                 if phoneLast4.count == 4 && existingLast4.count == 4 && phoneLast4 != existingLast4 {
-                    exc = "Ngoại lệ: Trùng Mã OV nhưng khác 4 số cuối (\(existingLast4) ≠ \(phoneLast4))"
+                    exc = "Trùng OV nhưng khác 4 số cuối (\(existingLast4) ≠ \(phoneLast4))"
                 }
-                return (exact, "Khớp Mã OV \(invoiceCode)", exc)
+                return (exact, "Khớp OV", exc)
             }
         }
 
-        // Ưu tiên 2: Khớp chính xác Mã đơn giao hàng
         if !deliveryCode.isEmpty {
             if let exact = orders.first(where: { $0.deliveryCode == deliveryCode }) {
-                return (exact, "Khớp Mã ĐGH \(deliveryCode)", nil)
+                return (exact, "Khớp ĐGH", nil)
             }
         }
 
-        // Ưu tiên 3: Khớp 4 số cuối SĐT trong vòng 48h (KHÔNG ghép nếu cả 2 có Mã OV khác nhau!)
         if phoneLast4.count == 4 {
             var conflictingOV = false
             let candidates = orders.filter { order in
@@ -1085,25 +1329,19 @@ final class AppStore: ObservableObject {
                 }
                 return false
             }) ?? candidates.first {
-                let exc = candidates.count > 1
-                    ? "Ngoại lệ: Có \(candidates.count) đơn trùng •••\(phoneLast4) — kiểm tra lại"
-                    : nil
-                return (best, "Khớp 4 số cuối •••\(phoneLast4)", exc)
+                let exc = candidates.count > 1 ? "\(candidates.count) đơn trùng •••\(phoneLast4)" : nil
+                return (best, "Khớp •••\(phoneLast4)", exc)
             }
 
             if conflictingOV {
-                return (nil, nil, "Ngoại lệ: Trùng •••\(phoneLast4) nhưng khác Mã OV đơn đã lưu")
+                return (nil, nil, "Trùng •••\(phoneLast4) nhưng khác Mã OV")
             }
         }
 
         return (nil, nil, nil)
     }
 
-    /// Lưu tất cả đơn/thông tin đã chọn:
-    /// - Ảnh hóa đơn giấy (receiptPhoto) có mã OV hợp lệ: tạo đơn mới hoặc gộp ảnh + tiền vào đơn có sẵn
-    /// - Ảnh chụp màn hình App BHX (appScreenshot): CHỈ lấy thông tin giao hàng (gộp vào đơn đã có & lưu/cập nhật khách hàng), TUYỆT ĐỐI KHÔNG tạo đơn mới!
     func commitReviewDrafts(_ drafts: [DraftScannedOrder], originalImage: UIImage) -> (savedNew: Int, merged: Int, savedCustomersOnly: Int) {
-        // Không bao giờ lưu các đơn trùng mã OV hoặc hóa đơn giấy thiếu mã OV hợp lệ
         let selected = drafts.filter { d in
             guard d.isSelected && !d.isDuplicateBlocked else { return false }
             if d.sourceType == .receiptPhoto && !d.invoiceCode.isValidBHXInvoiceCode {
@@ -1134,13 +1372,10 @@ final class AppStore: ObservableObject {
         for draft in selected {
             let normInv = draft.invoiceCode.normalizedOVCode
             if !normInv.isEmpty && draft.sourceType == .receiptPhoto {
-                if seenInvoiceCodesInCommit.contains(normInv) {
-                    continue
-                }
+                if seenInvoiceCodesInCommit.contains(normInv) { continue }
                 seenInvoiceCodesInCommit.insert(normInv)
             }
 
-            // Lưu ảnh hóa đơn giấy: LUÔN cắt background & xoay thẳng đứng trước khi lưu!
             var savedReceiptPath: String? = nil
             if draft.sourceType == .receiptPhoto {
                 let fallbackOrig = draft.sourceOriginalImage ?? originalImage
@@ -1157,8 +1392,10 @@ final class AppStore: ObservableObject {
                 )
             }
 
-            // Liên kết khách hàng hiện có (CHỈ cập nhật nếu thiếu thông tin, CHỈ tạo mới khi chưa có SĐT!)
             var resolvedCustomerId = draft.matchedCustomerId
+            var resolvedCustomerPhone: String? = customer(forId: draft.matchedCustomerId).flatMap {
+                $0.normalizedPhone.isEmpty ? nil : $0.normalizedPhone
+            }
             var updatedCustomerFromApp = false
             if draft.customerPhoneHint.count >= 9 {
                 if let res = upsertCustomerFromOrderInfo(
@@ -1167,6 +1404,8 @@ final class AppStore: ObservableObject {
                     address: draft.deliveryAddress
                 ) {
                     resolvedCustomerId = res.customer.id
+                    let p = res.customer.normalizedPhone
+                    resolvedCustomerPhone = p.isEmpty ? nil : p
                     updatedCustomerFromApp = (res.outcome == .created || res.outcome == .updated)
                 }
             }
@@ -1174,7 +1413,6 @@ final class AppStore: ObservableObject {
             if draft.mergeWithExisting,
                let existingId = draft.matchedExistingOrderId,
                var existing = orders.first(where: { $0.id == existingId }) {
-                // SMART MERGE: Kết hợp tinh hoa từ cả 2 nguồn mà không mất dữ liệu
                 if !draft.invoiceCode.isEmpty { existing.invoiceCode = draft.invoiceCode.normalizedOVCode }
                 if !draft.deliveryCode.isEmpty { existing.deliveryCode = draft.deliveryCode }
                 if !draft.deliverySlot.isEmpty { existing.deliverySlot = draft.deliverySlot }
@@ -1190,9 +1428,9 @@ final class AppStore: ObservableObject {
                     existing.note = existing.note.isEmpty ? draft.note : "\(existing.note)\n\(draft.note)"
                 }
                 if let cid = resolvedCustomerId { existing.customerId = cid }
+                if let cPhone = resolvedCustomerPhone { existing.customerPhone = cPhone }
 
                 if draft.sourceType == .receiptPhoto {
-                    // Hóa đơn giấy là nguồn chuẩn cho mặt hàng, ảnh bill, và tiền thu khách hàng
                     if !draft.summary.isEmpty { existing.summary = draft.summary }
                     existing.deliveryTime = draft.deliveryTime
                     existing.orderType = draft.orderType
@@ -1204,7 +1442,7 @@ final class AppStore: ObservableObject {
                     if !draft.staffCode.isEmpty { existing.staffCode = draft.staffCode }
                     if let newImg = savedReceiptPath {
                         existing.localImagePath = newImg
-                        existing.cloudImageUrl = nil // Cần upload ảnh mới lên Supabase
+                        existing.cloudImageUrl = nil
                     }
                     if let bPath = originalBatchPath { existing.originalBatchImagePath = bPath }
                     existing.ocrStatus = .done
@@ -1212,7 +1450,6 @@ final class AppStore: ObservableObject {
                         existing.status = draft.status
                     }
                 } else {
-                    // Ảnh màn hình app giao hàng (không ghi đè tiền thu khách nếu bill giấy đã xác nhận Chuyển khoản 0đ)
                     if existing.status != .paidOnline && existing.collectAmount == 0 && draft.collectAmount > 0 {
                         existing.collectAmount = draft.collectAmount
                         if existing.totalAmount == 0 {
@@ -1226,22 +1463,22 @@ final class AppStore: ObservableObject {
                 DatabaseManager.shared.upsertOrder(existing)
                 mergedCount += 1
             } else if draft.sourceType == .appScreenshot {
-                // QUY TẮC BẮT BUỘC: Ảnh chụp màn hình App BHX là ảnh THÔNG TIN GIAO HÀNG —
-                // Lưu tạm 48h (để lát sau chụp hóa đơn giấy sẽ tự đắp đủ Mã ĐGH/Mốc giao/Người nhận/Ghi chú) + cập nhật danh bạ khách,
-                // TUYỆT ĐỐI KHÔNG tạo đơn mới!
+                // QUY TẮC BẮT BUỘC: Ảnh App BHX tuyệt đối KHÔNG tạo đơn mới
                 let cached = storePendingAppInfo(from: draft)
                 if updatedCustomerFromApp || cached {
                     savedCustomersOnly += 1
                 }
             } else {
-                let status = draft.status
                 let newOrder = Order(
                     id: UUID().uuidString,
                     customerId: resolvedCustomerId,
+                    customerPhone: resolvedCustomerPhone,
+                    handoverBatchId: nil,
+                    cashierId: nil,
                     batchCaptureId: batchId,
                     orderType: draft.orderType,
                     paymentMethod: draft.paymentMethod,
-                    status: status,
+                    status: draft.status,
                     invoiceCode: draft.invoiceCode.normalizedOVCode,
                     deliveryCode: draft.deliveryCode,
                     deliverySlot: draft.deliverySlot,
@@ -1289,23 +1526,26 @@ final class AppStore: ObservableObject {
 
     func cashierBreakdown(for dayOrders: [Order]) -> [CashierBreakdownItem] {
         let handedOver = dayOrders.filter { $0.status == .handedOver && !$0.cashierName.isEmpty }
-        let grouped = Dictionary(grouping: handedOver, by: { $0.cashierName })
-        return grouped.map { name, list in
-            CashierBreakdownItem(
-                cashierName: name,
+        let grouped = Dictionary(grouping: handedOver, by: { $0.cashierId ?? $0.cashierName })
+        return grouped.compactMap { _, list in
+            guard let first = list.first else { return nil }
+            let resolvedName = cashier(forId: first.cashierId)?.name ?? first.cashierName
+            return CashierBreakdownItem(
+                cashierId: first.cashierId,
+                cashierName: resolvedName,
                 orderCount: list.count,
                 totalAmount: list.reduce(0) { $0 + $1.collectAmount }
             )
         }.sorted { $0.totalAmount > $1.totalAmount }
     }
 
-    // MARK: - Sync Orchestration
+    // MARK: - Sync Orchestration (5 bảng, 2 chiều)
 
     func syncNow(silentIfNotConfigured: Bool = false) async {
         guard settings.isSupabaseConfigured else {
             if !silentIfNotConfigured {
-                lastSyncMessage = "Chưa bật đồng bộ Supabase trong Cài đặt."
-                showToast("Chưa bật Supabase — dữ liệu đang lưu an toàn trên máy")
+                lastSyncMessage = "Chưa bật Supabase trong Cài đặt."
+                showToast("Chưa bật Supabase")
             }
             return
         }
@@ -1314,29 +1554,27 @@ final class AppStore: ObservableObject {
         isSyncing = true
         defer { isSyncing = false }
 
-        let summary = await SupabaseSyncService.shared.syncPending(settings: settings)
+        let summary = await SupabaseSyncService.shared.syncAllPending(settings: settings)
         reloadAll()
 
         if summary.failedCount == 0 {
             var updated = settings
             updated.lastSyncDate = Date()
             updateSettings(updated)
-            let total = summary.syncedOrders + summary.syncedCustomers + summary.deletedCount
-            lastSyncMessage = total > 0
-                ? "Đã cập nhật \(summary.syncedOrders) đơn, \(summary.syncedCustomers) khách & \(summary.deletedCount) lệnh xóa lên Supabase."
-                : "Tất cả dữ liệu đã cập nhật mới nhất."
+            lastSyncMessage = summary.totalSynced > 0
+                ? "Đã đồng bộ \(summary.syncedOrders) đơn, \(summary.syncedCustomers) khách, \(summary.syncedCustomerPhotos) ảnh, \(summary.syncedBatches) đợt nộp."
+                : "Dữ liệu đã mới nhất."
             if !silentIfNotConfigured {
-                showToast(lastSyncMessage ?? "Cập nhật xong")
+                showToast(summary.totalSynced > 0 ? "Đã đồng bộ \(summary.totalSynced) mục" : "Dữ liệu đã mới nhất")
             }
         } else {
-            lastSyncMessage = "Cập nhật \(summary.syncedOrders + summary.syncedCustomers + summary.deletedCount) thành công, \(summary.failedCount) lỗi: \(summary.errorMessage ?? "")"
+            lastSyncMessage = "Đồng bộ \(summary.totalSynced) xong, \(summary.failedCount) lỗi: \(summary.errorMessage ?? "")"
             if !silentIfNotConfigured {
-                showToast("Có \(summary.failedCount) mục chưa cập nhật được, sẽ tự thử lại")
+                showToast("\(summary.failedCount) mục lỗi — sẽ tự thử lại")
             }
         }
     }
 
-    /// Tự động đồng bộ nhẹ khi mở app / vào nền nếu đang kết nối Wi-Fi và có dữ liệu chờ
     func triggerIdleWiFiSyncIfEligible() {
         guard settings.isSupabaseConfigured, pendingSyncCount > 0 else { return }
         if settings.syncWifiOnly && !BackgroundSyncManager.shared.isOnWiFi {

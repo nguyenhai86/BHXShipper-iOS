@@ -42,11 +42,15 @@ struct CaptureOrderView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { dismiss() }
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                    }
                 }
                 if capturedImage != nil && !isAnalyzing {
                     ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("Chụp lại") { resetCapture() }
+                        Button { resetCapture() } label: {
+                            Image(systemName: "arrow.counterclockwise")
+                        }
                     }
                 }
             }
@@ -829,8 +833,8 @@ private struct CompactDraftOrderCard: View {
                             miniField("SĐT người nhận", text: $draft.receiverPhone, keyboard: .phonePad)
                         }
                     }
-                    miniField("Địa chỉ giao", text: $draft.deliveryAddress)
-                    miniField("Ghi chú giao hàng", text: $draft.note)
+                    miniField("Địa chỉ giao", text: $draft.deliveryAddress, multiline: true)
+                    miniField("Ghi chú", text: $draft.note, multiline: true)
                 }
             }
 
@@ -942,12 +946,12 @@ private struct CompactDraftOrderCard: View {
                                 miniField("SĐT người nhận", text: $draft.receiverPhone, keyboard: .phonePad)
                             }
                         }
-                        miniField("Địa chỉ giao", text: $draft.deliveryAddress)
+                        miniField("Địa chỉ giao", text: $draft.deliveryAddress, multiline: true)
                         miniField("Khung / Mốc giao", text: $draft.deliverySlot)
                         DatePicker("Thời gian", selection: $draft.deliveryTime)
                             .font(.caption)
                             .environment(\.locale, Locale(identifier: "vi_VN"))
-                        miniField("Ghi chú", text: $draft.note)
+                        miniField("Ghi chú", text: $draft.note, multiline: true)
                     }
                 }
             }
@@ -958,16 +962,27 @@ private struct CompactDraftOrderCard: View {
         .opacity(draft.isSelected ? 1.0 : 0.52)
     }
 
-    private func miniField(_ label: String, text: Binding<String>, keyboard: UIKeyboardType = .default) -> some View {
+    private func miniField(_ label: String, text: Binding<String>, keyboard: UIKeyboardType = .default, multiline: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption2).foregroundColor(.secondary)
-            TextField(label, text: text)
-                .keyboardType(keyboard)
-                .font(.caption)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(Color(.tertiarySystemGroupedBackground))
-                .cornerRadius(7)
+            if multiline {
+                TextField(label, text: text, axis: .vertical)
+                    .lineLimit(1...4)
+                    .keyboardType(keyboard)
+                    .font(.caption)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemGroupedBackground))
+                    .cornerRadius(7)
+            } else {
+                TextField(label, text: text)
+                    .keyboardType(keyboard)
+                    .font(.caption)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemGroupedBackground))
+                    .cornerRadius(7)
+            }
         }
     }
 

@@ -7,6 +7,13 @@ struct PendingDeletion: Equatable {
     let deletedAt: Date
 }
 
+/// Quản lý CSDL SQLite cục bộ V4.0 — 5 bảng chuẩn hóa & đầy đủ 7 Khóa ngoại (Foreign Keys):
+/// 1. `cashiers` (Thu ngân / Két tiền)
+/// 2. `customers` (Khách hàng — UNIQUE `phone`)
+/// 3. `customer_photos` (Ảnh nhà khách — FK2 `customer_id`, FK3 `customer_phone`)
+/// 4. `handover_batches` (Đợt nộp tiền / Đưa két — FK1 `cashier_id`)
+/// 5. `orders` (Đơn hàng — FK4 `customer_phone`, FK5 `customer_id`, FK6 `handover_batch_id`, FK7 `cashier_id`, UNIQUE `invoice_code`)
+/// + `pending_deletions` (Hàng đợi đồng bộ xóa lên Supabase)
 final class DatabaseManager {
     static let shared = DatabaseManager()
 
@@ -16,7 +23,7 @@ final class DatabaseManager {
 
     private init() {
         openDatabase()
-        createTables()
+        createTablesAndMigrate()
     }
 
     deinit {
@@ -52,14 +59,32 @@ final class DatabaseManager {
         }
     }
 
-    private func createTables() {
+    private func execSilent(_ sql: String) {
+        guard let db = db else { return }
+        sqlite3_exec(db, sql, nil, nil, nil)
+    }
+
+    private func createTablesAndMigrate() {
+        let cashiersSQL = """
+        CREATE TABLE IF NOT EXISTS cashiers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            is_safe_deposit INTEGER NOT NULL DEFAULT 0,
+            sync_status TEXT NOT NULL DEFAULT 'PENDING',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cashiers_sync ON cashiers(sync_status);
+        """
+
         let customersSQL = """
         CREATE TABLE IF NOT EXISTS customers (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL DEFAULT '',
-            phone TEXT NOT NULL DEFAULT '',
+            phone TEXT UNIQUE,
             zalo_name TEXT NOT NULL DEFAULT '',
             zalo_link TEXT NOT NULL DEFAULT '',
+            has_no_zalo INTEGER NOT NULL DEFAULT 0,
             address TEXT NOT NULL DEFAULT '',
             latitude REAL,
             longitude REAL,
@@ -68,8 +93,6 @@ final class DatabaseManager {
             severity TEXT NOT NULL DEFAULT 'neutral',
             ai_warning_summary TEXT NOT NULL DEFAULT '',
             tags_json TEXT NOT NULL DEFAULT '[]',
-            house_image_local_paths_json TEXT NOT NULL DEFAULT '[]',
-            house_image_cloud_urls_json TEXT NOT NULL DEFAULT '[]',
             loyalty_barcode TEXT NOT NULL DEFAULT '',
             loyalty_barcode_format TEXT NOT NULL DEFAULT 'CODE128',
             sync_status TEXT NOT NULL DEFAULT 'PENDING',
@@ -80,10 +103,50 @@ final class DatabaseManager {
         CREATE INDEX IF NOT EXISTS idx_customers_sync ON customers(sync_status);
         """
 
+        let customerPhotosSQL = """
+        CREATE TABLE IF NOT EXISTS customer_photos (
+            id TEXT PRIMARY KEY,
+            customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+            customer_phone TEXT REFERENCES customers(phone) ON UPDATE CASCADE ON DELETE SET NULL,
+            local_path TEXT,
+            cloud_url TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            sync_status TEXT NOT NULL DEFAULT 'PENDING',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_customer_photos_customer_id ON customer_photos(customer_id);
+        CREATE INDEX IF NOT EXISTS idx_customer_photos_customer_phone ON customer_photos(customer_phone);
+        CREATE INDEX IF NOT EXISTS idx_customer_photos_sync ON customer_photos(sync_status);
+        """
+
+        let handoverBatchesSQL = """
+        CREATE TABLE IF NOT EXISTS handover_batches (
+            id TEXT PRIMARY KEY,
+            cashier_id TEXT NOT NULL REFERENCES cashiers(id) ON UPDATE CASCADE ON DELETE RESTRICT,
+            cashier_name TEXT NOT NULL DEFAULT '',
+            total_amount INTEGER NOT NULL DEFAULT 0,
+            order_count INTEGER NOT NULL DEFAULT 0,
+            collage_local_path TEXT,
+            collage_cloud_url TEXT,
+            handover_time REAL NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            sync_status TEXT NOT NULL DEFAULT 'PENDING',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_handover_batches_cashier_id ON handover_batches(cashier_id);
+        CREATE INDEX IF NOT EXISTS idx_handover_batches_time ON handover_batches(handover_time DESC);
+        CREATE INDEX IF NOT EXISTS idx_handover_batches_sync ON handover_batches(sync_status);
+        """
+
         let ordersSQL = """
         CREATE TABLE IF NOT EXISTS orders (
             id TEXT PRIMARY KEY,
-            customer_id TEXT,
+            customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL,
+            customer_phone TEXT REFERENCES customers(phone) ON UPDATE CASCADE ON DELETE SET NULL,
+            handover_batch_id TEXT REFERENCES handover_batches(id) ON DELETE SET NULL,
+            cashier_id TEXT REFERENCES cashiers(id) ON UPDATE CASCADE ON DELETE SET NULL,
             batch_capture_id TEXT,
             order_type TEXT NOT NULL DEFAULT 'GIAO_HANG',
             payment_method TEXT NOT NULL DEFAULT 'TIEN_MAT',
@@ -119,6 +182,9 @@ final class DatabaseManager {
         CREATE INDEX IF NOT EXISTS idx_orders_invoice_code ON orders(invoice_code);
         CREATE INDEX IF NOT EXISTS idx_orders_delivery_code ON orders(delivery_code);
         CREATE INDEX IF NOT EXISTS idx_orders_customer_id ON orders(customer_id);
+        CREATE INDEX IF NOT EXISTS idx_orders_customer_phone ON orders(customer_phone);
+        CREATE INDEX IF NOT EXISTS idx_orders_handover_batch_id ON orders(handover_batch_id);
+        CREATE INDEX IF NOT EXISTS idx_orders_cashier_id ON orders(cashier_id);
         CREATE INDEX IF NOT EXISTS idx_orders_sync ON orders(sync_status);
         """
 
@@ -131,33 +197,234 @@ final class DatabaseManager {
         );
         """
 
+        exec(cashiersSQL)
         exec(customersSQL)
+        exec(customerPhotosSQL)
+        exec(handoverBatchesSQL)
         exec(ordersSQL)
         exec(deletionsSQL)
 
-        // Migration an toàn cho máy iPhone đã cài bản cũ (bỏ qua nếu cột đã tồn tại)
+        // Migration an toàn từ V3 -> V4 trên iPhone đang dùng (bỏ qua nếu cột đã tồn tại)
+        execSilent("ALTER TABLE customers ADD COLUMN has_no_zalo INTEGER NOT NULL DEFAULT 0;")
         execSilent("ALTER TABLE customers ADD COLUMN loyalty_barcode TEXT NOT NULL DEFAULT '';")
         execSilent("ALTER TABLE customers ADD COLUMN loyalty_barcode_format TEXT NOT NULL DEFAULT 'CODE128';")
+        execSilent("ALTER TABLE orders ADD COLUMN customer_phone TEXT;")
+        execSilent("ALTER TABLE orders ADD COLUMN handover_batch_id TEXT;")
+        execSilent("ALTER TABLE orders ADD COLUMN cashier_id TEXT;")
+        execSilent("CREATE INDEX IF NOT EXISTS idx_orders_customer_phone ON orders(customer_phone);")
+        execSilent("CREATE INDEX IF NOT EXISTS idx_orders_handover_batch_id ON orders(handover_batch_id);")
+        execSilent("CREATE INDEX IF NOT EXISTS idx_orders_cashier_id ON orders(cashier_id);")
+
+        // Chuẩn hóa phone rỗng -> NULL
+        execSilent("UPDATE customers SET phone = NULL WHERE phone = '';")
+        execSilent("UPDATE orders SET customer_phone = NULL WHERE customer_phone = '';")
+        execSilent("UPDATE customer_photos SET customer_phone = NULL WHERE customer_phone = '';")
+
+        // Đảm bảo luôn tồn tại thu ngân hệ thống "Đưa két"
+        seedDefaultSafeDepositCashier()
+
+        // Migrate dữ liệu V3 (ảnh nhà JSON -> customer_photos, tag "Không có Zalo" -> has_no_zalo, cashier_name -> cashiers)
+        migrateLegacyHousePhotosToChildTable()
+        migrateLegacyNoZaloTagToColumn()
+        migrateLegacyOrderCashiersToFK()
 
         deduplicateCustomersByPhoneInternal()
         deduplicateOrdersByInvoiceCodeInternal()
-        exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_phone_unique ON customers(phone) WHERE phone != '';")
+        exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_phone_unique ON customers(phone) WHERE phone IS NOT NULL AND phone != '';")
         exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_invoice_code_unique ON orders(invoice_code) WHERE invoice_code != '';")
+
+        // Backfill FK customer_phone từ customers(phone)
+        execSilent("""
+        UPDATE orders
+        SET customer_phone = (
+            SELECT c.phone FROM customers c
+            WHERE c.id = orders.customer_id AND c.phone IS NOT NULL AND c.phone != ''
+        )
+        WHERE customer_phone IS NULL AND customer_id IS NOT NULL;
+        """)
+
+        installForeignKeyTriggers()
     }
 
-    private func execSilent(_ sql: String) {
-        guard let db = db else { return }
-        sqlite3_exec(db, sql, nil, nil, nil)
+    /// Triggers bảo vệ toàn vẹn 7 Khóa ngoại trên cả DB mới lẫn DB nâng cấp từ V3
+    private func installForeignKeyTriggers() {
+        exec("""
+        CREATE TRIGGER IF NOT EXISTS trg_orders_customer_phone_fk_insert
+        BEFORE INSERT ON orders
+        WHEN NEW.customer_phone IS NOT NULL AND NEW.customer_phone != ''
+             AND NOT EXISTS (SELECT 1 FROM customers WHERE phone = NEW.customer_phone)
+        BEGIN
+            SELECT RAISE(ABORT, 'FK failed: orders.customer_phone -> customers.phone');
+        END;
+        """)
+        exec("""
+        CREATE TRIGGER IF NOT EXISTS trg_orders_customer_phone_fk_update
+        BEFORE UPDATE OF customer_phone ON orders
+        WHEN NEW.customer_phone IS NOT NULL AND NEW.customer_phone != ''
+             AND NOT EXISTS (SELECT 1 FROM customers WHERE phone = NEW.customer_phone)
+        BEGIN
+            SELECT RAISE(ABORT, 'FK failed: orders.customer_phone -> customers.phone');
+        END;
+        """)
+        exec("""
+        CREATE TRIGGER IF NOT EXISTS trg_customers_phone_cascade_update
+        AFTER UPDATE OF phone ON customers
+        WHEN OLD.phone IS NOT NULL AND OLD.phone != '' AND IFNULL(NEW.phone, '') != OLD.phone
+        BEGIN
+            UPDATE orders
+            SET customer_phone = CASE WHEN NEW.phone IS NOT NULL AND NEW.phone != '' THEN NEW.phone ELSE NULL END,
+                customer_phone_hint = COALESCE(NEW.phone, ''),
+                customer_phone_last4 = CASE WHEN NEW.phone IS NOT NULL AND length(NEW.phone) >= 4 THEN substr(NEW.phone, -4) ELSE customer_phone_last4 END,
+                sync_status = 'PENDING',
+                updated_at = strftime('%s', 'now')
+            WHERE customer_phone = OLD.phone OR customer_id = OLD.id;
+
+            UPDATE customer_photos
+            SET customer_phone = CASE WHEN NEW.phone IS NOT NULL AND NEW.phone != '' THEN NEW.phone ELSE NULL END,
+                sync_status = 'PENDING',
+                updated_at = strftime('%s', 'now')
+            WHERE customer_phone = OLD.phone OR customer_id = OLD.id;
+        END;
+        """)
+        exec("""
+        CREATE TRIGGER IF NOT EXISTS trg_customers_cascade_delete
+        AFTER DELETE ON customers
+        BEGIN
+            DELETE FROM customer_photos WHERE customer_id = OLD.id;
+            UPDATE orders
+            SET customer_phone = NULL,
+                customer_id = NULL,
+                sync_status = 'PENDING',
+                updated_at = strftime('%s', 'now')
+            WHERE customer_id = OLD.id OR (OLD.phone IS NOT NULL AND customer_phone = OLD.phone);
+        END;
+        """)
+        exec("""
+        CREATE TRIGGER IF NOT EXISTS trg_cashiers_name_cascade_update
+        AFTER UPDATE OF name ON cashiers
+        WHEN NEW.name != OLD.name
+        BEGIN
+            UPDATE handover_batches
+            SET cashier_name = NEW.name, sync_status = 'PENDING', updated_at = strftime('%s', 'now')
+            WHERE cashier_id = OLD.id;
+            UPDATE orders
+            SET cashier_name = NEW.name, sync_status = 'PENDING', updated_at = strftime('%s', 'now')
+            WHERE cashier_id = OLD.id;
+        END;
+        """)
     }
 
-    /// Tự động dọn đơn trùng mã hóa đơn OV (nếu có từ bản cũ) trước khi khóa UNIQUE INDEX
+    private func seedDefaultSafeDepositCashier() {
+        let existing = fetchAllCashiers()
+        if !existing.contains(where: { $0.id == Cashier.safeDepositId || $0.isSafeDeposit || $0.name.caseInsensitiveCompare(Cashier.safeDepositName) == .orderedSame }) {
+            upsertCashier(Cashier.defaultSafeDeposit())
+        }
+    }
+
+    /// Migration tự động từ bản V3: chuyển mảng JSON ảnh nhà khách cũ sang bảng con `customer_photos`
+    private func migrateLegacyHousePhotosToChildTable() {
+        lock.lock()
+        guard let db = db else { lock.unlock(); return }
+        var hasLegacyCols = false
+        var checkStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "PRAGMA table_info(customers);", -1, &checkStmt, nil) == SQLITE_OK {
+            while sqlite3_step(checkStmt) == SQLITE_ROW {
+                if columnString(checkStmt, 1) == "house_image_local_paths_json" {
+                    hasLegacyCols = true
+                    break
+                }
+            }
+        }
+        sqlite3_finalize(checkStmt)
+        guard hasLegacyCols else { lock.unlock(); return }
+
+        var legacyRows: [(id: String, phone: String?, localJSON: String, cloudJSON: String)] = []
+        var stmt: OpaquePointer?
+        let q = "SELECT id, phone, house_image_local_paths_json, house_image_cloud_urls_json FROM customers;"
+        if sqlite3_prepare_v2(db, q, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let cid = columnString(stmt, 0)
+                let ph = columnOptionalString(stmt, 1)?.normalizedVNPhone
+                let lj = columnString(stmt, 2)
+                let cj = columnString(stmt, 3)
+                legacyRows.append((cid, (ph?.isEmpty == false) ? ph : nil, lj, cj))
+            }
+        }
+        sqlite3_finalize(stmt)
+        lock.unlock()
+
+        let existingPhotos = fetchAllCustomerPhotos()
+        let existingByCust = Dictionary(grouping: existingPhotos, by: { $0.customerId })
+
+        for row in legacyRows {
+            if !(existingByCust[row.id] ?? []).isEmpty { continue }
+            let locals = decodeStringArray(row.localJSON)
+            let clouds = decodeStringArray(row.cloudJSON)
+            let maxCount = max(locals.count, clouds.count)
+            guard maxCount > 0 else { continue }
+            for idx in 0..<maxCount {
+                let lp = idx < locals.count && !locals[idx].isEmpty ? locals[idx] : nil
+                let cu = idx < clouds.count && !clouds[idx].isEmpty ? clouds[idx] : nil
+                guard lp != nil || cu != nil else { continue }
+                let photo = CustomerPhoto(
+                    id: UUID().uuidString,
+                    customerId: row.id,
+                    customerPhone: row.phone,
+                    localPath: lp,
+                    cloudUrl: cu,
+                    sortOrder: idx,
+                    syncStatus: .pending,
+                    createdAt: Date(),
+                    updatedAt: Date()
+                )
+                upsertCustomerPhoto(photo)
+            }
+        }
+    }
+
+    private func migrateLegacyNoZaloTagToColumn() {
+        let all = fetchAllCustomers()
+        for var c in all where c.tags.contains("Không có Zalo") {
+            c.hasNoZalo = true
+            c.tags.removeAll { $0 == "Không có Zalo" }
+            c.syncStatus = .pending
+            upsertCustomer(c)
+        }
+    }
+
+    private func migrateLegacyOrderCashiersToFK() {
+        let allOrders = fetchAllOrders()
+        var cashiers = fetchAllCashiers()
+
+        for var order in allOrders where order.cashierId == nil && !order.cashierName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmed = order.cashierName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let matchedCashier: Cashier
+            if let existing = cashiers.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                matchedCashier = existing
+            } else {
+                let created = Cashier(
+                    name: trimmed,
+                    isSafeDeposit: trimmed.caseInsensitiveCompare(Cashier.safeDepositName) == .orderedSame,
+                    syncStatus: .pending
+                )
+                upsertCashier(created)
+                cashiers.append(created)
+                matchedCashier = created
+            }
+            order.cashierId = matchedCashier.id
+            order.cashierName = matchedCashier.name
+            upsertOrder(order)
+        }
+    }
+
+    // MARK: - Deduplication Helpers
+
     private func deduplicateOrdersByInvoiceCodeInternal() {
         let all = fetchAllOrders()
         let withCode = all.filter { !$0.invoiceCode.normalizedOVCode.isEmpty }
         let grouped = Dictionary(grouping: withCode, by: { $0.invoiceCode.normalizedOVCode })
 
         for (_, group) in grouped where group.count > 1 {
-            // Ưu tiên giữ đơn đã nộp tiền / có ảnh hóa đơn / mới cập nhật nhất
             let sorted = group.sorted { a, b in
                 if (a.status == .handedOver) != (b.status == .handedOver) { return a.status == .handedOver }
                 if (a.localImagePath != nil) != (b.localImagePath != nil) { return a.localImagePath != nil }
@@ -182,14 +449,12 @@ final class DatabaseManager {
         sqlite3_finalize(stmt)
     }
 
-    /// Tự động gộp các khách hàng trùng SĐT (nếu có dữ liệu cũ trước khi áp dụng ràng buộc 1 SĐT = 1 khách hàng)
     private func deduplicateCustomersByPhoneInternal() {
         let all = fetchAllCustomers()
         let withPhone = all.filter { !$0.normalizedPhone.isEmpty }
         let grouped = Dictionary(grouping: withPhone, by: { $0.normalizedPhone })
 
         for (phone, group) in grouped where group.count > 1 {
-            // Giữ bản ghi cũ nhất (hoặc bản ghi đã có tên đầy đủ đầu tiên) làm bản ghi chuẩn duy nhất
             let sorted = group.sorted { a, b in
                 let aHasName = !a.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let bHasName = !b.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -202,6 +467,7 @@ final class DatabaseManager {
             for dup in sorted.dropFirst() {
                 if canonical.address.isEmpty && !dup.address.isEmpty { canonical.address = dup.address }
                 if canonical.zaloName.isEmpty && !dup.zaloName.isEmpty { canonical.zaloName = dup.zaloName }
+                if dup.hasNoZalo { canonical.hasNoZalo = true }
                 if canonical.latitude == nil, let lat = dup.latitude, let lng = dup.longitude {
                     canonical.latitude = lat
                     canonical.longitude = lng
@@ -214,15 +480,7 @@ final class DatabaseManager {
                 for tag in dup.tags where !canonical.tags.contains(tag) {
                     canonical.tags.append(tag)
                 }
-                for path in dup.houseImageLocalPaths where !canonical.houseImageLocalPaths.contains(path) {
-                    canonical.houseImageLocalPaths.append(path)
-                }
-                for url in dup.houseImageCloudUrls where !canonical.houseImageCloudUrls.contains(url) {
-                    canonical.houseImageCloudUrls.append(url)
-                }
-
-                // Chuyển toàn bộ đơn hàng của bản ghi trùng về bản ghi chuẩn
-                relinkOrders(fromCustomerId: dup.id, toCustomerId: canonical.id)
+                relinkCustomerChildren(fromCustomerId: dup.id, toCustomerId: canonical.id, toPhone: phone)
                 deleteCustomerRowOnly(id: dup.id)
                 enqueueDeletion(table: "customers", recordId: dup.id)
             }
@@ -232,15 +490,41 @@ final class DatabaseManager {
         }
     }
 
-    func relinkOrders(fromCustomerId oldId: String, toCustomerId newId: String) {
+    func relinkCustomerChildren(fromCustomerId oldId: String, toCustomerId newId: String, toPhone: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return }
+        let cleanPhone = (toPhone ?? "").normalizedVNPhone
+        let fkPhone: String? = cleanPhone.isEmpty ? nil : cleanPhone
+
+        var orderStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "UPDATE orders SET customer_id = ?, customer_phone = ?, sync_status = 'PENDING', updated_at = ? WHERE customer_id = ?;", -1, &orderStmt, nil) == SQLITE_OK {
+            bindText(orderStmt, 1, newId)
+            bindText(orderStmt, 2, fkPhone)
+            sqlite3_bind_double(orderStmt, 3, Date().timeIntervalSince1970)
+            bindText(orderStmt, 4, oldId)
+            sqlite3_step(orderStmt)
+        }
+        sqlite3_finalize(orderStmt)
+
+        var photoStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "UPDATE customer_photos SET customer_id = ?, customer_phone = ?, sync_status = 'PENDING', updated_at = ? WHERE customer_id = ?;", -1, &photoStmt, nil) == SQLITE_OK {
+            bindText(photoStmt, 1, newId)
+            bindText(photoStmt, 2, fkPhone)
+            sqlite3_bind_double(photoStmt, 3, Date().timeIntervalSince1970)
+            bindText(photoStmt, 4, oldId)
+            sqlite3_step(photoStmt)
+        }
+        sqlite3_finalize(photoStmt)
+    }
+
+    private func deleteCustomerRowOnly(id: String) {
         lock.lock()
         defer { lock.unlock() }
         guard let db = db else { return }
         var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "UPDATE orders SET customer_id = ?, sync_status = 'PENDING', updated_at = ? WHERE customer_id = ?;", -1, &stmt, nil) == SQLITE_OK {
-            bindText(stmt, 1, newId)
-            sqlite3_bind_double(stmt, 2, Date().timeIntervalSince1970)
-            bindText(stmt, 3, oldId)
+        if sqlite3_prepare_v2(db, "DELETE FROM customers WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, id)
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
@@ -296,73 +580,96 @@ final class DatabaseManager {
         sqlite3_finalize(stmt)
     }
 
-    func markAllRecordsPendingSync() {
+    func markAllRecordsPendingForResync() {
         lock.lock()
         defer { lock.unlock() }
-        let now = Date().timeIntervalSince1970
-        exec("UPDATE customers SET sync_status = 'PENDING', updated_at = \(now);")
-        exec("UPDATE orders SET sync_status = 'PENDING', updated_at = \(now);")
+        for table in ["cashiers", "customers", "customer_photos", "handover_batches", "orders"] {
+            exec("UPDATE \(table) SET sync_status = 'PENDING';")
+        }
     }
 
-    private func deleteCustomerRowOnly(id: String) {
+    // MARK: - 1. Cashiers CRUD
+
+    func fetchAllCashiers() -> [Cashier] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return [] }
+
+        let sql = """
+        SELECT id, name, is_safe_deposit, sync_status, created_at, updated_at
+        FROM cashiers
+        ORDER BY is_safe_deposit DESC, name COLLATE NOCASE ASC;
+        """
+        var stmt: OpaquePointer?
+        var results: [Cashier] = []
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                results.append(Cashier(
+                    id: columnString(stmt, 0),
+                    name: columnString(stmt, 1),
+                    isSafeDeposit: sqlite3_column_int(stmt, 2) != 0,
+                    syncStatus: SyncStatus(rawValue: columnString(stmt, 3)) ?? .pending,
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4)),
+                    updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5))
+                ))
+            }
+        }
+        sqlite3_finalize(stmt)
+        return results
+    }
+
+    func fetchPendingSyncCashiers() -> [Cashier] {
+        fetchAllCashiers().filter { $0.syncStatus == .pending || $0.syncStatus == .failed }
+    }
+
+    func upsertCashier(_ cashier: Cashier) {
         lock.lock()
         defer { lock.unlock() }
         guard let db = db else { return }
+
+        let sql = """
+        INSERT INTO cashiers (id, name, is_safe_deposit, sync_status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            is_safe_deposit = excluded.is_safe_deposit,
+            sync_status = excluded.sync_status,
+            updated_at = excluded.updated_at;
+        """
         var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "DELETE FROM customers WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
-            bindText(stmt, 1, id)
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, cashier.id)
+            bindText(stmt, 2, cashier.name.trimmingCharacters(in: .whitespacesAndNewlines))
+            sqlite3_bind_int(stmt, 3, cashier.isSafeDeposit ? 1 : 0)
+            bindText(stmt, 4, cashier.syncStatus.rawValue)
+            sqlite3_bind_double(stmt, 5, cashier.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 6, cashier.updatedAt.timeIntervalSince1970)
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
     }
 
-    // MARK: - Helpers
-
-    private func bindText(_ stmt: OpaquePointer?, _ index: Int32, _ value: String?) {
-        if let value = value {
-            sqlite3_bind_text(stmt, index, value, -1, SQLITE_TRANSIENT)
-        } else {
-            sqlite3_bind_null(stmt, index)
+    /// Xóa thu ngân — trả về false nếu đang bị ràng buộc FK1 (`handover_batches`)
+    @discardableResult
+    func deleteCashier(id: String) -> Bool {
+        lock.lock()
+        guard let db = db else { lock.unlock(); return false }
+        var stmt: OpaquePointer?
+        var ok = false
+        if sqlite3_prepare_v2(db, "DELETE FROM cashiers WHERE id = ? AND is_safe_deposit = 0;", -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, id)
+            let rc = sqlite3_step(stmt)
+            ok = (rc == SQLITE_DONE && sqlite3_changes(db) > 0)
         }
-    }
-
-    private func bindDouble(_ stmt: OpaquePointer?, _ index: Int32, _ value: Double?) {
-        if let value = value {
-            sqlite3_bind_double(stmt, index, value)
-        } else {
-            sqlite3_bind_null(stmt, index)
+        sqlite3_finalize(stmt)
+        lock.unlock()
+        if ok {
+            enqueueDeletion(table: "cashiers", recordId: id)
         }
+        return ok
     }
 
-    private func columnString(_ stmt: OpaquePointer?, _ index: Int32) -> String {
-        guard let cStr = sqlite3_column_text(stmt, index) else { return "" }
-        return String(cString: cStr)
-    }
-
-    private func columnOptionalString(_ stmt: OpaquePointer?, _ index: Int32) -> String? {
-        guard sqlite3_column_type(stmt, index) != SQLITE_NULL,
-              let cStr = sqlite3_column_text(stmt, index) else { return nil }
-        return String(cString: cStr)
-    }
-
-    private func columnOptionalDouble(_ stmt: OpaquePointer?, _ index: Int32) -> Double? {
-        guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
-        return sqlite3_column_double(stmt, index)
-    }
-
-    private func encodeStringArray(_ array: [String]) -> String {
-        guard let data = try? JSONEncoder().encode(array),
-              let str = String(data: data, encoding: .utf8) else { return "[]" }
-        return str
-    }
-
-    private func decodeStringArray(_ json: String) -> [String] {
-        guard let data = json.data(using: .utf8),
-              let arr = try? JSONDecoder().decode([String].self, from: data) else { return [] }
-        return arr
-    }
-
-    // MARK: - Customers CRUD
+    // MARK: - 2. Customers CRUD
 
     func fetchAllCustomers() -> [Customer] {
         lock.lock()
@@ -370,16 +677,14 @@ final class DatabaseManager {
         guard let db = db else { return [] }
 
         let sql = """
-        SELECT id, name, phone, zalo_name, zalo_link, address, latitude, longitude, map_url,
-               note, severity, ai_warning_summary, tags_json, house_image_local_paths_json,
-               house_image_cloud_urls_json, loyalty_barcode, loyalty_barcode_format,
-               sync_status, created_at, updated_at
+        SELECT id, name, phone, zalo_name, zalo_link, has_no_zalo, address, latitude, longitude, map_url,
+               note, severity, ai_warning_summary, tags_json,
+               loyalty_barcode, loyalty_barcode_format, sync_status, created_at, updated_at
         FROM customers
         ORDER BY updated_at DESC;
         """
         var stmt: OpaquePointer?
         var results: [Customer] = []
-
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
             while sqlite3_step(stmt) == SQLITE_ROW {
                 results.append(parseCustomer(stmt))
@@ -400,16 +705,16 @@ final class DatabaseManager {
 
         let sql = """
         INSERT INTO customers (
-            id, name, phone, zalo_name, zalo_link, address, latitude, longitude, map_url,
-            note, severity, ai_warning_summary, tags_json, house_image_local_paths_json,
-            house_image_cloud_urls_json, loyalty_barcode, loyalty_barcode_format,
-            sync_status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, name, phone, zalo_name, zalo_link, has_no_zalo, address, latitude, longitude, map_url,
+            note, severity, ai_warning_summary, tags_json,
+            loyalty_barcode, loyalty_barcode_format, sync_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             phone = excluded.phone,
             zalo_name = excluded.zalo_name,
             zalo_link = excluded.zalo_link,
+            has_no_zalo = excluded.has_no_zalo,
             address = excluded.address,
             latitude = excluded.latitude,
             longitude = excluded.longitude,
@@ -418,8 +723,6 @@ final class DatabaseManager {
             severity = excluded.severity,
             ai_warning_summary = excluded.ai_warning_summary,
             tags_json = excluded.tags_json,
-            house_image_local_paths_json = excluded.house_image_local_paths_json,
-            house_image_cloud_urls_json = excluded.house_image_cloud_urls_json,
             loyalty_barcode = excluded.loyalty_barcode,
             loyalty_barcode_format = excluded.loyalty_barcode_format,
             sync_status = excluded.sync_status,
@@ -429,30 +732,34 @@ final class DatabaseManager {
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
             bindText(stmt, 1, customer.id)
             bindText(stmt, 2, customer.name)
-            bindText(stmt, 3, customer.phone.normalizedVNPhone)
+            let cleanPhone = customer.phone.normalizedVNPhone
+            bindText(stmt, 3, cleanPhone.isEmpty ? nil : cleanPhone)
             bindText(stmt, 4, customer.zaloName)
             bindText(stmt, 5, customer.zaloLink)
-            bindText(stmt, 6, customer.address)
-            bindDouble(stmt, 7, customer.latitude)
-            bindDouble(stmt, 8, customer.longitude)
-            bindText(stmt, 9, customer.mapUrl)
-            bindText(stmt, 10, customer.note)
-            bindText(stmt, 11, customer.severity.rawValue)
-            bindText(stmt, 12, customer.aiWarningSummary)
-            bindText(stmt, 13, encodeStringArray(customer.tags))
-            bindText(stmt, 14, encodeStringArray(customer.houseImageLocalPaths))
-            bindText(stmt, 15, encodeStringArray(customer.houseImageCloudUrls))
-            bindText(stmt, 16, customer.loyaltyBarcode.trimmingCharacters(in: .whitespacesAndNewlines))
-            bindText(stmt, 17, customer.loyaltyBarcodeFormat.rawValue)
-            bindText(stmt, 18, customer.syncStatus.rawValue)
-            sqlite3_bind_double(stmt, 19, customer.createdAt.timeIntervalSince1970)
-            sqlite3_bind_double(stmt, 20, customer.updatedAt.timeIntervalSince1970)
+            sqlite3_bind_int(stmt, 6, customer.hasNoZalo ? 1 : 0)
+            bindText(stmt, 7, customer.address)
+            bindDouble(stmt, 8, customer.latitude)
+            bindDouble(stmt, 9, customer.longitude)
+            bindText(stmt, 10, customer.mapUrl)
+            bindText(stmt, 11, customer.note)
+            bindText(stmt, 12, customer.severity.rawValue)
+            bindText(stmt, 13, customer.aiWarningSummary)
+            bindText(stmt, 14, encodeStringArray(customer.tags))
+            bindText(stmt, 15, customer.loyaltyBarcode.trimmingCharacters(in: .whitespacesAndNewlines))
+            bindText(stmt, 16, customer.loyaltyBarcodeFormat.rawValue)
+            bindText(stmt, 17, customer.syncStatus.rawValue)
+            sqlite3_bind_double(stmt, 18, customer.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 19, customer.updatedAt.timeIntervalSince1970)
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
     }
 
     func deleteCustomer(id: String) {
+        let childPhotos = fetchPhotos(forCustomerId: id)
+        for p in childPhotos {
+            enqueueDeletion(table: "customer_photos", recordId: p.id)
+        }
         lock.lock()
         if let db = db {
             var stmt: OpaquePointer?
@@ -461,15 +768,6 @@ final class DatabaseManager {
                 sqlite3_step(stmt)
             }
             sqlite3_finalize(stmt)
-
-            // Detach customer_id on linked orders AND mark them PENDING so Supabase updates too!
-            var detachStmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, "UPDATE orders SET customer_id = NULL, sync_status = 'PENDING', updated_at = ? WHERE customer_id = ?;", -1, &detachStmt, nil) == SQLITE_OK {
-                sqlite3_bind_double(detachStmt, 1, Date().timeIntervalSince1970)
-                bindText(detachStmt, 2, id)
-                sqlite3_step(detachStmt)
-            }
-            sqlite3_finalize(detachStmt)
         }
         lock.unlock()
         enqueueDeletion(table: "customers", recordId: id)
@@ -479,28 +777,214 @@ final class DatabaseManager {
         Customer(
             id: columnString(stmt, 0),
             name: columnString(stmt, 1),
-            phone: columnString(stmt, 2),
+            phone: columnOptionalString(stmt, 2) ?? "",
             zaloName: columnString(stmt, 3),
             zaloLink: columnString(stmt, 4),
-            address: columnString(stmt, 5),
-            latitude: columnOptionalDouble(stmt, 6),
-            longitude: columnOptionalDouble(stmt, 7),
-            mapUrl: columnString(stmt, 8),
-            note: columnString(stmt, 9),
-            severity: CustomerSeverity(rawValue: columnString(stmt, 10)) ?? .neutral,
-            aiWarningSummary: columnString(stmt, 11),
-            tags: decodeStringArray(columnString(stmt, 12)),
-            houseImageLocalPaths: decodeStringArray(columnString(stmt, 13)),
-            houseImageCloudUrls: decodeStringArray(columnString(stmt, 14)),
-            loyaltyBarcode: columnString(stmt, 15),
-            loyaltyBarcodeFormat: LoyaltyBarcodeFormat(rawValue: columnString(stmt, 16)) ?? .code128,
-            syncStatus: SyncStatus(rawValue: columnString(stmt, 17)) ?? .pending,
-            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 18)),
-            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 19))
+            hasNoZalo: sqlite3_column_int(stmt, 5) != 0,
+            address: columnString(stmt, 6),
+            latitude: columnOptionalDouble(stmt, 7),
+            longitude: columnOptionalDouble(stmt, 8),
+            mapUrl: columnString(stmt, 9),
+            note: columnString(stmt, 10),
+            severity: CustomerSeverity(rawValue: columnString(stmt, 11)) ?? .neutral,
+            aiWarningSummary: columnString(stmt, 12),
+            tags: decodeStringArray(columnString(stmt, 13)),
+            loyaltyBarcode: columnString(stmt, 14),
+            loyaltyBarcodeFormat: LoyaltyBarcodeFormat(rawValue: columnString(stmt, 15)) ?? .code128,
+            syncStatus: SyncStatus(rawValue: columnString(stmt, 16)) ?? .pending,
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 17)),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 18))
         )
     }
 
-    // MARK: - Orders CRUD
+    // MARK: - 3. Customer Photos CRUD (FK2 customer_id + FK3 customer_phone)
+
+    func fetchAllCustomerPhotos() -> [CustomerPhoto] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return [] }
+
+        let sql = """
+        SELECT id, customer_id, customer_phone, local_path, cloud_url, sort_order, sync_status, created_at, updated_at
+        FROM customer_photos
+        ORDER BY sort_order ASC, created_at ASC;
+        """
+        var stmt: OpaquePointer?
+        var results: [CustomerPhoto] = []
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let ph = columnOptionalString(stmt, 2)?.normalizedVNPhone
+                results.append(CustomerPhoto(
+                    id: columnString(stmt, 0),
+                    customerId: columnString(stmt, 1),
+                    customerPhone: (ph?.isEmpty == false) ? ph : nil,
+                    localPath: columnOptionalString(stmt, 3),
+                    cloudUrl: columnOptionalString(stmt, 4),
+                    sortOrder: Int(sqlite3_column_int(stmt, 5)),
+                    syncStatus: SyncStatus(rawValue: columnString(stmt, 6)) ?? .pending,
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 7)),
+                    updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 8))
+                ))
+            }
+        }
+        sqlite3_finalize(stmt)
+        return results
+    }
+
+    func fetchPhotos(forCustomerId customerId: String) -> [CustomerPhoto] {
+        fetchAllCustomerPhotos().filter { $0.customerId == customerId }
+    }
+
+    func fetchPendingSyncCustomerPhotos() -> [CustomerPhoto] {
+        fetchAllCustomerPhotos().filter { $0.syncStatus == .pending || $0.syncStatus == .failed }
+    }
+
+    func upsertCustomerPhoto(_ photo: CustomerPhoto) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return }
+
+        let sql = """
+        INSERT INTO customer_photos (
+            id, customer_id, customer_phone, local_path, cloud_url, sort_order, sync_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            customer_id = excluded.customer_id,
+            customer_phone = excluded.customer_phone,
+            local_path = excluded.local_path,
+            cloud_url = excluded.cloud_url,
+            sort_order = excluded.sort_order,
+            sync_status = excluded.sync_status,
+            updated_at = excluded.updated_at;
+        """
+        let cleanPhone = (photo.customerPhone ?? "").normalizedVNPhone
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, photo.id)
+            bindText(stmt, 2, photo.customerId)
+            bindText(stmt, 3, cleanPhone.isEmpty ? nil : cleanPhone)
+            bindText(stmt, 4, photo.localPath)
+            bindText(stmt, 5, photo.cloudUrl)
+            sqlite3_bind_int(stmt, 6, Int32(photo.sortOrder))
+            bindText(stmt, 7, photo.syncStatus.rawValue)
+            sqlite3_bind_double(stmt, 8, photo.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 9, photo.updatedAt.timeIntervalSince1970)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    func deleteCustomerPhoto(id: String) {
+        lock.lock()
+        if let db = db {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM customer_photos WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
+                bindText(stmt, 1, id)
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+        lock.unlock()
+        enqueueDeletion(table: "customer_photos", recordId: id)
+    }
+
+    // MARK: - 4. Handover Batches CRUD (FK1 cashier_id)
+
+    func fetchAllHandoverBatches() -> [HandoverBatch] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return [] }
+
+        let sql = """
+        SELECT id, cashier_id, cashier_name, total_amount, order_count,
+               collage_local_path, collage_cloud_url, handover_time, note, sync_status, created_at, updated_at
+        FROM handover_batches
+        ORDER BY handover_time DESC;
+        """
+        var stmt: OpaquePointer?
+        var results: [HandoverBatch] = []
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                results.append(HandoverBatch(
+                    id: columnString(stmt, 0),
+                    cashierId: columnString(stmt, 1),
+                    cashierName: columnString(stmt, 2),
+                    totalAmount: Int(sqlite3_column_int64(stmt, 3)),
+                    orderCount: Int(sqlite3_column_int(stmt, 4)),
+                    collageLocalPath: columnOptionalString(stmt, 5),
+                    collageCloudUrl: columnOptionalString(stmt, 6),
+                    handoverTime: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 7)),
+                    note: columnString(stmt, 8),
+                    syncStatus: SyncStatus(rawValue: columnString(stmt, 9)) ?? .pending,
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 10)),
+                    updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 11))
+                ))
+            }
+        }
+        sqlite3_finalize(stmt)
+        return results
+    }
+
+    func fetchPendingSyncHandoverBatches() -> [HandoverBatch] {
+        fetchAllHandoverBatches().filter { $0.syncStatus == .pending || $0.syncStatus == .failed }
+    }
+
+    func upsertHandoverBatch(_ batch: HandoverBatch) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return }
+
+        let sql = """
+        INSERT INTO handover_batches (
+            id, cashier_id, cashier_name, total_amount, order_count,
+            collage_local_path, collage_cloud_url, handover_time, note, sync_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            cashier_id = excluded.cashier_id,
+            cashier_name = excluded.cashier_name,
+            total_amount = excluded.total_amount,
+            order_count = excluded.order_count,
+            collage_local_path = excluded.collage_local_path,
+            collage_cloud_url = excluded.collage_cloud_url,
+            handover_time = excluded.handover_time,
+            note = excluded.note,
+            sync_status = excluded.sync_status,
+            updated_at = excluded.updated_at;
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, batch.id)
+            bindText(stmt, 2, batch.cashierId)
+            bindText(stmt, 3, batch.cashierName)
+            sqlite3_bind_int64(stmt, 4, Int64(batch.totalAmount))
+            sqlite3_bind_int(stmt, 5, Int32(batch.orderCount))
+            bindText(stmt, 6, batch.collageLocalPath)
+            bindText(stmt, 7, batch.collageCloudUrl)
+            sqlite3_bind_double(stmt, 8, batch.handoverTime.timeIntervalSince1970)
+            bindText(stmt, 9, batch.note)
+            bindText(stmt, 10, batch.syncStatus.rawValue)
+            sqlite3_bind_double(stmt, 11, batch.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 12, batch.updatedAt.timeIntervalSince1970)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    func deleteHandoverBatch(id: String) {
+        lock.lock()
+        if let db = db {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM handover_batches WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
+                bindText(stmt, 1, id)
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+        lock.unlock()
+        enqueueDeletion(table: "handover_batches", recordId: id)
+    }
+
+    // MARK: - 5. Orders CRUD (FK4 customer_phone, FK5 customer_id, FK6 handover_batch_id, FK7 cashier_id)
 
     func fetchAllOrders() -> [Order] {
         lock.lock()
@@ -508,7 +992,8 @@ final class DatabaseManager {
         guard let db = db else { return [] }
 
         let sql = """
-        SELECT id, customer_id, batch_capture_id, order_type, payment_method, status,
+        SELECT id, customer_id, customer_phone, handover_batch_id, cashier_id, batch_capture_id,
+               order_type, payment_method, status,
                invoice_code, delivery_code, delivery_slot, summary, delivery_time,
                total_amount, collect_amount, transfer_amount, points_used,
                customer_name_hint, customer_phone_hint, customer_phone_last4,
@@ -521,7 +1006,6 @@ final class DatabaseManager {
         """
         var stmt: OpaquePointer?
         var results: [Order] = []
-
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
             while sqlite3_step(stmt) == SQLITE_ROW {
                 results.append(parseOrder(stmt))
@@ -542,7 +1026,8 @@ final class DatabaseManager {
 
         let sql = """
         INSERT INTO orders (
-            id, customer_id, batch_capture_id, order_type, payment_method, status,
+            id, customer_id, customer_phone, handover_batch_id, cashier_id, batch_capture_id,
+            order_type, payment_method, status,
             invoice_code, delivery_code, delivery_slot, summary, delivery_time,
             total_amount, collect_amount, transfer_amount, points_used,
             customer_name_hint, customer_phone_hint, customer_phone_last4,
@@ -550,9 +1035,12 @@ final class DatabaseManager {
             cashier_name, handover_time,
             local_image_path, cloud_image_url, original_batch_image_path,
             ocr_status, sync_status, note, staff_code, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             customer_id = excluded.customer_id,
+            customer_phone = excluded.customer_phone,
+            handover_batch_id = excluded.handover_batch_id,
+            cashier_id = excluded.cashier_id,
             batch_capture_id = excluded.batch_capture_id,
             order_type = excluded.order_type,
             payment_method = excluded.payment_method,
@@ -584,40 +1072,48 @@ final class DatabaseManager {
             updated_at = excluded.updated_at;
         """
 
+        let fkPhone: String? = {
+            let clean = (order.customerPhone ?? "").normalizedVNPhone
+            return clean.isEmpty ? nil : clean
+        }()
+
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
             bindText(stmt, 1, order.id)
             bindText(stmt, 2, order.customerId)
-            bindText(stmt, 3, order.batchCaptureId)
-            bindText(stmt, 4, order.orderType.rawValue)
-            bindText(stmt, 5, order.paymentMethod.rawValue)
-            bindText(stmt, 6, order.status.rawValue)
-            bindText(stmt, 7, order.invoiceCode.normalizedOVCode)
-            bindText(stmt, 8, order.deliveryCode.trimmingCharacters(in: .whitespacesAndNewlines))
-            bindText(stmt, 9, order.deliverySlot)
-            bindText(stmt, 10, order.summary)
-            sqlite3_bind_double(stmt, 11, order.deliveryTime.timeIntervalSince1970)
-            sqlite3_bind_int64(stmt, 12, Int64(order.totalAmount))
-            sqlite3_bind_int64(stmt, 13, Int64(order.collectAmount))
-            sqlite3_bind_int64(stmt, 14, Int64(order.transferAmount))
-            sqlite3_bind_int64(stmt, 15, Int64(order.pointsUsed))
-            bindText(stmt, 16, order.customerNameHint)
-            bindText(stmt, 17, order.customerPhoneHint.normalizedVNPhone)
-            bindText(stmt, 18, order.customerPhoneLast4)
-            bindText(stmt, 19, order.receiverName)
-            bindText(stmt, 20, order.receiverPhone.normalizedVNPhone)
-            bindText(stmt, 21, order.deliveryAddress)
-            bindText(stmt, 22, order.cashierName)
-            bindDouble(stmt, 23, order.handoverTime?.timeIntervalSince1970)
-            bindText(stmt, 24, order.localImagePath)
-            bindText(stmt, 25, order.cloudImageUrl)
-            bindText(stmt, 26, order.originalBatchImagePath)
-            bindText(stmt, 27, order.ocrStatus.rawValue)
-            bindText(stmt, 28, order.syncStatus.rawValue)
-            bindText(stmt, 29, order.note)
-            bindText(stmt, 30, order.staffCode)
-            sqlite3_bind_double(stmt, 31, order.createdAt.timeIntervalSince1970)
-            sqlite3_bind_double(stmt, 32, order.updatedAt.timeIntervalSince1970)
+            bindText(stmt, 3, fkPhone)
+            bindText(stmt, 4, order.handoverBatchId)
+            bindText(stmt, 5, order.cashierId)
+            bindText(stmt, 6, order.batchCaptureId)
+            bindText(stmt, 7, order.orderType.rawValue)
+            bindText(stmt, 8, order.paymentMethod.rawValue)
+            bindText(stmt, 9, order.status.rawValue)
+            bindText(stmt, 10, order.invoiceCode.normalizedOVCode)
+            bindText(stmt, 11, order.deliveryCode.trimmingCharacters(in: .whitespacesAndNewlines))
+            bindText(stmt, 12, order.deliverySlot)
+            bindText(stmt, 13, order.summary)
+            sqlite3_bind_double(stmt, 14, order.deliveryTime.timeIntervalSince1970)
+            sqlite3_bind_int64(stmt, 15, Int64(order.totalAmount))
+            sqlite3_bind_int64(stmt, 16, Int64(order.collectAmount))
+            sqlite3_bind_int64(stmt, 17, Int64(order.transferAmount))
+            sqlite3_bind_int64(stmt, 18, Int64(order.pointsUsed))
+            bindText(stmt, 19, order.customerNameHint)
+            bindText(stmt, 20, order.customerPhoneHint.normalizedVNPhone)
+            bindText(stmt, 21, order.customerPhoneLast4)
+            bindText(stmt, 22, order.receiverName)
+            bindText(stmt, 23, order.receiverPhone.normalizedVNPhone)
+            bindText(stmt, 24, order.deliveryAddress)
+            bindText(stmt, 25, order.cashierName)
+            bindDouble(stmt, 26, order.handoverTime?.timeIntervalSince1970)
+            bindText(stmt, 27, order.localImagePath)
+            bindText(stmt, 28, order.cloudImageUrl)
+            bindText(stmt, 29, order.originalBatchImagePath)
+            bindText(stmt, 30, order.ocrStatus.rawValue)
+            bindText(stmt, 31, order.syncStatus.rawValue)
+            bindText(stmt, 32, order.note)
+            bindText(stmt, 33, order.staffCode)
+            sqlite3_bind_double(stmt, 34, order.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 35, order.updatedAt.timeIntervalSince1970)
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
@@ -638,55 +1134,111 @@ final class DatabaseManager {
     }
 
     private func parseOrder(_ stmt: OpaquePointer?) -> Order {
-        let handoverInterval = columnOptionalDouble(stmt, 22)
+        let handoverInterval = columnOptionalDouble(stmt, 25)
+        let rawFKPhone = columnOptionalString(stmt, 2)?.normalizedVNPhone
         return Order(
             id: columnString(stmt, 0),
             customerId: columnOptionalString(stmt, 1),
-            batchCaptureId: columnOptionalString(stmt, 2),
-            orderType: OrderType(rawValue: columnString(stmt, 3)) ?? .delivery,
-            paymentMethod: PaymentMethod(rawValue: columnString(stmt, 4)) ?? .cash,
-            status: OrderStatus(rawValue: columnString(stmt, 5)) ?? .pendingHandover,
-            invoiceCode: columnString(stmt, 6),
-            deliveryCode: columnString(stmt, 7),
-            deliverySlot: columnString(stmt, 8),
-            summary: columnString(stmt, 9),
-            deliveryTime: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 10)),
-            totalAmount: Int(sqlite3_column_int64(stmt, 11)),
-            collectAmount: Int(sqlite3_column_int64(stmt, 12)),
-            transferAmount: Int(sqlite3_column_int64(stmt, 13)),
-            pointsUsed: Int(sqlite3_column_int64(stmt, 14)),
-            customerNameHint: columnString(stmt, 15),
-            customerPhoneHint: columnString(stmt, 16),
-            customerPhoneLast4: columnString(stmt, 17),
-            receiverName: columnString(stmt, 18),
-            receiverPhone: columnString(stmt, 19),
-            deliveryAddress: columnString(stmt, 20),
-            cashierName: columnString(stmt, 21),
+            customerPhone: (rawFKPhone?.isEmpty == false) ? rawFKPhone : nil,
+            handoverBatchId: columnOptionalString(stmt, 3),
+            cashierId: columnOptionalString(stmt, 4),
+            batchCaptureId: columnOptionalString(stmt, 5),
+            orderType: OrderType(rawValue: columnString(stmt, 6)) ?? .delivery,
+            paymentMethod: PaymentMethod(rawValue: columnString(stmt, 7)) ?? .cash,
+            status: OrderStatus(rawValue: columnString(stmt, 8)) ?? .pendingHandover,
+            invoiceCode: columnString(stmt, 9),
+            deliveryCode: columnString(stmt, 10),
+            deliverySlot: columnString(stmt, 11),
+            summary: columnString(stmt, 12),
+            deliveryTime: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 13)),
+            totalAmount: Int(sqlite3_column_int64(stmt, 14)),
+            collectAmount: Int(sqlite3_column_int64(stmt, 15)),
+            transferAmount: Int(sqlite3_column_int64(stmt, 16)),
+            pointsUsed: Int(sqlite3_column_int64(stmt, 17)),
+            customerNameHint: columnString(stmt, 18),
+            customerPhoneHint: columnString(stmt, 19),
+            customerPhoneLast4: columnString(stmt, 20),
+            receiverName: columnString(stmt, 21),
+            receiverPhone: columnString(stmt, 22),
+            deliveryAddress: columnString(stmt, 23),
+            cashierName: columnString(stmt, 24),
             handoverTime: handoverInterval.map { Date(timeIntervalSince1970: $0) },
-            localImagePath: columnOptionalString(stmt, 23),
-            cloudImageUrl: columnOptionalString(stmt, 24),
-            originalBatchImagePath: columnOptionalString(stmt, 25),
-            ocrStatus: OcrStatus(rawValue: columnString(stmt, 26)) ?? .done,
-            syncStatus: SyncStatus(rawValue: columnString(stmt, 27)) ?? .pending,
-            note: columnString(stmt, 28),
-            staffCode: columnString(stmt, 29),
-            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 30)),
-            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 31))
+            localImagePath: columnOptionalString(stmt, 26),
+            cloudImageUrl: columnOptionalString(stmt, 27),
+            originalBatchImagePath: columnOptionalString(stmt, 28),
+            ocrStatus: OcrStatus(rawValue: columnString(stmt, 29)) ?? .done,
+            syncStatus: SyncStatus(rawValue: columnString(stmt, 30)) ?? .pending,
+            note: columnString(stmt, 31),
+            staffCode: columnString(stmt, 32),
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 33)),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 34))
         )
     }
 
-    // MARK: - Backup Export
+    // MARK: - SQLite Binding Helpers
+
+    private func bindText(_ stmt: OpaquePointer?, _ index: Int32, _ value: String?) {
+        if let value = value {
+            sqlite3_bind_text(stmt, index, (value as NSString).utf8String, -1, SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func bindDouble(_ stmt: OpaquePointer?, _ index: Int32, _ value: Double?) {
+        if let value = value {
+            sqlite3_bind_double(stmt, index, value)
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func columnString(_ stmt: OpaquePointer?, _ index: Int32) -> String {
+        guard let cStr = sqlite3_column_text(stmt, index) else { return "" }
+        return String(cString: cStr)
+    }
+
+    private func columnOptionalString(_ stmt: OpaquePointer?, _ index: Int32) -> String? {
+        guard sqlite3_column_type(stmt, index) != SQLITE_NULL,
+              let cStr = sqlite3_column_text(stmt, index) else { return nil }
+        return String(cString: cStr)
+    }
+
+    private func columnOptionalDouble(_ stmt: OpaquePointer?, _ index: Int32) -> Double? {
+        guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
+        return sqlite3_column_double(stmt, index)
+    }
+
+    private func encodeStringArray(_ arr: [String]) -> String {
+        guard let data = try? JSONEncoder().encode(arr),
+              let str = String(data: data, encoding: .utf8) else { return "[]" }
+        return str
+    }
+
+    private func decodeStringArray(_ json: String) -> [String] {
+        guard let data = json.data(using: .utf8),
+              let arr = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return arr
+    }
+
+    // MARK: - Full 5-Table Backup Export
 
     struct BackupPayload: Codable {
         let exportedAt: Date
+        let cashiers: [Cashier]
         let customers: [Customer]
+        let customerPhotos: [CustomerPhoto]
+        let handoverBatches: [HandoverBatch]
         let orders: [Order]
     }
 
     func exportBackupJSON() -> Data? {
         let payload = BackupPayload(
             exportedAt: Date(),
+            cashiers: fetchAllCashiers(),
             customers: fetchAllCustomers(),
+            customerPhotos: fetchAllCustomerPhotos(),
+            handoverBatches: fetchAllHandoverBatches(),
             orders: fetchAllOrders()
         )
         let encoder = JSONEncoder()
