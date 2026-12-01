@@ -263,7 +263,9 @@ final class LocalBHXOCRService {
 
         let xs = anchors.map { $0.box.midX }
         let ys = anchors.map { $0.box.midY }
-        let horizontalLayout = ((xs.max() ?? 0) - (xs.min() ?? 0)) >= ((ys.max() ?? 0) - (ys.min() ?? 0))
+        let xSpan: CGFloat = (xs.max() ?? 0) - (xs.min() ?? 0)
+        let ySpan: CGFloat = (ys.max() ?? 0) - (ys.min() ?? 0)
+        let horizontalLayout = xSpan >= ySpan
 
         let sortedAnchors = anchors.sorted { a, b in
             horizontalLayout ? (a.box.midX < b.box.midX) : (a.box.midY > b.box.midY)
