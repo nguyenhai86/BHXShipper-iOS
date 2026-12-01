@@ -20,15 +20,18 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                // 1. Gemini AI
+                // 1. Gemini AI & Offline Vision
                 Section {
-                    HStack {
+                    Toggle("Ưu tiên đọc Offline trên iPhone (0 tốn lượt AI)", isOn: $draftSettings.preferOfflineOCR)
+
+                    HStack(alignment: .top) {
                         if showGeminiKey {
-                            TextField("Gemini API Key (AIza...)", text: $draftSettings.geminiApiKey)
+                            TextField("Dán 1 hoặc nhiều Gemini API Key (mỗi dòng 1 key)", text: $draftSettings.geminiApiKey, axis: .vertical)
+                                .lineLimit(1...4)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         } else {
-                            SecureField("Gemini API Key (AIza...)", text: $draftSettings.geminiApiKey)
+                            SecureField("Dán 1 hoặc nhiều Gemini API Key (AIza...)", text: $draftSettings.geminiApiKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
@@ -39,21 +42,25 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                     }
 
-                    let cleanKey = draftSettings.geminiApiKey.components(separatedBy: .whitespacesAndNewlines).joined()
-                    if !cleanKey.isEmpty && !cleanKey.hasPrefix("AIza") {
+                    let keys = draftSettings.geminiApiKeys
+                    if keys.count > 1 {
+                        Text("Đã nhận \(keys.count) API Key — tự động xoay sang key kế tiếp khi dính giới hạn 20 lượt/ngày!")
+                            .font(.caption)
+                            .foregroundColor(.green)
+                    } else if let first = keys.first, !first.hasPrefix("AIza") {
                         Text("API Key Google AI Studio chuẩn bắt đầu bằng 'AIza...'.")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }
 
-                    Picker("Model AI", selection: $draftSettings.geminiModel) {
+                    Picker("Model AI chính", selection: $draftSettings.geminiModel) {
                         ForEach(GeminiModelOption.allCases) { opt in
                             Text(opt.displayName).tag(opt.rawValue)
                         }
                     }
 
                     if draftSettings.geminiModel == GeminiModelOption.custom.rawValue {
-                        TextField("Tên model (VD: gemini-3.8-flash)", text: $draftSettings.customGeminiModel)
+                        TextField("Tên model (VD: gemini-2.5-flash-lite)", text: $draftSettings.customGeminiModel)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
@@ -67,7 +74,7 @@ struct SettingsView: View {
                             Text("Kiểm tra kết nối Gemini")
                         }
                     }
-                    .disabled(cleanKey.isEmpty || isTestingGemini)
+                    .disabled(keys.isEmpty || isTestingGemini)
 
                     if let msg = geminiTestResult {
                         Text(msg)
@@ -75,7 +82,9 @@ struct SettingsView: View {
                             .foregroundColor(msg.contains("thành công") ? .green : .red)
                     }
                 } header: {
-                    Text("Gemini AI")
+                    Text("AI Đọc Hóa Đơn")
+                } footer: {
+                    Text("Khi dính lỗi 429 hết lượt miễn phí trong ngày, app tự đổi sang model dự phòng / API Key kế tiếp, hoặc tự đọc Offline bằng Apple Vision trên iPhone không giới hạn lượt!")
                 }
 
                 // 2. Supabase Cloud (gọn, đẩy tùy chọn kỹ thuật vào màn hình con)

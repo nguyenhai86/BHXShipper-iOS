@@ -189,11 +189,16 @@ struct CaptureOrderView: View {
                         .cornerRadius(10)
                 }
 
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Button("Đọc Offline (0 token)") {
+                        runOfflineVisionFallback(on: [image])
+                    }
+                    .buttonStyle(.borderedProminent)
+
                     Button("Quét AI lại") {
                         runBatchGeminiAnalysis(on: [image])
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
 
                     Button("Nhập tay") {
                         createManualFallbackDraft(image: image)
@@ -321,10 +326,10 @@ struct CaptureOrderView: View {
         analysisError = nil
         drafts = []
 
-        if store.settings.isGeminiConfigured {
-            runBatchGeminiAnalysis(on: normalizedList)
+        if store.settings.preferOfflineOCR || !store.settings.isGeminiConfigured {
+            runOfflineVisionFallback(on: normalizedList)
         } else {
-            analysisError = "Chưa nhập Gemini API Key trong tab Cài đặt. Vào Cài đặt dán API Key miễn phí từ Google AI Studio, hoặc bấm 'Nhập tay' bên dưới."
+            runBatchGeminiAnalysis(on: normalizedList)
         }
     }
 
@@ -337,6 +342,7 @@ struct CaptureOrderView: View {
         Task {
             var collectedDrafts: [DraftScannedOrder] = []
             var errors: [String] = []
+            var usedOfflineCount = 0
             var lastSource: GeminiImageSourceType = .receiptPhoto
 
             for (idx, img) in images.enumerated() {
@@ -348,6 +354,16 @@ struct CaptureOrderView: View {
                     let generated = store.buildReviewDrafts(from: result, originalImage: img)
                     collectedDrafts.append(contentsOf: generated)
                 } catch {
+                    // TỰ ĐỘNG DỰ PHÒNG bằng Apple Vision trên iPhone khi Gemini dính 429 hết quota hoặc lỗi mạng!
+                    if let localResult = await LocalBHXOCRService.shared.analyzeImage(img) {
+                        lastSource = localResult.sourceType
+                        let generated = store.buildReviewDrafts(from: localResult, originalImage: img)
+                        if !generated.isEmpty {
+                            collectedDrafts.append(contentsOf: generated)
+                            usedOfflineCount += 1
+                            continue
+                        }
+                    }
                     errors.append("Ảnh \(idx + 1): \(error.localizedDescription)")
                 }
             }
@@ -362,9 +378,45 @@ struct CaptureOrderView: View {
                     : errors.joined(separator: "\n")
             } else {
                 drafts = merged
-                if !errors.isEmpty {
+                if usedOfflineCount > 0 {
+                    store.showToast("Gemini hết lượt — Đã tự đọc \(usedOfflineCount) ảnh bằng Apple Vision (0 token)!")
+                } else if !errors.isEmpty {
                     store.showToast("Đọc được \(merged.count) đơn (\(errors.count) ảnh lỗi)")
                 }
+            }
+        }
+    }
+
+    /// Đọc trực tiếp trên iPhone bằng Apple Vision (hoàn toàn miễn phí, không giới hạn lượt/ngày)
+    private func runOfflineVisionFallback(on images: [UIImage]) {
+        isAnalyzing = true
+        analysisError = nil
+        batchTotalImages = images.count
+        batchCurrentIndex = 1
+
+        Task {
+            var collectedDrafts: [DraftScannedOrder] = []
+            var lastSource: GeminiImageSourceType = .receiptPhoto
+
+            for (idx, img) in images.enumerated() {
+                batchCurrentIndex = idx + 1
+                capturedImage = img
+                if let localResult = await LocalBHXOCRService.shared.analyzeImage(img) {
+                    lastSource = localResult.sourceType
+                    let generated = store.buildReviewDrafts(from: localResult, originalImage: img)
+                    collectedDrafts.append(contentsOf: generated)
+                }
+            }
+
+            isAnalyzing = false
+            detectedSourceType = lastSource
+            let merged = store.mergeDraftsWithinBatch(collectedDrafts)
+
+            if merged.isEmpty {
+                analysisError = "Apple Vision chưa nhận ra hóa đơn BHX hợp lệ (OV đủ 17 ký tự). Với ảnh chụp nhiều bill cạnh nhau, hãy bật Gemini AI hoặc chụp rõ từng tờ."
+            } else {
+                drafts = merged
+                store.showToast("Đã đọc \(merged.count) đơn bằng Apple Vision (0 token)!")
             }
         }
     }

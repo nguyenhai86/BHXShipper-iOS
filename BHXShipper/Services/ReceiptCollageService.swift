@@ -66,15 +66,17 @@ final class ReceiptCollageService {
                 let y = padding + CGFloat(row) * (cellHeight + spacing)
                 let cellRect = CGRect(x: x, y: y, width: cellWidth, height: cellHeight)
 
-                let clipPath = UIBezierPath(roundedRect: cellRect, cornerRadius: 12)
+                let clipPath = UIBezierPath(roundedRect: cellRect, cornerRadius: 14)
                 cg.saveGState()
                 clipPath.addClip()
-                UIColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0).setFill()
+                UIColor(red: 0.94, green: 0.95, blue: 0.96, alpha: 1.0).setFill()
                 cg.fill(cellRect)
 
                 if let receiptImg = ImageStorageService.shared.loadImage(relativePath: order.localImagePath)
                     ?? prefetchedCloudImages[order.id] {
-                    let fitted = aspectFitRect(imageSize: receiptImg.size, in: cellRect)
+                    // Chừa viền đệm 8pt xung quanh mỗi tờ hóa đơn để phân tách rạch ròi, không dính sát khung
+                    let innerRect = cellRect.insetBy(dx: 8, dy: 8)
+                    let fitted = aspectFitRect(imageSize: receiptImg.size, in: innerRect)
                     receiptImg.draw(in: fitted)
                 } else {
                     let placeholder = "Chưa có ảnh"
@@ -90,8 +92,8 @@ final class ReceiptCollageService {
                 }
                 cg.restoreGState()
 
-                UIColor.black.withAlphaComponent(0.12).setStroke()
-                clipPath.lineWidth = 2
+                UIColor.black.withAlphaComponent(0.22).setStroke()
+                clipPath.lineWidth = 2.5
                 clipPath.stroke()
 
                 // Số thứ tự rõ nét trên ảnh: 1, 2, 3...

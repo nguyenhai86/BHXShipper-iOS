@@ -134,15 +134,20 @@ final class ImageStorageService {
         return resized.jpegData(compressionQuality: 0.78)
     }
 
-    /// Cắt riêng từng hóa đơn từ ảnh gốc độ phân giải cao theo bounding_box [ymin, xmin, ymax, xmax] (0...1000),
-    /// tự xoay thẳng đứng theo rotationDegrees, VÀ chạy thêm Apple Vision cắt sát mép tờ giấy để loại bỏ tối đa background!
+    /// Cắt riêng từng hóa đơn từ ảnh gốc độ phân giải cao theo bounding_box [ymin, xmin, ymax, xmax] (0...1000):
+    /// - Phân tách rạch ròi các hóa đơn đặt cạnh nhau bằng ranh giới trung điểm giữa siblingBoxes (KHÔNG chồng lấn)
+    /// - Chừa biên an toàn để KHÔNG BAO GIỜ cắt lẹm chữ/số tiền
+    /// - Tự xoay thẳng đứng theo rotationDegrees
+    /// - Cắt gọn nền thừa bằng Apple Vision có lớp BẢO VỆ VÙNG CHỮ (Text-Protected Crop)
     func cropAndRotateReceipt(
         from originalImage: UIImage,
         boundingBox: [Double]?,
-        rotationDegrees: Int = 0
+        rotationDegrees: Int = 0,
+        siblingBoxes: [[Double]] = []
     ) -> UIImage {
         let normalized = normalizeOrientation(originalImage)
         var workingImage = normalized
+        var hasValidSiblings = false
 
         if let box = boundingBox, box.count == 4, let cgImage = normalized.cgImage {
             let ymin = max(0.0, min(1000.0, box[0]))
@@ -151,28 +156,77 @@ final class ImageStorageService {
             let xmax = max(0.0, min(1000.0, box[3]))
 
             if ymax > ymin + 20 && xmax > xmin + 20 {
-                // Lề an toàn rất nhỏ (0.8%) để ôm sát tờ hóa đơn, hạn chế tối đa nền thừa
-                let padY = (ymax - ymin) * 0.008
-                let padX = (xmax - xmin) * 0.008
+                // Biên an toàn rộng hơn (+2.5% dọc, +3.5% ngang) để bù sai số tọa độ AI, tuyệt đối tránh lẹm mép chữ
+                let boxH = ymax - ymin
+                let boxW = xmax - xmin
+                let padY = max(14.0, boxH * 0.025)
+                let padX = max(14.0, boxW * 0.035)
 
-                let adjYMin = max(0.0, ymin - padY)
-                let adjXMin = max(0.0, xmin - padX)
-                let adjYMax = min(1000.0, ymax + padY)
-                let adjXMax = min(1000.0, xmax + padX)
+                var adjYMin = max(0.0, ymin - padY)
+                var adjXMin = max(0.0, xmin - padX)
+                var adjYMax = min(1000.0, ymax + padY)
+                var adjXMax = min(1000.0, xmax + padX)
 
-                let imgW = Double(cgImage.width)
-                let imgH = Double(cgImage.height)
+                // Phân tách rõ ràng với các hóa đơn lân cận trong cùng bức ảnh bằng ranh giới trung điểm
+                for other in siblingBoxes where other.count == 4 {
+                    let oYMin = max(0.0, min(1000.0, other[0]))
+                    let oXMin = max(0.0, min(1000.0, other[1]))
+                    let oYMax = max(0.0, min(1000.0, other[2]))
+                    let oXMax = max(0.0, min(1000.0, other[3]))
 
-                let rect = CGRect(
-                    x: (adjXMin / 1000.0) * imgW,
-                    y: (adjYMin / 1000.0) * imgH,
-                    width: ((adjXMax - adjXMin) / 1000.0) * imgW,
-                    height: ((adjYMax - adjYMin) / 1000.0) * imgH
-                ).integral
+                    // Bỏ qua chính nó
+                    if abs(oYMin - ymin) < 5 && abs(oXMin - xmin) < 5 && abs(oYMax - ymax) < 5 && abs(oXMax - xmax) < 5 {
+                        continue
+                    }
+                    hasValidSiblings = true
 
-                if rect.width > 40 && rect.height > 40,
-                   let croppedCG = cgImage.cropping(to: rect) {
-                    workingImage = UIImage(cgImage: croppedCG, scale: 1.0, orientation: .up)
+                    let minH = max(1.0, min(boxH, oYMax - oYMin))
+                    let verticalOverlap = min(ymax, oYMax) - max(ymin, oYMin)
+                    if verticalOverlap > minH * 0.25 {
+                        // Hóa đơn khác nằm bên TRÁI
+                        if oXMin < xmin && oXMax <= xmin + 35 {
+                            let midpoint = (oXMax + xmin) / 2.0
+                            adjXMin = max(adjXMin, midpoint)
+                        }
+                        // Hóa đơn khác nằm bên PHẢI
+                        if oXMax > xmax && oXMin >= xmax - 35 {
+                            let midpoint = (xmax + oXMin) / 2.0
+                            adjXMax = min(adjXMax, midpoint)
+                        }
+                    }
+
+                    let minW = max(1.0, min(boxW, oXMax - oXMin))
+                    let horizontalOverlap = min(xmax, oXMax) - max(xmin, oXMin)
+                    if horizontalOverlap > minW * 0.25 {
+                        // Hóa đơn khác nằm phía TRÊN
+                        if oYMin < ymin && oYMax <= ymin + 35 {
+                            let midpoint = (oYMax + ymin) / 2.0
+                            adjYMin = max(adjYMin, midpoint)
+                        }
+                        // Hóa đơn khác nằm phía DƯỚI
+                        if oYMax > ymax && oYMin >= ymax - 35 {
+                            let midpoint = (ymax + oYMin) / 2.0
+                            adjYMax = min(adjYMax, midpoint)
+                        }
+                    }
+                }
+
+                // Đảm bảo không bao giờ bị co ngược sau khi kẹp trung điểm
+                if adjXMax > adjXMin + 20 && adjYMax > adjYMin + 20 {
+                    let imgW = Double(cgImage.width)
+                    let imgH = Double(cgImage.height)
+
+                    let rect = CGRect(
+                        x: (adjXMin / 1000.0) * imgW,
+                        y: (adjYMin / 1000.0) * imgH,
+                        width: ((adjXMax - adjXMin) / 1000.0) * imgW,
+                        height: ((adjYMax - adjYMin) / 1000.0) * imgH
+                    ).integral
+
+                    if rect.width > 40 && rect.height > 40,
+                       let croppedCG = cgImage.cropping(to: rect) {
+                        workingImage = UIImage(cgImage: croppedCG, scale: 1.0, orientation: .up)
+                    }
                 }
             }
         }
@@ -182,59 +236,134 @@ final class ImageStorageService {
             workingImage = rotateImage(workingImage, clockwiseDegrees: normalizedRotation)
         }
 
-        // Bước cắt nền tự động bằng Apple Vision (Document Segmentation + Perspective Correction)
-        // để loại bỏ nền bàn / kệ / tay xung quanh tờ hóa đơn trước khi lưu!
-        return trimBackgroundAroundReceipt(workingImage)
+        // Bước cắt nền thông minh bằng Apple Vision có lớp bảo vệ vùng chữ (KHÔNG LẸM CHỮ!)
+        return trimBackgroundAroundReceipt(workingImage, isFromMultiReceiptCrop: hasValidSiblings)
     }
 
-    /// Tự động phát hiện đúng tờ giấy hóa đơn bằng Apple Vision và cắt sạch nền xung quanh (chạy offline trên Neural Engine)
-    func trimBackgroundAroundReceipt(_ image: UIImage) -> UIImage {
+    /// Tự động loại bỏ nền thừa xung quanh hóa đơn bằng Apple Vision + lớp bảo vệ vùng chữ in:
+    /// 1) Quét nhanh toàn bộ khung bao chữ (VNRecognizeTextRequest) để biết chính xác vùng nội dung hóa đơn.
+    /// 2) Chạy VNDetectDocumentSegmentationRequest — CHỈ chấp nhận cắt nắn góc khi khung giấy BAO TRỌN 100% vùng chữ (không lẹm), đồng thời nới nhẹ +2.5% biên trắng quanh mép.
+    /// 3) Nếu giấy bị cong/gấp khiến Document Segmentation có nguy cơ cắt lẹm -> tự động chuyển sang cắt gọn theo khung bao vùng chữ + biên giấy an toàn!
+    func trimBackgroundAroundReceipt(_ image: UIImage, isFromMultiReceiptCrop: Bool = false) -> UIImage {
         let normalized = normalizeOrientation(image)
         guard let cgImage = normalized.cgImage else { return normalized }
 
-        let request = VNDetectDocumentSegmentationRequest()
+        let docRequest = VNDetectDocumentSegmentationRequest()
+        let textRequest = VNRecognizeTextRequest()
+        textRequest.recognitionLevel = .fast
+        textRequest.usesLanguageCorrection = false
+
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-
         do {
-            try handler.perform([request])
-            guard let doc = request.results?.first as? VNRectangleObservation,
-                  doc.confidence >= 0.65 else {
-                return normalized
-            }
-
-            let box = doc.boundingBox
-            let areaRatio = box.width * box.height
-            // Chỉ cắt khi phát hiện tờ giấy chiếm diện tích hợp lý (18% đến 96% khung ảnh — tránh cắt nhầm mảnh nhỏ hoặc khi đã sát sẵn)
-            guard areaRatio >= 0.18 && areaRatio <= 0.96 else {
-                return normalized
-            }
-
-            let ciImage = CIImage(cgImage: cgImage)
-            let w = ciImage.extent.width
-            let h = ciImage.extent.height
-
-            let topLeft = CGPoint(x: doc.topLeft.x * w, y: doc.topLeft.y * h)
-            let topRight = CGPoint(x: doc.topRight.x * w, y: doc.topRight.y * h)
-            let bottomLeft = CGPoint(x: doc.bottomLeft.x * w, y: doc.bottomLeft.y * h)
-            let bottomRight = CGPoint(x: doc.bottomRight.x * w, y: doc.bottomRight.y * h)
-
-            guard let perspective = CIFilter(name: "CIPerspectiveCorrection") else {
-                return normalized
-            }
-            perspective.setValue(ciImage, forKey: kCIInputImageKey)
-            perspective.setValue(CIVector(cgPoint: topLeft), forKey: "inputTopLeft")
-            perspective.setValue(CIVector(cgPoint: topRight), forKey: "inputTopRight")
-            perspective.setValue(CIVector(cgPoint: bottomLeft), forKey: "inputBottomLeft")
-            perspective.setValue(CIVector(cgPoint: bottomRight), forKey: "inputBottomRight")
-
-            if let corrected = perspective.outputImage,
-               corrected.extent.width > 80 && corrected.extent.height > 80,
-               let outCG = ciContext.createCGImage(corrected, from: corrected.extent) {
-                return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
-            }
+            try handler.perform([docRequest, textRequest])
         } catch {
-            // Nếu Vision không nhận ra khung giấy rõ ràng thì giữ nguyên ảnh đã cắt theo Gemini box
+            return normalized
         }
+
+        // 1. Tính khung bao thực tế của toàn bộ chữ in trên hóa đơn (tọa độ Vision 0...1, gốc dưới-trái)
+        let textObservations = (textRequest.results ?? []).filter { obs in
+            let b = obs.boundingBox
+            guard obs.confidence >= 0.30, b.width > 0.015, b.height > 0.004 else { return false }
+            // Nếu là ảnh cắt từ nhiều bill cạnh nhau, bỏ qua 1-2 ký tự nhiễu sát rìa ngoài 2.5%
+            if isFromMultiReceiptCrop && (b.midX < 0.025 || b.midX > 0.975) && b.width < 0.06 {
+                return false
+            }
+            return true
+        }
+
+        var textUnion: CGRect? = nil
+        for obs in textObservations {
+            textUnion = textUnion?.union(obs.boundingBox) ?? obs.boundingBox
+        }
+
+        // 2. Thử dùng Document Segmentation + Perspective Correction NẾU khung giấy bao trọn hoàn toàn vùng chữ
+        if let doc = docRequest.results?.first as? VNRectangleObservation,
+           doc.confidence >= 0.68 {
+            let docBox = doc.boundingBox
+            let areaRatio = docBox.width * docBox.height
+
+            let coversAllText: Bool
+            if let tBox = textUnion {
+                let tolerance: CGFloat = 0.012
+                let intersection = docBox.intersection(tBox)
+                let tArea = max(0.0001, tBox.width * tBox.height)
+                let coverageRatio = intersection.isNull ? 0.0 : (intersection.width * intersection.height) / tArea
+                let noSideClipped =
+                    docBox.minX <= tBox.minX + tolerance &&
+                    docBox.maxX >= tBox.maxX - tolerance &&
+                    docBox.minY <= tBox.minY + tolerance &&
+                    docBox.maxY >= tBox.maxY - tolerance
+                coversAllText = (coverageRatio >= 0.97 && noSideClipped)
+            } else {
+                coversAllText = true
+            }
+
+            if coversAllText && areaRatio >= 0.16 && areaRatio <= 0.95 {
+                let ciImage = CIImage(cgImage: cgImage)
+                let w = ciImage.extent.width
+                let h = ciImage.extent.height
+
+                // Nới nhẹ 4 góc ra ngoài (+3% ngang, +2.5% dọc) từ tâm để mép hóa đơn thoáng đẹp, tuyệt đối không bị lẹm
+                let cx = (doc.topLeft.x + doc.topRight.x + doc.bottomLeft.x + doc.bottomRight.x) / 4.0
+                let cy = (doc.topLeft.y + doc.topRight.y + doc.bottomLeft.y + doc.bottomRight.y) / 4.0
+
+                func safeExpanded(_ pt: CGPoint) -> CGPoint {
+                    let nx = max(0.0, min(1.0, cx + (pt.x - cx) * 1.03))
+                    let ny = max(0.0, min(1.0, cy + (pt.y - cy) * 1.025))
+                    return CGPoint(x: nx * w, y: ny * h)
+                }
+
+                if let perspective = CIFilter(name: "CIPerspectiveCorrection") {
+                    perspective.setValue(ciImage, forKey: kCIInputImageKey)
+                    perspective.setValue(CIVector(cgPoint: safeExpanded(doc.topLeft)), forKey: "inputTopLeft")
+                    perspective.setValue(CIVector(cgPoint: safeExpanded(doc.topRight)), forKey: "inputTopRight")
+                    perspective.setValue(CIVector(cgPoint: safeExpanded(doc.bottomLeft)), forKey: "inputBottomLeft")
+                    perspective.setValue(CIVector(cgPoint: safeExpanded(doc.bottomRight)), forKey: "inputBottomRight")
+
+                    if let corrected = perspective.outputImage,
+                       corrected.extent.width > 100 && corrected.extent.height > 100 {
+                        let ratio = corrected.extent.width / corrected.extent.height
+                        if ratio >= 0.15 && ratio <= 3.5,
+                           let outCG = ciContext.createCGImage(corrected, from: corrected.extent) {
+                            return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback an toàn tuyệt đối: cắt nền dựa theo khung bao chữ + biên giấy trắng rộng rãi (đảm bảo 0% lẹm chữ)
+        if let tBox = textUnion {
+            let padX = max(0.055, tBox.width * 0.09)
+            let padY = max(0.045, tBox.height * 0.06)
+
+            let safeMinX = max(0.0, tBox.minX - padX)
+            let safeMaxX = min(1.0, tBox.maxX + padX)
+            let safeMinY = max(0.0, tBox.minY - padY)
+            let safeMaxY = min(1.0, tBox.maxY + padY)
+
+            let normW = safeMaxX - safeMinX
+            let normH = safeMaxY - safeMinY
+            let normArea = normW * normH
+
+            if normArea >= 0.18 && normArea <= 0.92 {
+                let imgW = CGFloat(cgImage.width)
+                let imgH = CGFloat(cgImage.height)
+                // Đổi từ hệ tọa độ Vision (gốc dưới-trái) sang CGImage (gốc trên-trái)
+                let cropRect = CGRect(
+                    x: safeMinX * imgW,
+                    y: (1.0 - safeMaxY) * imgH,
+                    width: normW * imgW,
+                    height: normH * imgH
+                ).integral
+
+                if cropRect.width > 100 && cropRect.height > 100,
+                   let outCG = cgImage.cropping(to: cropRect) {
+                    return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
+                }
+            }
+        }
+
         return normalized
     }
 

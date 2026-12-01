@@ -61,6 +61,56 @@ struct GeminiExtractedItem: Codable, Identifiable {
         case rotationDegrees = "rotation_degrees"
     }
 
+    init(
+        invoiceCode: String?,
+        deliveryCode: String?,
+        deliverySlot: String?,
+        deliveryTimeText: String?,
+        summary: String?,
+        hasShippingFeeLine: Bool?,
+        hasBankTransferLine: Bool?,
+        isStorePickup: Bool?,
+        totalAmount: Int?,
+        collectAmount: Int?,
+        transferAmount: Int?,
+        pointsUsed: Int?,
+        paymentMethod: String?,
+        customerName: String?,
+        customerPhone: String?,
+        customerPhoneLast4: String?,
+        receiverName: String?,
+        receiverPhone: String?,
+        deliveryAddress: String?,
+        note: String?,
+        staffCode: String?,
+        boundingBox: [Double]?,
+        rotationDegrees: Int?
+    ) {
+        self.invoiceCode = invoiceCode
+        self.deliveryCode = deliveryCode
+        self.deliverySlot = deliverySlot
+        self.deliveryTimeText = deliveryTimeText
+        self.summary = summary
+        self.hasShippingFeeLine = hasShippingFeeLine
+        self.hasBankTransferLine = hasBankTransferLine
+        self.isStorePickup = isStorePickup
+        self.totalAmount = totalAmount
+        self.collectAmount = collectAmount
+        self.transferAmount = transferAmount
+        self.pointsUsed = pointsUsed
+        self.paymentMethod = paymentMethod
+        self.customerName = customerName
+        self.customerPhone = customerPhone
+        self.customerPhoneLast4 = customerPhoneLast4
+        self.receiverName = receiverName
+        self.receiverPhone = receiverPhone
+        self.deliveryAddress = deliveryAddress
+        self.note = note
+        self.staffCode = staffCode
+        self.boundingBox = boundingBox
+        self.rotationDegrees = rotationDegrees
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         invoiceCode = try? c.decodeIfPresent(String.self, forKey: .invoiceCode)
@@ -110,6 +160,11 @@ struct GeminiImageAnalysisResult: Codable {
     enum CodingKeys: String, CodingKey {
         case sourceType = "source_type"
         case items
+    }
+
+    init(sourceType: GeminiImageSourceType, items: [GeminiExtractedItem]) {
+        self.sourceType = sourceType
+        self.items = items
     }
 
     init(from decoder: Decoder) throws {
@@ -170,14 +225,13 @@ final class GeminiService {
     // MARK: - 1. Analyze Receipt Photo(s) OR BHX App Screenshot(s)
 
     func analyzeImage(_ image: UIImage, settings: AppSettings) async throws -> GeminiImageAnalysisResult {
-        let apiKey = settings.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !apiKey.isEmpty else { throw GeminiError.missingApiKey }
+        let keys = settings.geminiApiKeys
+        guard !keys.isEmpty else { throw GeminiError.missingApiKey }
         guard let jpegData = ImageStorageService.shared.prepareJPEGForGemini(image) else {
             throw GeminiError.invalidImage
         }
 
         let base64Image = jpegData.base64EncodedString()
-        let model = settings.activeGeminiModel
 
         let prompt = """
         Bạn là hệ thống OCR chuyên trích xuất dữ liệu cho nhân viên giao hàng Bách Hóa Xanh (BHX) tại Việt Nam.
@@ -202,7 +256,7 @@ final class GeminiService {
              * customer_name: Tên khách từ dòng cuối "Hóa đơn tích điểm cho A/C <Tên> ***<4 số>" (VD: "A/C Hồng").
              * customer_phone: "" (vì bill giấy che 6 số đầu).
              * customer_phone_last4: 4 chữ số cuối sau dấu *** (VD: "0004", "6677").
-             * bounding_box: Khung bao CỰC SÁT 4 mép tờ giấy trắng của TỜ HÓA ĐƠN NÀY dạng [ymin, xmin, ymax, xmax] chuẩn hóa 0..1000, LOẠI BỎ TỐI ĐA nền bàn/kệ/tay xung quanh (TUYỆT ĐỐI KHÔNG trả về [0,0,1000,1000] nếu quanh hóa đơn có nền thừa!).
+             * bounding_box: Khung bao ĐẦY ĐỦ 100% tờ giấy trắng của TỜ HÓA ĐƠN NÀY dạng [ymin, xmin, ymax, xmax] chuẩn hóa 0..1000, từ mép trên cùng ("PHIẾU THANH TOÁN") đến hết dòng cuối cùng ("Hóa đơn tích điểm..."). Chừa biên trắng rất mỏng quanh 4 mép giấy — TUYỆT ĐỐI KHÔNG cắt lẹm vào chữ, mã OV, hay cột số tiền bên phải! Khi ảnh có nhiều tờ hóa đơn đặt cạnh nhau, khung của mỗi tờ phải PHÂN TÁCH RÕ RÀNG, KHÔNG chồng lấn sang tờ bên cạnh. (Không trả về [0,0,1000,1000] nếu quanh hóa đơn có nhiều nền bàn thừa).
              * rotation_degrees: Số độ cần xoay thêm theo chiều kim đồng hồ (0, 90, 180, hoặc 270) để tờ hóa đơn dựng thẳng đứng đọc xuôi bình thường (VD nếu đầu hóa đơn đang quay sang phải thì cần xoay 270 độ; đầu quay sang trái cần xoay 90 độ; thẳng đứng rồi thì 0).
 
         2) "app_screenshot": Ảnh chụp màn hình App giao hàng nội bộ Bách Hóa Xanh ("Giao hàng" hoặc "Quản lý đơn hàng"), có thể chứa 1 HOẶC NHIỀU thẻ đơn hàng.
@@ -234,8 +288,8 @@ final class GeminiService {
               "delivery_time_text": "",
               "summary": "",
               "has_shipping_fee_line": true,
+              "has_bank_transfer_line": false,
               "is_store_pickup": false,
-              "shipping_fee": 0,
               "total_amount": 0,
               "collect_amount": 0,
               "transfer_amount": 0,
@@ -334,7 +388,8 @@ final class GeminiService {
             ]
         ]
 
-        let text = try await sendGeminiRequest(model: model, apiKey: apiKey, body: body)
+        // Tự động xoay vòng qua tất cả API Key + chuỗi model dự phòng khi gặp 429 (hết quota) hoặc 404
+        let text = try await sendGeminiRequestWithFallback(settings: settings, body: body)
         let cleaned = extractJSONObject(from: text)
         guard let data = cleaned.data(using: .utf8) else {
             throw GeminiError.decodingFailed("UTF-8 conversion error")
@@ -348,8 +403,7 @@ final class GeminiService {
 
     /// Dự phòng dùng Gemini AI đọc dãy số dưới mã vạch tích điểm nếu ảnh màn hình mờ làm Vision không quét được
     func extractLoyaltyBarcodeFallback(_ image: UIImage, settings: AppSettings) async -> String? {
-        let apiKey = settings.geminiApiKey.components(separatedBy: .whitespacesAndNewlines).joined()
-        guard !apiKey.isEmpty, let jpegData = ImageStorageService.shared.prepareJPEGForGemini(image) else {
+        guard settings.isGeminiConfigured, let jpegData = ImageStorageService.shared.prepareJPEGForGemini(image) else {
             return nil
         }
         let body: [String: Any] = [
@@ -363,7 +417,7 @@ final class GeminiService {
             ],
             "generationConfig": ["temperature": 0.0, "maxOutputTokens": 128]
         ]
-        if let reply = try? await sendGeminiRequest(model: settings.activeGeminiModel, apiKey: apiKey, body: body) {
+        if let reply = try? await sendGeminiRequestWithFallback(settings: settings, body: body) {
             let clean = reply.components(separatedBy: .whitespacesAndNewlines).joined()
             return clean.isEmpty ? nil : clean
         }
@@ -457,7 +511,7 @@ final class GeminiService {
         return NoteClassificationResult(severity: severity, suggestedTags: tags, shortWarning: shortWarning)
     }
 
-    /// Phân tích ngữ nghĩa bằng Gemini AI (tự động fallback về bản offline nếu không có mạng / API key)
+    /// Phân tích ngữ nghĩa bằng Gemini AI (hiểu đúng ngữ cảnh, phủ định tiếng Việt, tránh phân loại loạn; tự fallback offline nếu mất mạng)
     func classifyCustomerNoteAI(_ note: String, settings: AppSettings) async -> NoteClassificationResult {
         let offline = classifyCustomerNoteOffline(note)
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -466,37 +520,51 @@ final class GeminiService {
         }
 
         let prompt = """
-        Bạn là trợ lý cho nhân viên giao hàng Bách Hóa Xanh. Hãy đọc ghi chú lưu ý về khách hàng sau và đánh giá mức độ màu cảnh báo:
+        Bạn là trợ lý phân loại ghi chú khách hàng cho nhân viên giao hàng Bách Hóa Xanh (BHX) tại Việt Nam.
+        Hãy đọc thật kỹ ngữ nghĩa thực tế (chú ý câu phủ định như "không hay bùng", "chó đã nhốt", "nhìn khó tính nhưng rất dễ") của ghi chú sau:
         Ghi chú: "\(trimmed)"
 
-        Quy tắc chọn "severity":
-        - "red": Rủi ro cao (hay bùng/bom hàng, đặt không nhận, tắt máy, hủy ngang, thái độ gắt/chửi bới, nhà chó dữ nguy hiểm).
-        - "amber": Cần chú ý khi giao (khách khó tính, yêu cầu bỏ bọc/túi, kiểm hàng kỹ, yêu cầu giờ giao cụ thể, gọi trước, hẻm khó tìm).
-        - "green": Khách tốt (khách quen, dễ tính, vui vẻ, hay bo, chuyển khoản nhanh).
-        - "neutral": Thông tin bình thường không mang tính cảnh báo hay khen.
+        Quy tắc chọn "severity" (CHỈ chọn 1 trong 4 mức):
+        - "red": Rủi ro cao thực sự (hay bùng/bom hàng, đặt không nhận, cố tình tắt máy, hủy ngang, chửi bới/gây sự, nhà chó dữ thả rông nguy hiểm).
+        - "amber": Cần lưu ý đặc biệt khi giao (khách khó tính/kỹ tính, yêu cầu bỏ bọc/túi riêng, kiểm hàng kỹ, chỉ nhận giờ hành chính, bắt gọi trước, hẻm sâu khó tìm, không gọi buổi trưa).
+        - "green": Khách tốt / thân thiện (khách quen, dễ tính, vui vẻ, hay bo thêm, chuyển khoản nhanh, cho để hàng trước cửa).
+        - "neutral": Chỉ là thông tin mô tả trung tính (VD: "nhà cổng màu xanh", "nhà bán tạp hóa") không mang ý cảnh báo hay khen.
 
-        Trả về DUY NHẤT JSON:
+        Quy tắc chọn "suggested_tags" (tối đa 3 nhãn ngắn, ưu tiên dùng đúng các nhãn chuẩn sau nếu khớp):
+        ["Hay bùng hàng", "Nhà chó dữ", "Khó tính", "Yêu cầu bỏ bọc", "Kiểm hàng kỹ", "Gọi trước", "Giao giờ hành chính", "Khách quen", "Dễ tính", "Hay chuyển khoản"]
+
+        Trả về DUY NHẤT JSON đúng schema:
         {
           "severity": "red" | "amber" | "green" | "neutral",
-          "suggested_tags": ["tối đa 3 nhãn ngắn tiếng Việt, VD: Hay bùng hàng, Yêu cầu bỏ bọc, Khó tính, Dễ tính..."],
-          "short_warning": "Tóm tắt cảnh báo/lưu ý trong tối đa 8 từ tiếng Việt"
+          "suggested_tags": ["..."],
+          "short_warning": "Tóm tắt thật ngắn gọn trong tối đa 8 từ tiếng Việt"
         }
         """
+
+        let noteSchema: [String: Any] = [
+            "type": "OBJECT",
+            "properties": [
+                "severity": ["type": "STRING", "enum": ["red", "amber", "green", "neutral"]],
+                "suggested_tags": [
+                    "type": "ARRAY",
+                    "items": ["type": "STRING"]
+                ],
+                "short_warning": ["type": "STRING"]
+            ],
+            "required": ["severity", "suggested_tags", "short_warning"]
+        ]
 
         let body: [String: Any] = [
             "contents": [["parts": [["text": prompt]]]],
             "generationConfig": [
-                "temperature": 0.1,
-                "responseMimeType": "application/json"
+                "temperature": 0.05,
+                "responseMimeType": "application/json",
+                "responseSchema": noteSchema
             ]
         ]
 
         do {
-            let text = try await sendGeminiRequest(
-                model: settings.activeGeminiModel,
-                apiKey: settings.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines),
-                body: body
-            )
+            let text = try await sendGeminiRequestWithFallback(settings: settings, body: body)
             let cleaned = extractJSONObject(from: text)
             if let data = cleaned.data(using: .utf8),
                let parsed = try? JSONDecoder().decode(NoteClassificationResult.self, from: data) {
@@ -511,14 +579,17 @@ final class GeminiService {
     // MARK: - 3. Test API Key & Fetch Live Available Models
 
     func fetchAvailableModels(apiKey: String) async throws -> [String] {
-        let trimmed = apiKey.components(separatedBy: .whitespacesAndNewlines).joined()
-        guard !trimmed.isEmpty else { throw GeminiError.missingApiKey }
+        let firstKey = apiKey
+            .components(separatedBy: CharacterSet(charactersIn: "\n\r,;"))
+            .map { $0.components(separatedBy: .whitespacesAndNewlines).joined() }
+            .first(where: { !$0.isEmpty }) ?? ""
+        guard !firstKey.isEmpty else { throw GeminiError.missingApiKey }
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models") else {
             throw GeminiError.invalidURL
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.setValue(trimmed, forHTTPHeaderField: "x-goog-api-key")
+        request.setValue(firstKey, forHTTPHeaderField: "x-goog-api-key")
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -539,22 +610,62 @@ final class GeminiService {
     }
 
     func testConnection(settings: AppSettings) async -> Result<String, Error> {
-        let apiKey = settings.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !apiKey.isEmpty else { return .failure(GeminiError.missingApiKey) }
+        let keys = settings.geminiApiKeys
+        guard !keys.isEmpty else { return .failure(GeminiError.missingApiKey) }
 
         let body: [String: Any] = [
             "contents": [["parts": [["text": "Trả lời ngắn gọn 2 từ: OK BHX"]]]],
             "generationConfig": ["maxOutputTokens": 256]
         ]
         do {
-            let reply = try await sendGeminiRequest(model: settings.activeGeminiModel, apiKey: apiKey, body: body)
-            return .success("Kết nối thành công (\(settings.activeGeminiModel)): \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
+            let (reply, usedModel, keyIndex) = try await sendGeminiRequestWithFallbackInfo(settings: settings, body: body)
+            let keyNote = keys.count > 1 ? " [Key #\(keyIndex + 1)]" : ""
+            return .success("Kết nối thành công (\(usedModel)\(keyNote)): \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
         } catch {
             return .failure(error)
         }
     }
 
-    // MARK: - Networking Helper
+    // MARK: - Multi-Key & Multi-Model Auto-Fallback Networking
+
+    private func sendGeminiRequestWithFallback(settings: AppSettings, body: [String: Any]) async throws -> String {
+        let (text, _, _) = try await sendGeminiRequestWithFallbackInfo(settings: settings, body: body)
+        return text
+    }
+
+    private func sendGeminiRequestWithFallbackInfo(
+        settings: AppSettings,
+        body: [String: Any]
+    ) async throws -> (text: String, model: String, keyIndex: Int) {
+        let keys = settings.geminiApiKeys
+        guard !keys.isEmpty else { throw GeminiError.missingApiKey }
+        let models = settings.fallbackModelChain
+
+        var lastError: Error = GeminiError.emptyResponse
+
+        // Thử từng model -> với mỗi model xoay qua tất cả API Key đã dán
+        for model in models {
+            for (idx, key) in keys.enumerated() {
+                do {
+                    let reply = try await sendGeminiRequest(model: model, apiKey: key, body: body)
+                    return (reply, model, idx)
+                } catch let err as GeminiError {
+                    lastError = err
+                    switch err {
+                    case .httpError(let code, _) where code == 429 || code == 404 || code == 503:
+                        // Hết quota 20 lượt/ngày (429) hoặc model cũ (404) -> tự động xoay key / đổi model kế tiếp!
+                        continue
+                    default:
+                        throw err
+                    }
+                } catch {
+                    lastError = error
+                    throw error
+                }
+            }
+        }
+        throw lastError
+    }
 
     private func sendGeminiRequest(model: String, apiKey: String, body: [String: Any]) async throws -> String {
         let cleanModel = model

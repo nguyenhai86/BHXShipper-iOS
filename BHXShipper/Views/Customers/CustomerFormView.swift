@@ -14,6 +14,9 @@ struct CustomerFormView: View {
     var onSaved: ((Customer) -> Void)? = nil
 
     @State private var customer: Customer = Customer()
+    @State private var initialNote: String = ""
+    @State private var isAnalyzingNoteAI = false
+    @State private var didAnalyzeCurrentNoteWithAI = false
     @State private var isLocatingGPS = false
     @State private var isParsingMapLink = false
     @State private var userManuallyPickedSeverity = false
@@ -59,6 +62,8 @@ struct CustomerFormView: View {
 
                             Button("Mở hồ sơ \"\(owner.name)\" để sửa") {
                                 customer = owner
+                                initialNote = owner.note.trimmingCharacters(in: .whitespacesAndNewlines)
+                                didAnalyzeCurrentNoteWithAI = false
                             }
                             .font(.caption.weight(.bold))
                         }
@@ -66,20 +71,54 @@ struct CustomerFormView: View {
                     }
                 }
 
-                // 2. Lưu ý + 4 nút chấm màu AI + 1 hàng chip nhãn gọn
-                Section("Lưu ý & Mức độ màu (AI tự gán)") {
+                // 2. Lưu ý + 4 nút chấm màu AI + nút Phân tích AI + 1 hàng chip nhãn gọn
+                Section("Lưu ý & Mức độ màu (AI phân tích)") {
                     TextField("Ghi chú (VD: Hay bùng hàng, khó tính, yêu cầu bỏ bọc...)", text: $customer.note, axis: .vertical)
                         .lineLimit(2...5)
                         .onChange(of: customer.note) { newVal in
-                            if !userManuallyPickedSeverity {
-                                let offline = GeminiService.shared.classifyCustomerNoteOffline(newVal)
-                                customer.severity = offline.severity
-                                customer.aiWarningSummary = offline.shortWarning
-                                for tag in offline.suggestedTags where !customer.tags.contains(tag) {
-                                    customer.tags.append(tag)
-                                }
+                            didAnalyzeCurrentNoteWithAI = false
+                            let trimmed = newVal.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed.isEmpty && !userManuallyPickedSeverity {
+                                customer.severity = .neutral
+                                customer.aiWarningSummary = ""
                             }
                         }
+
+                    // Nút chạy AI phân tích trực tiếp ngay trên form (tránh phân loại loạn từ khóa)
+                    if !customer.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        HStack(spacing: 8) {
+                            Button {
+                                analyzeNoteWithAI()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if isAnalyzingNoteAI {
+                                        ProgressView()
+                                            .scaleEffect(0.8)
+                                    } else {
+                                        Image(systemName: "sparkles")
+                                    }
+                                    Text(isAnalyzingNoteAI ? "AI đang phân tích..." : "Phân tích lưu ý bằng AI")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.accentColor.opacity(0.14))
+                                .foregroundColor(.accentColor)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isAnalyzingNoteAI)
+
+                            Spacer()
+
+                            if !customer.aiWarningSummary.isEmpty {
+                                Text(customer.aiWarningSummary)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(customer.severity.color)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
 
                     // 4 nút màu gọn 1 hàng
                     HStack(spacing: 8) {
@@ -341,8 +380,10 @@ struct CustomerFormView: View {
             .onAppear {
                 if let existing = existingCustomer {
                     customer = existing
+                    initialNote = existing.note.trimmingCharacters(in: .whitespacesAndNewlines)
                 } else if let prefill = prefillCustomer {
                     customer = prefill
+                    initialNote = prefill.note.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
             }
             .sheet(isPresented: $showHouseCamera) {
@@ -422,29 +463,65 @@ struct CustomerFormView: View {
         }
     }
 
+    private func analyzeNoteWithAI() {
+        let trimmed = customer.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isAnalyzingNoteAI = true
+        Task {
+            defer { isAnalyzingNoteAI = false }
+            let result = await GeminiService.shared.classifyCustomerNoteAI(trimmed, settings: store.settings)
+            userManuallyPickedSeverity = false
+            customer.severity = result.severity
+            customer.aiWarningSummary = result.shortWarning
+            // Cập nhật gọn gàng tối đa 3 nhãn chuẩn từ AI (không nối dồn gây loạn nhãn)
+            if !result.suggestedTags.isEmpty {
+                customer.tags = Array(result.suggestedTags.prefix(3))
+            }
+            didAnalyzeCurrentNoteWithAI = true
+        }
+    }
+
     private func saveWithOptionalAIUpgrade() {
-        let trimmedNote = customer.note.trimmingCharacters(in: .whitespacesAndNewlines)
         let appStore = store
-        let savedCustomer = customer
-        let settingsSnapshot = store.settings
-        let manualOverride = userManuallyPickedSeverity
+        let settings = store.settings
+        let trimmedNote = customer.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let noteChanged = (trimmedNote != initialNote)
+        let shouldRunAI = !userManuallyPickedSeverity
+            && !trimmedNote.isEmpty
+            && !didAnalyzeCurrentNoteWithAI
+            && (noteChanged || customer.aiWarningSummary.isEmpty)
+
+        // Nếu chưa phân tích AI trước khi bấm Lưu, gán tạm mức phân loại nhanh để hiển thị ngay lập tức
+        var savedCustomer = customer
+        if shouldRunAI && !settings.isGeminiConfigured {
+            let offline = GeminiService.shared.classifyCustomerNoteOffline(trimmedNote)
+            savedCustomer.severity = offline.severity
+            savedCustomer.aiWarningSummary = offline.shortWarning
+            if savedCustomer.tags.isEmpty {
+                savedCustomer.tags = Array(offline.suggestedTags.prefix(3))
+            }
+        }
 
         appStore.saveCustomer(savedCustomer)
         onSaved?(savedCustomer)
         dismiss()
 
-        if !trimmedNote.isEmpty && settingsSnapshot.isGeminiConfigured {
-            Task { @MainActor in
-                let aiResult = await GeminiService.shared.classifyCustomerNoteAI(trimmedNote, settings: settingsSnapshot)
-                var upgraded = savedCustomer
-                if !manualOverride {
-                    upgraded.severity = aiResult.severity
+        // Gọi Gemini AI phân tích ngữ nghĩa lưu ý ở nền (chỉ khi nội dung lưu ý thực sự thay đổi để tiết kiệm quota & phân loại chuẩn)
+        if shouldRunAI && settings.isGeminiConfigured {
+            let customerId = savedCustomer.id
+            Task {
+                let aiResult = await GeminiService.shared.classifyCustomerNoteAI(trimmedNote, settings: settings)
+                await MainActor.run {
+                    if var latest = appStore.customer(forId: customerId),
+                       latest.note.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedNote {
+                        latest.severity = aiResult.severity
+                        latest.aiWarningSummary = aiResult.shortWarning
+                        if !aiResult.suggestedTags.isEmpty {
+                            latest.tags = Array(aiResult.suggestedTags.prefix(3))
+                        }
+                        appStore.saveCustomer(latest)
+                    }
                 }
-                upgraded.aiWarningSummary = aiResult.shortWarning
-                for tag in aiResult.suggestedTags where !upgraded.tags.contains(tag) {
-                    upgraded.tags.append(tag)
-                }
-                appStore.saveCustomer(upgraded)
             }
         }
     }

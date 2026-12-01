@@ -608,13 +608,15 @@ final class AppStore: ObservableObject {
 
             let custName = (item.customerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
-            // Cắt & xoay thẳng đứng nếu là hóa đơn giấy
+            // Cắt & xoay thẳng đứng nếu là hóa đơn giấy (truyền thêm tất cả siblingBoxes để phân tách rõ giữa các tờ!)
             let cropped: UIImage?
             if analysis.sourceType == .receiptPhoto {
+                let allBoxes = analysis.items.compactMap { $0.boundingBox }.filter { $0.count == 4 }
                 cropped = ImageStorageService.shared.cropAndRotateReceipt(
                     from: originalImage,
                     boundingBox: item.boundingBox,
-                    rotationDegrees: item.rotationDegrees ?? 0
+                    rotationDegrees: item.rotationDegrees ?? 0,
+                    siblingBoxes: allBoxes
                 )
             } else {
                 cropped = nil

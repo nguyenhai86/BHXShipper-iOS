@@ -509,31 +509,50 @@ struct OrderDetailView: View {
         isReScanning = true
         Task {
             defer { isReScanning = false }
-            do {
-                let result = try await GeminiService.shared.analyzeImage(image, settings: store.settings)
-                if let first = store.buildReviewDrafts(from: result, originalImage: image).first {
-                    var updated = order
-                    updated.invoiceCode = first.invoiceCode
-                    updated.deliveryCode = first.deliveryCode
-                    updated.deliverySlot = first.deliverySlot
-                    updated.summary = first.summary
-                    updated.deliveryTime = first.deliveryTime
-                    updated.orderType = first.orderType
-                    updated.paymentMethod = first.paymentMethod
-                    updated.totalAmount = first.totalAmount
-                    updated.collectAmount = first.collectAmount
-                    updated.transferAmount = first.transferAmount
-                    updated.pointsUsed = first.pointsUsed
-                    updated.customerNameHint = first.customerNameHint
-                    updated.customerPhoneHint = first.customerPhoneHint
-                    updated.customerPhoneLast4 = first.customerPhoneLast4
-                    updated.ocrStatus = .done
-                    updated.status = first.status
-                    store.saveOrder(updated)
-                    store.showToast("Đã quét AI cập nhật xong!")
+            var result: GeminiImageAnalysisResult?
+            var usedOffline = false
+
+            if store.settings.preferOfflineOCR || !store.settings.isGeminiConfigured {
+                result = await LocalBHXOCRService.shared.analyzeImage(image)
+                usedOffline = true
+            } else {
+                do {
+                    result = try await GeminiService.shared.analyzeImage(image, settings: store.settings)
+                } catch {
+                    // Tự động chuyển sang Apple Vision OCR trên iPhone nếu Gemini hết quota 429 hoặc mất mạng
+                    if let fallback = await LocalBHXOCRService.shared.analyzeImage(image) {
+                        result = fallback
+                        usedOffline = true
+                    } else {
+                        store.showToast("Lỗi quét AI: \(error.localizedDescription)")
+                        return
+                    }
                 }
-            } catch {
-                store.showToast("Lỗi quét AI: \(error.localizedDescription)")
+            }
+
+            if let res = result,
+               let first = store.buildReviewDrafts(from: res, originalImage: image).first {
+                var updated = order
+                updated.invoiceCode = first.invoiceCode
+                updated.deliveryCode = first.deliveryCode
+                updated.deliverySlot = first.deliverySlot
+                updated.summary = first.summary
+                updated.deliveryTime = first.deliveryTime
+                updated.orderType = first.orderType
+                updated.paymentMethod = first.paymentMethod
+                updated.totalAmount = first.totalAmount
+                updated.collectAmount = first.collectAmount
+                updated.transferAmount = first.transferAmount
+                updated.pointsUsed = first.pointsUsed
+                updated.customerNameHint = first.customerNameHint
+                updated.customerPhoneHint = first.customerPhoneHint
+                updated.customerPhoneLast4 = first.customerPhoneLast4
+                updated.ocrStatus = .done
+                updated.status = first.status
+                store.saveOrder(updated)
+                store.showToast(usedOffline ? "Đã đọc Offline trên iPhone cập nhật xong!" : "Đã quét AI cập nhật xong!")
+            } else {
+                store.showToast("Không nhận diện được hóa đơn trong ảnh này")
             }
         }
     }
