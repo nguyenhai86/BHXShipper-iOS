@@ -7,10 +7,7 @@ struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
 
     @State private var draftSettings: AppSettings = AppSettings.load()
-    @State private var showGeminiKey: Bool = false
     @State private var showSupabaseKey: Bool = false
-    @State private var isTestingGemini = false
-    @State private var geminiTestResult: String? = nil
 
     @State private var cleanupAgeDays: Int = 0
     @State private var showCleanupConfirm = false
@@ -20,90 +17,41 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                // 1. Gemini AI & Offline Vision
-                Section {
-                    Toggle("Ưu tiên đọc Offline trên iPhone (0 tốn lượt AI)", isOn: $draftSettings.preferOfflineOCR)
+                // 1. AI Đọc Hóa Đơn (gọn gàng)
+                Section("AI Đọc Hóa Đơn") {
+                    Toggle("Ưu tiên đọc Offline", isOn: $draftSettings.preferOfflineOCR)
 
-                    HStack(alignment: .top) {
-                        if showGeminiKey {
-                            TextField("Dán 1 hoặc nhiều Gemini API Key (mỗi dòng 1 key)", text: $draftSettings.geminiApiKey, axis: .vertical)
-                                .lineLimit(1...4)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                        } else {
-                            SecureField("Dán 1 hoặc nhiều Gemini API Key (AIza...)", text: $draftSettings.geminiApiKey)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                        }
-                        Button { showGeminiKey.toggle() } label: {
-                            Image(systemName: showGeminiKey ? "eye.slash" : "eye")
-                                .foregroundColor(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    let keys = draftSettings.geminiApiKeys
-                    if keys.count > 1 {
-                        Text("Đã nhận \(keys.count) API Key — tự động xoay sang key kế tiếp khi dính giới hạn 20 lượt/ngày!")
-                            .font(.caption)
-                            .foregroundColor(.green)
-                    } else if let first = keys.first, !first.hasPrefix("AIza") {
-                        Text("API Key Google AI Studio chuẩn bắt đầu bằng 'AIza...'.")
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                    }
-
-                    Picker("Model AI chính", selection: $draftSettings.geminiModel) {
-                        ForEach(GeminiModelOption.allCases) { opt in
-                            Text(opt.displayName).tag(opt.rawValue)
-                        }
-                    }
-
-                    if draftSettings.geminiModel == GeminiModelOption.custom.rawValue {
-                        TextField("Tên model (VD: gemini-2.5-flash-lite)", text: $draftSettings.customGeminiModel)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-
-                    Button {
-                        saveSettings()
-                        testGemini()
+                    NavigationLink {
+                        GeminiKeysSettingsView(draftSettings: $draftSettings, onSave: saveSettings)
                     } label: {
                         HStack {
-                            if isTestingGemini { ProgressView() }
-                            Text("Kiểm tra kết nối Gemini")
+                            Label("Gemini API Key", systemImage: "key.fill")
+                            Spacer()
+                            let activeCount = draftSettings.activeGeminiKeyEntries.count
+                            Text(activeCount > 0 ? "\(activeCount) Key" : "Chưa có")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(activeCount > 0 ? .green : .orange)
                         }
                     }
-                    .disabled(keys.isEmpty || isTestingGemini)
-
-                    if let msg = geminiTestResult {
-                        Text(msg)
-                            .font(.caption)
-                            .foregroundColor(msg.contains("thành công") ? .green : .red)
-                    }
-                } header: {
-                    Text("AI Đọc Hóa Đơn")
-                } footer: {
-                    Text("Khi dính lỗi 429 hết lượt miễn phí trong ngày, app tự đổi sang model dự phòng / API Key kế tiếp, hoặc tự đọc Offline bằng Apple Vision trên iPhone không giới hạn lượt!")
                 }
 
-                // 2. Supabase Cloud (gọn, đẩy tùy chọn kỹ thuật vào màn hình con)
-                Section {
-                    Toggle("Đồng bộ Cloud (Supabase)", isOn: $draftSettings.cloudSyncEnabled)
+                // 2. Cloud (chỉ hiển thị trong Cài đặt)
+                Section("Cloud (Supabase)") {
+                    Toggle("Đồng bộ Cloud", isOn: $draftSettings.cloudSyncEnabled)
 
                     if draftSettings.cloudSyncEnabled {
-                        TextField("Project URL (https://xxx.supabase.co)", text: $draftSettings.supabaseUrl)
+                        TextField("Project URL", text: $draftSettings.supabaseUrl)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
 
                         HStack {
                             if showSupabaseKey {
-                                TextField("Publishable Key (sb_publishable_...)", text: $draftSettings.supabaseAnonKey)
+                                TextField("Publishable Key", text: $draftSettings.supabaseAnonKey)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                             } else {
-                                SecureField("Publishable Key (sb_publishable_...)", text: $draftSettings.supabaseAnonKey)
+                                SecureField("Publishable Key", text: $draftSettings.supabaseAnonKey)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                             }
@@ -120,7 +68,7 @@ struct SettingsView: View {
                         } label: {
                             HStack {
                                 if store.isSyncing { ProgressView() }
-                                Label("Cập nhật lên Cloud (\(store.pendingSyncCount) mục)", systemImage: "icloud.and.arrow.up")
+                                Label("Cập nhật Cloud (\(store.pendingSyncCount))", systemImage: "icloud.and.arrow.up")
                                     .fontWeight(.semibold)
                             }
                         }
@@ -130,7 +78,7 @@ struct SettingsView: View {
                             saveSettings()
                             Task { await store.pullFromCloud() }
                         } label: {
-                            Label("Tải / Khôi phục từ Cloud về máy", systemImage: "icloud.and.arrow.down")
+                            Label("Tải từ Cloud", systemImage: "icloud.and.arrow.down")
                                 .foregroundColor(.blue)
                         }
                         .disabled(store.isSyncing)
@@ -141,59 +89,53 @@ struct SettingsView: View {
                                 .foregroundColor(.secondary)
                         }
 
-                        NavigationLink("Cài đặt đồng bộ nâng cao") {
+                        NavigationLink("Nâng cao") {
                             AdvancedSyncSettingsView(draftSettings: $draftSettings, onSave: saveSettings)
                         }
                     }
-                } header: {
-                    Text("Supabase Cloud")
                 }
 
                 // 3. Bộ nhớ & Dữ liệu
-                Section {
+                Section("Dữ liệu") {
                     let _ = storageRefreshTick
                     let totalStats = ImageStorageService.shared.totalLocalStorageStats()
                     let cleanable = store.cleanableSyncedImageStats(olderThanDays: cleanupAgeDays)
 
                     HStack {
-                        Text("Ảnh trên iPhone")
+                        Text("Ảnh trên máy")
                         Spacer()
-                        Text("\(totalStats.fileCount) ảnh • \(ImageStorageService.formatBytes(totalStats.totalBytes))")
+                        Text("\(totalStats.fileCount) • \(ImageStorageService.formatBytes(totalStats.totalBytes))")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(.secondary)
                     }
 
-                    Picker("Phạm vi dọn ảnh đã lên Cloud", selection: $cleanupAgeDays) {
+                    Picker("Dọn ảnh cũ", selection: $cleanupAgeDays) {
                         Text("Tất cả đã lên Cloud").tag(0)
-                        Text("Cũ hơn 7 ngày").tag(7)
-                        Text("Cũ hơn 30 ngày").tag(30)
+                        Text("> 7 ngày").tag(7)
+                        Text("> 30 ngày").tag(30)
                     }
 
                     Button(role: .destructive) {
                         showCleanupConfirm = true
                     } label: {
                         HStack {
-                            Label("Dọn ảnh trên iPhone", systemImage: "trash.circle")
+                            Label("Dọn ảnh tạm", systemImage: "trash.circle")
                             Spacer()
-                            Text("\(cleanable.fileCount) ảnh (\(ImageStorageService.formatBytes(cleanable.totalBytes)))")
+                            Text("\(cleanable.fileCount) (\(ImageStorageService.formatBytes(cleanable.totalBytes)))")
                                 .font(.caption)
                         }
                     }
                     .disabled(cleanable.fileCount == 0)
 
-                    NavigationLink("Quản lý tên thu ngân (\(draftSettings.savedCashierNames.count))") {
+                    NavigationLink("Tên thu ngân (\(draftSettings.savedCashierNames.count))") {
                         CashierNamesManagerView(draftSettings: $draftSettings, onSave: saveSettings)
                     }
 
                     Button {
                         exportLocalBackup()
                     } label: {
-                        Label("Xuất file sao lưu JSON (\(store.orders.count) đơn)", systemImage: "square.and.arrow.up")
+                        Label("Sao lưu JSON (\(store.orders.count))", systemImage: "square.and.arrow.up")
                     }
-                } header: {
-                    Text("Bộ nhớ & Dữ liệu")
-                } footer: {
-                    Text("Chức năng dọn ảnh chỉ xóa file lưu tạm trên máy của những ảnh đã sao lưu xong trên Supabase Cloud.")
                 }
             }
             .navigationTitle("Cài đặt")
@@ -228,19 +170,6 @@ struct SettingsView: View {
         store.updateSettings(draftSettings)
     }
 
-    private func testGemini() {
-        isTestingGemini = true
-        geminiTestResult = nil
-        Task {
-            defer { isTestingGemini = false }
-            let result = await GeminiService.shared.testConnection(settings: draftSettings)
-            switch result {
-            case .success(let msg): geminiTestResult = msg
-            case .failure(let err): geminiTestResult = err.localizedDescription
-            }
-        }
-    }
-
     private func exportLocalBackup() {
         guard let data = DatabaseManager.shared.exportBackupJSON() else { return }
         let tempURL = FileManager.default.temporaryDirectory
@@ -250,6 +179,307 @@ struct SettingsView: View {
             exportFileURL = tempURL
         } catch {
             store.showToast("Không xuất được file backup")
+        }
+    }
+}
+
+// MARK: - Sub-screen: Quản lý nhiều Gemini API Key (Tên + Key + Loại Model riêng)
+
+private struct GeminiKeysSettingsView: View {
+    @Binding var draftSettings: AppSettings
+    let onSave: () -> Void
+
+    @State private var editingEntry: GeminiAPIKeyEntry? = nil
+    @State private var isCreatingNew: Bool = false
+    @State private var testResults: [String: (ok: Bool, message: String)] = [:]
+    @State private var isTestingAll: Bool = false
+
+    var body: some View {
+        List {
+            Section {
+                if draftSettings.geminiKeyEntries.isEmpty {
+                    Text("Chưa có API Key")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                } else {
+                    ForEach($draftSettings.geminiKeyEntries) { $entry in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 10) {
+                                Button {
+                                    isCreatingNew = false
+                                    editingEntry = entry
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Text(entry.displayName)
+                                                .font(.subheadline.weight(.bold))
+                                                .foregroundColor(entry.isEnabled ? .primary : .secondary)
+                                            Text(entry.effectiveModel)
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(Color.accentColor.opacity(0.14))
+                                                .foregroundColor(.accentColor)
+                                                .clipShape(Capsule())
+                                        }
+                                        Text(entry.maskedKeyPreview)
+                                            .font(.caption.monospaced())
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Toggle("", isOn: $entry.isEnabled)
+                                    .labelsHidden()
+                                    .onChange(of: entry.isEnabled) { _ in onSave() }
+                            }
+
+                            if let res = testResults[entry.id] {
+                                Text(res.message)
+                                    .font(.caption2)
+                                    .foregroundColor(res.ok ? .green : .red)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .onDelete { offsets in
+                        draftSettings.geminiKeyEntries.remove(atOffsets: offsets)
+                        onSave()
+                    }
+                }
+
+                Button {
+                    isCreatingNew = true
+                    let nextNum = draftSettings.geminiKeyEntries.count + 1
+                    editingEntry = GeminiAPIKeyEntry(
+                        name: "Gmail \(nextNum)",
+                        apiKey: "",
+                        model: GeminiModelOption.flash38.rawValue,
+                        customModel: "",
+                        isEnabled: true
+                    )
+                } label: {
+                    Label("Thêm API Key", systemImage: "plus.circle.fill")
+                        .fontWeight(.semibold)
+                }
+            } header: {
+                Text("API Key (\(draftSettings.activeGeminiKeyEntries.count)/\(draftSettings.geminiKeyEntries.count))")
+            }
+
+            if !draftSettings.activeGeminiKeyEntries.isEmpty {
+                Section {
+                    Button {
+                        onSave()
+                        testAllEnabledKeys()
+                    } label: {
+                        HStack {
+                            if isTestingAll { ProgressView() }
+                            Label("Kiểm tra tất cả Key", systemImage: "checkmark.shield.fill")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(isTestingAll)
+                }
+            }
+        }
+        .navigationTitle("Gemini API Key")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    isCreatingNew = true
+                    let nextNum = draftSettings.geminiKeyEntries.count + 1
+                    editingEntry = GeminiAPIKeyEntry(
+                        name: "Gmail \(nextNum)",
+                        apiKey: "",
+                        model: GeminiModelOption.flash38.rawValue,
+                        customModel: "",
+                        isEnabled: true
+                    )
+                } label: {
+                    Image(systemName: "plus")
+                }
+            }
+        }
+        .sheet(item: $editingEntry) { item in
+            GeminiKeyEditorSheet(
+                entry: item,
+                isNew: isCreatingNew,
+                onSaveEntry: { saved in
+                    if let idx = draftSettings.geminiKeyEntries.firstIndex(where: { $0.id == saved.id }) {
+                        draftSettings.geminiKeyEntries[idx] = saved
+                    } else {
+                        draftSettings.geminiKeyEntries.append(saved)
+                    }
+                    onSave()
+                },
+                onDeleteEntry: isCreatingNew ? nil : { idToDelete in
+                    draftSettings.geminiKeyEntries.removeAll { $0.id == idToDelete }
+                    onSave()
+                }
+            )
+        }
+    }
+
+    private func testAllEnabledKeys() {
+        let active = draftSettings.activeGeminiKeyEntries
+        guard !active.isEmpty else { return }
+        isTestingAll = true
+        testResults = [:]
+
+        Task {
+            await withTaskGroup(of: (String, Bool, String).self) { group in
+                for entry in active {
+                    group.addTask {
+                        let result = await GeminiService.shared.testKeyEntry(entry)
+                        switch result {
+                        case .success(let msg): return (entry.id, true, msg)
+                        case .failure(let err): return (entry.id, false, err.localizedDescription)
+                        }
+                    }
+                }
+                for await (id, ok, msg) in group {
+                    testResults[id] = (ok, msg)
+                }
+            }
+            isTestingAll = false
+        }
+    }
+}
+
+// MARK: - Modal Thêm / Sửa 1 Gemini API Key
+
+private struct GeminiKeyEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @State var entry: GeminiAPIKeyEntry
+    let isNew: Bool
+    let onSaveEntry: (GeminiAPIKeyEntry) -> Void
+    let onDeleteEntry: ((String) -> Void)?
+
+    @State private var showKeyText: Bool = false
+    @State private var isTestingSingle: Bool = false
+    @State private var singleTestResult: (ok: Bool, msg: String)? = nil
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Thông tin API Key") {
+                    TextField("Tên gợi nhớ (VD: Gmail chính, Gmail 2...)", text: $entry.name)
+
+                    HStack {
+                        if showKeyText {
+                            TextField("Dán Gemini API Key (AIza...)", text: $entry.apiKey)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        } else {
+                            SecureField("Dán Gemini API Key (AIza...)", text: $entry.apiKey)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        Button { showKeyText.toggle() } label: {
+                            Image(systemName: showKeyText ? "eye.slash" : "eye")
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button("Dán") {
+                            if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !clip.isEmpty {
+                                entry.apiKey = clip
+                            }
+                        }
+                        .font(.caption.weight(.bold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+
+                    if !entry.cleanedKey.isEmpty && !entry.cleanedKey.hasPrefix("AIza") {
+                        Text("API Key Google AI Studio chuẩn thường bắt đầu bằng 'AIza...'.")
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    }
+
+                    Toggle("Bật sử dụng Key này", isOn: $entry.isEnabled)
+                }
+
+                Section("Loại Model cho Key này") {
+                    Picker("Model AI", selection: $entry.model) {
+                        ForEach(GeminiModelOption.allCases) { opt in
+                            Text(opt.displayName).tag(opt.rawValue)
+                        }
+                    }
+
+                    if entry.model == GeminiModelOption.custom.rawValue {
+                        TextField("Nhập tên model (VD: gemini-2.5-flash-lite)", text: $entry.customModel)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                }
+
+                Section {
+                    Button {
+                        testSingleKey()
+                    } label: {
+                        HStack {
+                            if isTestingSingle { ProgressView() }
+                            Text("Kiểm tra riêng Key này")
+                        }
+                    }
+                    .disabled(entry.cleanedKey.isEmpty || isTestingSingle)
+
+                    if let res = singleTestResult {
+                        Text(res.msg)
+                            .font(.caption)
+                            .foregroundColor(res.ok ? .green : .red)
+                    }
+                }
+
+                if let onDelete = onDeleteEntry {
+                    Section {
+                        Button(role: .destructive) {
+                            onDelete(entry.id)
+                            dismiss()
+                        } label: {
+                            Label("Xóa API Key này", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .navigationTitle(isNew ? "Thêm API Key" : "Sửa API Key")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu") {
+                        entry.apiKey = entry.cleanedKey
+                        onSaveEntry(entry)
+                        dismiss()
+                    }
+                    .fontWeight(.bold)
+                    .disabled(entry.cleanedKey.isEmpty)
+                }
+            }
+        }
+    }
+
+    private func testSingleKey() {
+        isTestingSingle = true
+        singleTestResult = nil
+        Task {
+            defer { isTestingSingle = false }
+            let result = await GeminiService.shared.testKeyEntry(entry)
+            switch result {
+            case .success(let msg): singleTestResult = (true, msg)
+            case .failure(let err): singleTestResult = (false, err.localizedDescription)
+            }
         }
     }
 }

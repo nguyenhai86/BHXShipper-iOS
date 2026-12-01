@@ -81,18 +81,14 @@ struct CustomersListView: View {
                 }
 
                 if filteredCustomers.isEmpty {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 8) {
                         Spacer()
                         Image(systemName: "person.2.slash")
-                            .font(.system(size: 44))
+                            .font(.system(size: 38))
                             .foregroundColor(.secondary)
-                        Text("Chưa có khách hàng phù hợp")
-                            .font(.headline)
-                        Text("Khách hàng sẽ tự động tạo khi nhập ảnh màn hình App giao hàng, hoặc bấm + để thêm thủ công.")
-                            .font(.caption)
+                        Text("Chưa có khách hàng")
+                            .font(.subheadline.weight(.semibold))
                             .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 32)
                         Spacer()
                     }
                 } else {

@@ -629,17 +629,33 @@ final class GeminiService {
     }
 
     func testConnection(settings: AppSettings) async -> Result<String, Error> {
-        let keys = settings.geminiApiKeys
-        guard !keys.isEmpty else { return .failure(GeminiError.missingApiKey) }
+        let entries = settings.activeGeminiKeyEntries
+        guard !entries.isEmpty else { return .failure(GeminiError.missingApiKey) }
 
         let body: [String: Any] = [
             "contents": [["parts": [["text": "Trả lời ngắn gọn 2 từ: OK BHX"]]]],
             "generationConfig": ["maxOutputTokens": 256]
         ]
         do {
-            let (reply, usedModel, keyIndex) = try await sendGeminiRequestWithFallbackInfo(settings: settings, body: body)
-            let keyNote = keys.count > 1 ? " [Key #\(keyIndex + 1)]" : ""
-            return .success("Kết nối thành công (\(usedModel)\(keyNote)): \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
+            let (reply, usedModel, keyLabel) = try await sendGeminiRequestWithFallbackInfo(settings: settings, body: body)
+            return .success("Kết nối thành công [\(keyLabel) • \(usedModel)]: \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Kiểm tra riêng 1 API Key & đúng Model đã chọn cho Key đó
+    func testKeyEntry(_ entry: GeminiAPIKeyEntry) async -> Result<String, Error> {
+        let cleanKey = entry.cleanedKey
+        guard !cleanKey.isEmpty else { return .failure(GeminiError.missingApiKey) }
+
+        let body: [String: Any] = [
+            "contents": [["parts": [["text": "Trả lời ngắn gọn 2 từ: OK BHX"]]]],
+            "generationConfig": ["maxOutputTokens": 256]
+        ]
+        do {
+            let reply = try await sendGeminiRequest(model: entry.effectiveModel, apiKey: cleanKey, body: body)
+            return .success("OK (\(entry.effectiveModel)): \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
         } catch {
             return .failure(error)
         }
@@ -647,7 +663,7 @@ final class GeminiService {
 
     // MARK: - Multi-Key Round-Robin Load Balancer & 429/404 Cooldown Pool
 
-    /// Bộ điều phối đa luồng an toàn: chia tải đều qua 2-3 API Key khi gửi song song nhiều hóa đơn
+    /// Bộ điều phối đa luồng an toàn: chia tải đều qua 2-4 API Key (mỗi Key có Model riêng)
     /// và ghi nhớ tạm (cooldown) các cặp (key, model) vừa dính 429/404 để không mất thời gian thử lại!
     private actor KeyModelPool {
         private var roundRobinCursor: Int = 0
@@ -694,27 +710,60 @@ final class GeminiService {
     private func sendGeminiRequestWithFallbackInfo(
         settings: AppSettings,
         body: [String: Any]
-    ) async throws -> (text: String, model: String, keyIndex: Int) {
-        let keys = settings.geminiApiKeys
-        guard !keys.isEmpty else { throw GeminiError.missingApiKey }
-        let models = settings.fallbackModelChain
+    ) async throws -> (text: String, model: String, keyLabel: String) {
+        let entries = settings.activeGeminiKeyEntries
+        guard !entries.isEmpty else { throw GeminiError.missingApiKey }
 
         // Chia đều lượt khởi điểm qua tất cả API Key để các luồng song song không dồn vào cùng 1 key!
-        let startKeyIdx = await keyModelPool.nextStartIndex(keyCount: keys.count)
-        let rotatedKeyIndices = (0..<keys.count).map { (startKeyIdx + $0) % keys.count }
+        let startIdx = await keyModelPool.nextStartIndex(keyCount: entries.count)
+        let rotatedEntries = (0..<entries.count).map { entries[(startIdx + $0) % entries.count] }
 
         var lastError: Error = GeminiError.httpError(429, "Tất cả API Key & Model đang tạm hết hạn mức.")
+        var triedSlots = Set<String>()
 
-        // Lượt 1: ưu tiên các cặp (model, key) KHÔNG nằm trong danh sách cooldown 429/404
-        for model in models {
-            for idx in rotatedKeyIndices {
-                let key = keys[idx]
+        // Lượt 1: Ưu tiên chạy ĐÚNG Model mà người dùng đã gán cho từng Key!
+        for entry in rotatedEntries {
+            let model = entry.effectiveModel
+            let key = entry.cleanedKey
+            let slot = "\(model)|\(key.suffix(8))"
+            triedSlots.insert(slot)
+
+            if await keyModelPool.isCoolingDown(model: model, key: key) {
+                continue
+            }
+            do {
+                let reply = try await sendGeminiRequest(model: model, apiKey: key, body: body)
+                return (reply, model, entry.displayName)
+            } catch let err as GeminiError {
+                lastError = err
+                switch err {
+                case .httpError(let code, _) where code == 429 || code == 404 || code == 503:
+                    await keyModelPool.markCooldown(model: model, key: key, statusCode: code)
+                    continue
+                default:
+                    throw err
+                }
+            } catch {
+                lastError = error
+                throw error
+            }
+        }
+
+        // Lượt 2: Nếu tất cả Model chính của các Key đều hết lượt -> tự xoay sang các Model dự phòng trên từng Key!
+        let backupModels = settings.fallbackModelChain
+        for model in backupModels {
+            for entry in rotatedEntries {
+                let key = entry.cleanedKey
+                let slot = "\(model)|\(key.suffix(8))"
+                if triedSlots.contains(slot) { continue }
+                triedSlots.insert(slot)
+
                 if await keyModelPool.isCoolingDown(model: model, key: key) {
                     continue
                 }
                 do {
                     let reply = try await sendGeminiRequest(model: model, apiKey: key, body: body)
-                    return (reply, model, idx)
+                    return (reply, model, entry.displayName)
                 } catch let err as GeminiError {
                     lastError = err
                     switch err {

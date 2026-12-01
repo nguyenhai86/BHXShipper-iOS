@@ -85,17 +85,14 @@ struct CustomerDetailView: View {
                             }
                         }
                         Spacer()
-                        VStack(alignment: .trailing, spacing: 4) {
-                            CustomerSeverityBadge(severity: customer.severity)
-                            SyncStatusBadge(status: customer.syncStatus)
-                        }
+                        CustomerSeverityBadge(severity: customer.severity)
                     }
 
                     HStack(spacing: 10) {
                         Button {
                             ExternalAppsHelper.callPhone(customer.phone)
                         } label: {
-                            Label("Gọi điện", systemImage: "phone.fill")
+                            Label("Gọi", systemImage: "phone.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
@@ -108,7 +105,7 @@ struct CustomerDetailView: View {
                             ExternalAppsHelper.openZalo(phone: customer.phone, customLink: customer.effectiveZaloURL)
                             store.showToast("Đã copy \(customer.normalizedPhone) & mở Zalo")
                         } label: {
-                            Label("Tìm Zalo", systemImage: "message.fill")
+                            Label("Zalo", systemImage: "message.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)

@@ -76,28 +76,21 @@ struct CaptureOrderView: View {
     // MARK: - 1. Clean Landing
 
     private var emptyCaptureLanding: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 22) {
             Spacer()
 
             Image(systemName: "doc.viewfinder.fill")
-                .font(.system(size: 56))
+                .font(.system(size: 54))
                 .foregroundColor(.accentColor)
 
-            VStack(spacing: 6) {
-                Text("Chụp Hóa đơn hoặc Ảnh App BHX")
-                    .font(.title3.weight(.bold))
-                Text("Tự tách & cắt nhiều hóa đơn trong 1 ảnh, tự xoay thẳng và tự ghép thông tin từ ảnh chụp màn hình App giao hàng.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
-            }
+            Text("Chụp hóa đơn")
+                .font(.title3.weight(.bold))
 
             VStack(spacing: 12) {
                 Button {
                     showCamera = true
                 } label: {
-                    Label("Mở Camera chụp hóa đơn", systemImage: "camera.fill")
+                    Label("Chụp ảnh", systemImage: "camera.fill")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 16)
@@ -109,7 +102,7 @@ struct CaptureOrderView: View {
                 Button {
                     showPhotoLibrary = true
                 } label: {
-                    Label("Chọn 1–10 ảnh từ Thư viện", systemImage: "photo.on.rectangle.angled")
+                    Label("Thư viện (1–10 ảnh)", systemImage: "photo.on.rectangle.angled")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 15)
@@ -120,15 +113,9 @@ struct CaptureOrderView: View {
             }
 
             if !store.settings.isGeminiConfigured {
-                HStack(spacing: 8) {
-                    Image(systemName: "key.fill").foregroundColor(.orange)
-                    Text("Chưa nhập Gemini API Key trong tab Cài đặt — AI sẽ chưa tự động đọc hóa đơn.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                .padding(12)
-                .background(Color.orange.opacity(0.12))
-                .cornerRadius(12)
+                Label("Chưa có Gemini Key (đang đọc Offline)", systemImage: "key.fill")
+                    .font(.caption)
+                    .foregroundColor(.orange)
             }
 
             Spacer()
@@ -712,8 +699,22 @@ private struct CompactDraftOrderCard: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    TextField("Số CT (OV...)", text: $draft.invoiceCode)
-                        .font(.subheadline.weight(.bold))
+                    // Ưu tiên hiển thị Tên khách hàng nổi bật lên trên Mã đơn!
+                    let custName = linkedCustomer?.name.isEmpty == false ? linkedCustomer!.name : draft.customerNameHint
+                    let phoneText = !draft.customerPhoneHint.isEmpty
+                        ? draft.customerPhoneHint
+                        : (draft.customerPhoneLast4.isEmpty ? "" : "•••\(draft.customerPhoneLast4)")
+                    let custHeader = [custName, phoneText].filter { !$0.isEmpty }.joined(separator: " • ")
+
+                    if !custHeader.isEmpty {
+                        Text(custHeader)
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                    }
+
+                    TextField("Mã OV", text: $draft.invoiceCode)
+                        .font(custHeader.isEmpty ? .subheadline.weight(.bold) : .caption.weight(.semibold))
+                        .foregroundColor(custHeader.isEmpty ? .primary : .secondary)
                         .textInputAutocapitalization(.characters)
 
                     HStack(spacing: 6) {
@@ -724,30 +725,15 @@ private struct CompactDraftOrderCard: View {
                                 .foregroundColor(.secondary)
                         }
                     }
-
-                    // Customer inline line
-                    let custText: String = {
-                        let name = linkedCustomer?.name.isEmpty == false ? linkedCustomer!.name : draft.customerNameHint
-                        let phone = !draft.customerPhoneHint.isEmpty
-                            ? draft.customerPhoneHint
-                            : (draft.customerPhoneLast4.isEmpty ? "" : "***\(draft.customerPhoneLast4)")
-                        return [name, phone].filter { !$0.isEmpty }.joined(separator: " • ")
-                    }()
-                    if !custText.isEmpty {
-                        Text(custText)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
                 }
             }
 
-            // Alerts: Invalid OV / Duplicate / Auto-Merge / Customer Warning
+            // Alerts ngắn gọn
             if draft.sourceType == .receiptPhoto && !draft.invoiceCode.isValidBHXInvoiceCode {
-                Label("Mã hóa đơn phải bắt đầu bằng OV và đủ 17 ký tự (OV + 15 số) mới được lưu!", systemImage: "exclamationmark.octagon.fill")
+                Label("Mã OV cần đủ 17 ký tự", systemImage: "exclamationmark.octagon.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.red)
-                    .padding(8)
+                    .padding(7)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.red.opacity(0.1))
                     .cornerRadius(8)
@@ -757,7 +743,7 @@ private struct CompactDraftOrderCard: View {
                 Label(dup, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.red)
-                    .padding(8)
+                    .padding(7)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.red.opacity(0.1))
                     .cornerRadius(8)
@@ -769,7 +755,7 @@ private struct CompactDraftOrderCard: View {
                     Text(reason)
                         .font(.caption.weight(.semibold))
                         .foregroundColor(.blue)
-                        .lineLimit(2)
+                        .lineLimit(1)
                     Spacer()
                     Toggle("", isOn: $draft.mergeWithExisting)
                         .labelsHidden()
@@ -780,17 +766,17 @@ private struct CompactDraftOrderCard: View {
                 .cornerRadius(8)
             }
 
-            // Banner rõ ràng cho Ảnh thông tin App BHX (KHÔNG tạo đơn mới)
+            // Banner gọn cho Ảnh App BHX (chỉ lấy thông tin, không tạo đơn)
             if draft.sourceType == .appScreenshot {
                 Label(
                     draft.matchedExistingOrderId != nil
-                        ? "Thông tin giao hàng từ App BHX — Tự điền vào đơn có sẵn, KHÔNG tạo đơn mới."
-                        : "Thông tin giao hàng từ App BHX — Chỉ lưu Tên, SĐT, Địa chỉ vào danh bạ khách (KHÔNG tạo đơn mới).",
+                        ? "App BHX → Cập nhật đơn có sẵn"
+                        : "App BHX → Chỉ lưu thông tin khách",
                     systemImage: "info.circle.fill"
                 )
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.blue)
-                .padding(8)
+                .padding(7)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.blue.opacity(0.1))
                 .cornerRadius(8)

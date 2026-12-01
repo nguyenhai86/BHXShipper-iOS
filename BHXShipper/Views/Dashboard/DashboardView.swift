@@ -60,10 +60,6 @@ struct DashboardView: View {
                         cashierSection
                     }
 
-                    if store.settings.isSupabaseConfigured && store.pendingSyncCount > 0 {
-                        minimalSyncBanner
-                    }
-
                     dayOrdersSection
                 }
                 .padding(.horizontal, 16)
@@ -73,24 +69,6 @@ struct DashboardView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("BHX Shipper")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        Task { await store.syncNow() }
-                    } label: {
-                        if store.isSyncing {
-                            ProgressView()
-                        } else {
-                            Image(systemName: store.settings.isSupabaseConfigured
-                                  ? (store.pendingSyncCount > 0 ? "icloud.and.arrow.up" : "checkmark.icloud")
-                                  : "internaldrive")
-                                .foregroundColor(store.settings.isSupabaseConfigured
-                                                 ? (store.pendingSyncCount > 0 ? .orange : .green)
-                                                 : .secondary)
-                        }
-                    }
-                }
-            }
             .sheet(isPresented: $showHandoverSheet) {
                 let target = handoverAllPending ? allPendingOrders : pendingDayOrders
                 CashierHandoverSheet(ordersToHandover: target)
@@ -129,7 +107,7 @@ struct DashboardView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
-                    Text("Tìm nhanh mã OV, 4 số cuối, khách...")
+                    Text("Tìm khách, SĐT, mã OV...")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
@@ -188,11 +166,11 @@ struct DashboardView: View {
     private var heroCashCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Tiền cần nộp / Đưa két")
+                Text("Cần nộp")
                     .font(.subheadline.weight(.medium))
                     .foregroundColor(.white.opacity(0.88))
                 Spacer()
-                Text("\(pendingDayOrders.count) đơn chờ nộp")
+                Text("\(pendingDayOrders.count) đơn")
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -208,14 +186,14 @@ struct DashboardView: View {
             let personalCKPending = pendingDayOrders.filter { $0.paymentMethod == .bankTransferShipper }
             if !personalCKPending.isEmpty {
                 let ckTotal = personalCKPending.reduce(0) { $0 + $1.collectAmount }
-                Text("Gồm \(personalCKPending.count) đơn CK cá nhân cần đưa két: \(ckTotal.vndFormatted)")
+                Text("CK cá nhân (\(personalCKPending.count)): \(ckTotal.vndFormatted)")
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(Color(red: 1.0, green: 0.94, blue: 0.72))
             }
 
             if cashHoldingAll > cashHoldingToday {
                 HStack {
-                    Text("Tổng nhiều ngày: \(cashHoldingAll.vndFormatted) (\(allPendingOrders.count) đơn)")
+                    Text("Tổng chờ nộp: \(cashHoldingAll.vndFormatted) (\(allPendingOrders.count))")
                         .font(.caption2)
                         .foregroundColor(.white.opacity(0.9))
                     Spacer()
@@ -234,7 +212,7 @@ struct DashboardView: View {
                     handoverAllPending = false
                     showHandoverSheet = true
                 } label: {
-                    Label("Giao thu ngân", systemImage: "banknote")
+                    Label("Nộp tiền", systemImage: "banknote")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 9)
@@ -351,44 +329,20 @@ struct DashboardView: View {
         }
     }
 
-    private var minimalSyncBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "icloud.and.arrow.up")
-                .foregroundColor(.orange)
-            Text("\(store.pendingSyncCount) mục chờ đồng bộ Supabase")
-                .font(.caption.weight(.medium))
-            Spacer()
-            Button("Đồng bộ") {
-                Task { await store.syncNow() }
-            }
-            .font(.caption.weight(.bold))
-            .disabled(store.isSyncing)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(.secondarySystemGroupedBackground))
-        .cornerRadius(10)
-    }
-
     private var dayOrdersSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Đơn trong ngày (\(dayOrders.count))")
+            Text("Đơn (\(dayOrders.count))")
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.secondary)
 
             if dayOrders.isEmpty {
-                VStack(spacing: 6) {
-                    Image(systemName: "camera.viewfinder")
-                        .font(.title)
-                        .foregroundColor(.secondary)
-                    Text("Chưa có đơn ngày \(selectedDate.shortDateVN)")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(24)
-                .background(Color(.secondarySystemGroupedBackground))
-                .cornerRadius(12)
+                Text("Chưa có đơn")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(20)
+                    .background(Color(.secondarySystemGroupedBackground))
+                    .cornerRadius(12)
             } else {
                 VStack(spacing: 8) {
                     ForEach(dayOrders.prefix(15)) { order in

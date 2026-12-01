@@ -272,7 +272,7 @@ struct OrdersListView: View {
             }
             .navigationTitle("Đơn hàng")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "Tìm mã OV, 4 số cuối, tên khách, số tiền...")
+            .searchable(text: $searchText, prompt: "Tìm khách, SĐT, mã OV...")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button(isBatchMode ? "Xong" : "Nộp gộp") {
@@ -393,9 +393,26 @@ struct OrderRowCard: View {
             .cornerRadius(8)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(!order.invoiceCode.isEmpty ? order.invoiceCode : (!order.deliveryCode.isEmpty ? "ĐGH: \(order.deliveryCode)" : "Đơn mới"))
-                        .font(.subheadline.weight(.semibold))
+                // Dòng 1 (Ưu tiên): Tên khách hàng + Số tiền
+                let customerTitle: String = {
+                    if let name = linkedCustomer?.name.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                        return name
+                    }
+                    let hint = order.customerNameHint.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !hint.isEmpty { return hint }
+                    if !order.customerPhoneHint.isEmpty { return order.customerPhoneHint }
+                    if !order.customerPhoneLast4.isEmpty { return "Khách •••\(order.customerPhoneLast4)" }
+                    return !order.invoiceCode.isEmpty ? order.invoiceCode : "Đơn mới"
+                }()
+
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    if let cust = linkedCustomer, cust.severity == .red || cust.severity == .amber {
+                        Circle()
+                            .fill(cust.severity.color)
+                            .frame(width: 7, height: 7)
+                    }
+                    Text(customerTitle)
+                        .font(.subheadline.weight(.bold))
                         .lineLimit(1)
                     Spacer()
                     Text(order.status == .paidOnline ? "CK 0đ" : order.collectAmount.vndFormatted)
@@ -403,18 +420,13 @@ struct OrderRowCard: View {
                         .foregroundColor(order.needsCashHandover ? (order.paymentMethod == .bankTransferShipper ? .purple : .orange) : (order.status == .paidOnline ? .blue : .primary))
                 }
 
+                // Dòng 2 (Phụ): Mã đơn + Giờ giao
+                let codeDisplay = !order.invoiceCode.isEmpty
+                    ? order.invoiceCode
+                    : (!order.deliveryCode.isEmpty ? "ĐGH \(order.deliveryCode)" : order.summary)
                 HStack(spacing: 5) {
-                    if let cust = linkedCustomer, cust.severity == .red || cust.severity == .amber {
-                        Circle()
-                            .fill(cust.severity.color)
-                            .frame(width: 7, height: 7)
-                    }
-                    let customerDisplay = linkedCustomer?.name.isEmpty == false
-                        ? linkedCustomer!.name
-                        : order.customerNameHint
-                    let secondaryLine = !customerDisplay.isEmpty ? customerDisplay : order.summary
-                    if !secondaryLine.isEmpty {
-                        Text(secondaryLine)
+                    if !codeDisplay.isEmpty && codeDisplay != customerTitle {
+                        Text(codeDisplay)
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .lineLimit(1)
@@ -425,6 +437,7 @@ struct OrderRowCard: View {
                         .foregroundColor(.secondary)
                 }
 
+                // Dòng 3: Trạng thái gọn (không hiện icon Cloud)
                 HStack(spacing: 6) {
                     Text(order.status.displayName)
                         .font(.caption2.weight(.semibold))
@@ -446,9 +459,6 @@ struct OrderRowCard: View {
                             .lineLimit(1)
                     }
                     Spacer()
-                    Image(systemName: order.syncStatus.iconName)
-                        .font(.caption2)
-                        .foregroundColor(order.syncStatus.color.opacity(0.85))
                 }
             }
         }

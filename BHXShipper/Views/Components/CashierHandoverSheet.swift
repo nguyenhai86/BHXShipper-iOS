@@ -50,7 +50,7 @@ struct CashierHandoverSheet: View {
                             .buttonStyle(.bordered)
                         }
 
-                        TextField("Nhập tên thu ngân hoặc chọn Đưa két", text: $cashierName)
+                        TextField("Tên thu ngân / Đưa két", text: $cashierName)
                             .textInputAutocapitalization(.words)
 
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -73,13 +73,17 @@ struct CashierHandoverSheet: View {
                             }
                             .padding(.vertical, 2)
                         }
-                    } footer: {
-                        Text("Thời gian giao tiền sẽ tự động lưu theo đúng lúc bạn bấm Xác nhận.")
                     }
 
-                    // 2. Compact 1-line numbered list (1, 2, 3...)
-                    Section("Danh sách đơn (\(ordersToHandover.count))") {
+                    // 2. Compact numbered list (Ưu tiên Tên khách hàng trước Mã đơn)
+                    Section("Đơn (\(ordersToHandover.count))") {
                         ForEach(Array(ordersToHandover.enumerated()), id: \.element.id) { idx, order in
+                            let custName = store.customer(forId: order.customerId)?.name
+                            let primaryTitle: String = {
+                                if let n = custName, !n.isEmpty { return n }
+                                if !order.customerNameHint.isEmpty { return order.customerNameHint }
+                                return order.invoiceCode.isEmpty ? "Đơn #\(idx + 1)" : order.invoiceCode
+                            }()
                             HStack(spacing: 8) {
                                 Text("\(idx + 1)")
                                     .font(.caption2.weight(.bold))
@@ -88,13 +92,21 @@ struct CashierHandoverSheet: View {
                                     .foregroundColor(.orange)
                                     .clipShape(Circle())
 
-                                Text(order.invoiceCode.isEmpty ? (order.deliveryCode.isEmpty ? "Đơn #\(idx + 1)" : order.deliveryCode) : order.invoiceCode)
-                                    .font(.subheadline.weight(.medium))
-                                    .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(primaryTitle)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                    if !order.invoiceCode.isEmpty && order.invoiceCode != primaryTitle {
+                                        Text(order.invoiceCode)
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
 
                                 if order.paymentMethod == .bankTransferShipper {
-                                    Text("CK cá nhân")
-                                        .font(.caption2.weight(.semibold))
+                                    Text("CK")
+                                        .font(.caption2.weight(.bold))
                                         .foregroundColor(.purple)
                                 }
 

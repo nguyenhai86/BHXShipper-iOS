@@ -45,9 +45,9 @@ struct CustomerFormView: View {
             Form {
                 // 1. Tên & SĐT (1 SĐT = 1 khách duy nhất)
                 Section("Khách hàng") {
-                    TextField("Tên khách hàng (VD: Chị Hồng)", text: $customer.name)
+                    TextField("Tên khách hàng", text: $customer.name)
                         .textInputAutocapitalization(.words)
-                    TextField("Số điện thoại (đủ 10 số)", text: $customer.phone)
+                    TextField("Số điện thoại", text: $customer.phone)
                         .keyboardType(.phonePad)
 
                     if let owner = duplicatePhoneOwner {
@@ -70,8 +70,8 @@ struct CustomerFormView: View {
                 }
 
                 // 2. Lưu ý + AI Local trên iPhone (0 token) + 4 nút chấm màu + 1 hàng chip nhãn gọn
-                Section("Lưu ý & Mức độ màu (AI Local trên iPhone)") {
-                    TextField("Ghi chú (VD: Hay bùng hàng, khó tính, yêu cầu bỏ bọc...)", text: $customer.note, axis: .vertical)
+                Section("Lưu ý") {
+                    TextField("Ghi chú khách hàng...", text: $customer.note, axis: .vertical)
                         .lineLimit(2...5)
                         .onChange(of: customer.note) { newVal in
                             didAnalyzeCurrentNoteWithAI = false

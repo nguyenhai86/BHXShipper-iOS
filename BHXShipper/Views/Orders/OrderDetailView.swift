@@ -124,8 +124,8 @@ struct OrderDetailView: View {
                         showHandoverSheet = true
                     } label: {
                         let ctaText = order.paymentMethod == .bankTransferShipper
-                            ? "Đưa két / Giao thu ngân \(order.collectAmount.vndFormatted) (CK cá nhân)"
-                            : "Giao \(order.collectAmount.vndFormatted) cho thu ngân"
+                            ? "Đưa két \(order.collectAmount.vndFormatted)"
+                            : "Nộp tiền \(order.collectAmount.vndFormatted)"
                         Label(ctaText, systemImage: "banknote.fill")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
@@ -143,9 +143,9 @@ struct OrderDetailView: View {
                         }
                         updated.status = .pendingHandover
                         store.saveOrder(updated)
-                        store.showToast("Đã chuyển sang CK cá nhân — Cần đưa két \(updated.collectAmount.vndFormatted)")
+                        store.showToast("Đã chuyển sang CK cá nhân")
                     } label: {
-                        Label("Khách CK vào TK cá nhân? → Cần đưa két", systemImage: "arrow.left.arrow.right.circle.fill")
+                        Label("CK cá nhân → Đưa két", systemImage: "arrow.left.arrow.right.circle.fill")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -154,15 +154,20 @@ struct OrderDetailView: View {
                     .tint(.purple)
                 }
 
-                // 4. Unified Info + Payment Card (hides 0đ lines automatically)
+                // 4. Unified Info + Payment Card (Ưu tiên Tên khách hàng, không hiện badge Cloud)
                 VStack(alignment: .leading, spacing: 9) {
+                    let topCustomerName = linkedCustomer?.name.isEmpty == false ? linkedCustomer!.name : order.customerNameHint
+                    if !topCustomerName.isEmpty {
+                        Text(topCustomerName)
+                            .font(.headline.weight(.bold))
+                    }
+
                     HStack {
                         OrderStatusBadge(status: order.status)
                         if order.orderType == .delivery || order.paymentMethod == .bankTransferShipper {
                             PaymentBadge(method: order.paymentMethod)
                         }
                         Spacer()
-                        SyncStatusBadge(status: order.syncStatus)
                     }
 
                     Divider()
