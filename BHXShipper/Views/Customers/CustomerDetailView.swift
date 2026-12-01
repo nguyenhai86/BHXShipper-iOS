@@ -43,33 +43,47 @@ struct CustomerDetailView: View {
 
         return ScrollView {
             VStack(spacing: 12) {
-                // 1. Minimalist Header + 4-Icon Action Bar
+                // 1. Header tối giản: Tên + SĐT 1 dòng (không xuống dòng) + 4 nút Icon
                 VStack(spacing: 12) {
                     HStack(spacing: 12) {
                         ZStack {
-                            customer.severity.color.opacity(0.16)
+                            customer.severity.color.opacity(0.14)
                             Image(systemName: customer.severity.iconName)
                                 .font(.title3)
                                 .foregroundColor(customer.severity.color)
                         }
-                        .frame(width: 48, height: 48)
+                        .frame(width: 46, height: 46)
                         .clipShape(Circle())
 
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(customer.name.isEmpty ? "Khách \(customer.phoneLast4)" : customer.name)
-                                .font(.headline.weight(.bold))
+                            HStack(spacing: 6) {
+                                Text(customer.name.isEmpty ? "Khách \(customer.phoneLast4)" : customer.name)
+                                    .font(.headline.weight(.bold))
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if customer.severity != .neutral {
+                                    CustomerSeverityBadge(severity: customer.severity)
+                                }
+                            }
+
                             if !customer.normalizedPhone.isEmpty {
-                                HStack(spacing: 6) {
+                                HStack(spacing: 8) {
                                     Text(customer.normalizedPhone)
-                                        .font(.subheadline.weight(.semibold))
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
                                         .foregroundColor(.blue)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                        .fixedSize(horizontal: true, vertical: false)
                                         .textSelection(.enabled)
+
                                     Button {
                                         store.toggleCustomerNoZalo(customer)
                                     } label: {
                                         HStack(spacing: 3) {
                                             Image(systemName: customer.hasNoZalo ? "nosign" : "message.badge")
-                                            Text(customer.hasNoZalo ? "Ko Zalo" : "Zalo")
+                                            if customer.hasNoZalo {
+                                                Text("Ko Zalo")
+                                            }
                                         }
                                         .font(.caption2.weight(.semibold))
                                         .padding(.horizontal, 7)
@@ -79,19 +93,22 @@ struct CustomerDetailView: View {
                                         .clipShape(Capsule())
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel(customer.hasNoZalo ? "Không dùng Zalo" : "Đánh dấu không Zalo")
+
+                                    Spacer(minLength: 0)
                                 }
                             }
+
                             if !customer.zaloName.isEmpty {
                                 Text(customer.zaloName)
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
+                                    .lineLimit(1)
                             }
                         }
-                        Spacer()
-                        CustomerSeverityBadge(severity: customer.severity)
                     }
 
-                    // 1-Row 4-Icon Bar (Gọi / Zalo / Maps / Copy)
+                    // 4 nút tròn/viên thuốc chỉ dùng Icon (Gọi / Zalo / Maps / Copy)
                     HStack(spacing: 10) {
                         actionPill(icon: "phone.fill", tint: .green, disabled: customer.normalizedPhone.isEmpty) {
                             ExternalAppsHelper.callPhone(customer.phone)
@@ -111,193 +128,225 @@ struct CustomerDetailView: View {
                 }
                 .padding(14)
                 .background(Color(.secondarySystemGroupedBackground))
-                .cornerRadius(14)
+                .cornerRadius(16)
 
                 // 2. Cảnh báo (chỉ hiện khi có)
                 if customer.hasWarning {
                     CustomerWarningBanner(customer: customer)
                 }
 
-                // 3. Địa chỉ & GPS (ẩn khi trống)
-                if !customer.address.isEmpty || customer.hasCoordinates {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if !customer.address.isEmpty {
-                            Label(customer.address, systemImage: "mappin.and.ellipse")
+                // 3. Gom Địa chỉ + Tích điểm + Ảnh nhà vào 1 thẻ tối giản duy nhất (không chữ thừa / không chỉ dẫn)
+                VStack(alignment: .leading, spacing: 12) {
+                    if !customer.address.isEmpty || customer.hasCoordinates {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "mappin.and.ellipse")
                                 .font(.subheadline)
-                        }
-                        if let coord = customer.coordinateDisplay {
-                            HStack {
-                                Text(coord)
-                                    .font(.caption2.monospaced())
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                                CircleIconButton(systemName: "doc.on.doc", tint: .accentColor, size: 26, accessibilityLabel: "Copy GPS") {
+                                .foregroundColor(.orange)
+                                .frame(width: 20)
+                                .padding(.top, 2)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                if !customer.address.isEmpty {
+                                    Text(customer.address)
+                                        .font(.subheadline)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if let coord = customer.coordinateDisplay {
+                                    Text(coord)
+                                        .font(.caption2.monospaced())
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+
+                            Spacer(minLength: 4)
+
+                            if let coord = customer.coordinateDisplay {
+                                CircleIconButton(systemName: "doc.on.doc", tint: .accentColor, size: 28, accessibilityLabel: "Copy GPS") {
                                     UIPasteboard.general.string = coord
                                     store.showToast("Đã copy GPS")
                                 }
                             }
                         }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(Color(.secondarySystemGroupedBackground))
-                    .cornerRadius(12)
-                }
-
-                // 4. Mã tích điểm (1 dòng gọn khi trống)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Label("Mã tích điểm", systemImage: "barcode")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Button {
-                            showBarcodePicker = true
-                        } label: {
-                            if isReadingBarcode {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "barcode.viewfinder")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                        }
-                        .disabled(isReadingBarcode)
+                        Divider()
                     }
 
-                    if !customer.loyaltyBarcode.isEmpty,
-                       let barcodeImg = BarcodeService.shared.generateBarcodeImage(
-                        code: customer.loyaltyBarcode,
-                        format: customer.loyaltyBarcodeFormat
-                       ) {
-                        Button {
-                            zoomTitle = customer.name
-                            zoomImage = barcodeImg
-                        } label: {
-                            Image(uiImage: barcodeImg)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(maxHeight: 145)
-                                .frame(maxWidth: .infinity)
-                                .padding(8)
-                                .background(Color.white)
-                                .cornerRadius(10)
-                        }
-                        .buttonStyle(.plain)
-
+                    // Mã tích điểm (1 dòng gọn khi trống)
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 10) {
-                            Button {
-                                UIPasteboard.general.string = customer.loyaltyBarcode
-                                store.showToast("Đã copy \(customer.loyaltyBarcode)")
-                            } label: {
-                                Label(customer.loyaltyBarcode, systemImage: "doc.on.doc")
-                                    .font(.caption.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.bordered)
-
-                            CircleIconButton(systemName: "arrow.up.left.and.arrow.down.right", tint: .accentColor, size: 34, accessibilityLabel: "Phóng to") {
-                                zoomTitle = customer.name
-                                zoomImage = barcodeImg
-                            }
-                        }
-                    }
-                }
-                .padding(12)
-                .background(Color(.secondarySystemGroupedBackground))
-                .cornerRadius(12)
-
-                // 5. Ảnh nhà (từ bảng `customer_photos` — FK2 & FK3)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Label("Ảnh nhà (\(customerPhotos.count))", systemImage: "house.fill")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        if !customerPhotos.isEmpty {
-                            let loadedAll = customerPhotos.compactMap { resolvedImage(for: $0) }
-                            if !loadedAll.isEmpty {
-                                CircleIconButton(systemName: "arrow.down.to.line", tint: .accentColor, size: 28, accessibilityLabel: "Lưu tất cả") {
-                                    downloadAllHousePhotos(loadedAll)
+                            Image(systemName: "barcode")
+                                .font(.subheadline)
+                                .foregroundColor(.primary)
+                                .frame(width: 20)
+                            Text(customer.loyaltyBarcode.isEmpty ? "Tích điểm" : customer.loyaltyBarcode)
+                                .font(.subheadline.weight(customer.loyaltyBarcode.isEmpty ? .medium : .semibold))
+                                .foregroundColor(customer.loyaltyBarcode.isEmpty ? .secondary : .primary)
+                                .lineLimit(1)
+                            Spacer()
+                            if !customer.loyaltyBarcode.isEmpty {
+                                CircleIconButton(systemName: "doc.on.doc", tint: .secondary, size: 28, accessibilityLabel: "Copy mã") {
+                                    UIPasteboard.general.string = customer.loyaltyBarcode
+                                    store.showToast("Đã copy \(customer.loyaltyBarcode)")
                                 }
                             }
+                            Button {
+                                showBarcodePicker = true
+                            } label: {
+                                if isReadingBarcode {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "barcode.viewfinder")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .frame(width: 32, height: 32)
+                                        .background(Color.accentColor.opacity(0.14))
+                                        .foregroundColor(.accentColor)
+                                        .clipShape(Circle())
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isReadingBarcode)
+                            .accessibilityLabel("Đọc mã vạch")
                         }
-                        Menu {
-                            Button { showHouseCamera = true } label: {
-                                Label("Chụp", systemImage: "camera")
+
+                        if !customer.loyaltyBarcode.isEmpty,
+                           let barcodeImg = BarcodeService.shared.generateBarcodeImage(
+                            code: customer.loyaltyBarcode,
+                            format: customer.loyaltyBarcodeFormat
+                           ) {
+                            Button {
+                                zoomTitle = customer.name
+                                zoomImage = barcodeImg
+                            } label: {
+                                Image(uiImage: barcodeImg)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(maxHeight: 135)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(8)
+                                    .background(Color.white)
+                                    .cornerRadius(10)
                             }
-                            Button { showHouseLibrary = true } label: {
-                                Label("Thư viện", systemImage: "photo.on.rectangle")
-                            }
-                        } label: {
-                            Image(systemName: "plus.circle.fill")
-                                .font(.title3)
+                            .buttonStyle(.plain)
                         }
                     }
 
-                    if !customerPhotos.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(Array(customerPhotos.enumerated()), id: \.element.id) { idx, photo in
-                                    if let img = resolvedImage(for: photo) {
-                                        ZStack(alignment: .bottomTrailing) {
-                                            Button {
-                                                zoomTitle = "\(customer.name) (\(idx + 1))"
-                                                zoomImage = img
-                                            } label: {
-                                                Image(uiImage: img)
-                                                    .resizable()
-                                                    .aspectRatio(contentMode: .fill)
-                                                    .frame(width: 108, height: 108)
-                                                    .clipped()
-                                                    .cornerRadius(10)
-                                            }
-                                            .buttonStyle(.plain)
-                                            .contextMenu {
-                                                Button {
-                                                    saveSingleHousePhoto(img)
-                                                } label: {
-                                                    Label("Lưu về Ảnh", systemImage: "arrow.down.to.line")
-                                                }
-                                                Button(role: .destructive) {
-                                                    store.deleteCustomerPhoto(photo)
-                                                    store.showToast("Đã xóa ảnh")
-                                                } label: {
-                                                    Label("Xóa ảnh", systemImage: "trash")
-                                                }
-                                            }
+                    Divider()
 
-                                            Button {
-                                                saveSingleHousePhoto(img)
-                                            } label: {
-                                                Image(systemName: "arrow.down.circle.fill")
-                                                    .font(.subheadline)
-                                                    .foregroundColor(.white)
-                                                    .background(Color.black.opacity(0.45).clipShape(Circle()))
-                                                    .padding(4)
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                    } else {
-                                        ZStack {
-                                            Color(.tertiarySystemFill)
-                                            ProgressView()
-                                        }
-                                        .frame(width: 108, height: 108)
-                                        .cornerRadius(10)
+                    // Ảnh nhà (từ bảng `customer_photos`, 1 dòng gọn khi trống)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "house.fill")
+                                .font(.subheadline)
+                                .foregroundColor(.teal)
+                                .frame(width: 20)
+                            Text("Ảnh nhà")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(customerPhotos.isEmpty ? .secondary : .primary)
+                            if !customerPhotos.isEmpty {
+                                Text("\(customerPhotos.count)")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.teal.opacity(0.15))
+                                    .foregroundColor(.teal)
+                                    .clipShape(Capsule())
+                            }
+                            Spacer()
+                            if !customerPhotos.isEmpty {
+                                let loadedAll = customerPhotos.compactMap { resolvedImage(for: $0) }
+                                if !loadedAll.isEmpty {
+                                    CircleIconButton(systemName: "arrow.down.to.line", tint: .secondary, size: 28, accessibilityLabel: "Lưu tất cả") {
+                                        downloadAllHousePhotos(loadedAll)
                                     }
                                 }
                             }
+                            Menu {
+                                Button { showHouseCamera = true } label: {
+                                    Label("Chụp", systemImage: "camera")
+                                }
+                                Button { showHouseLibrary = true } label: {
+                                    Label("Thư viện", systemImage: "photo.on.rectangle")
+                                }
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .frame(width: 32, height: 32)
+                                    .background(Color.accentColor.opacity(0.14))
+                                    .foregroundColor(.accentColor)
+                                    .clipShape(Circle())
+                            }
+                            .accessibilityLabel("Thêm ảnh nhà")
                         }
-                        .onAppear {
-                            prefetchCloudHouseImages(customerPhotos)
+
+                        if !customerPhotos.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(Array(customerPhotos.enumerated()), id: \.element.id) { idx, photo in
+                                        if let img = resolvedImage(for: photo) {
+                                            ZStack(alignment: .bottomTrailing) {
+                                                Button {
+                                                    zoomTitle = "\(customer.name) (\(idx + 1))"
+                                                    zoomImage = img
+                                                } label: {
+                                                    Image(uiImage: img)
+                                                        .resizable()
+                                                        .aspectRatio(contentMode: .fill)
+                                                        .frame(width: 98, height: 98)
+                                                        .clipped()
+                                                        .cornerRadius(10)
+                                                }
+                                                .buttonStyle(.plain)
+                                                .contextMenu {
+                                                    Button {
+                                                        saveSingleHousePhoto(img)
+                                                    } label: {
+                                                        Label("Lưu về Ảnh", systemImage: "arrow.down.to.line")
+                                                    }
+                                                    Button(role: .destructive) {
+                                                        store.deleteCustomerPhoto(photo)
+                                                        store.showToast("Đã xóa ảnh")
+                                                    } label: {
+                                                        Label("Xóa ảnh", systemImage: "trash")
+                                                    }
+                                                }
+
+                                                Button {
+                                                    saveSingleHousePhoto(img)
+                                                } label: {
+                                                    Image(systemName: "arrow.down.circle.fill")
+                                                        .font(.caption)
+                                                        .foregroundColor(.white)
+                                                        .background(Color.black.opacity(0.45).clipShape(Circle()))
+                                                        .padding(4)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        } else {
+                                            ZStack {
+                                                Color(.tertiarySystemFill)
+                                                ProgressView()
+                                            }
+                                            .frame(width: 98, height: 98)
+                                            .cornerRadius(10)
+                                        }
+                                    }
+                                }
+                            }
+                            .onAppear {
+                                prefetchCloudHouseImages(customerPhotos)
+                            }
                         }
                     }
                 }
-                .padding(12)
+                .padding(14)
                 .background(Color(.secondarySystemGroupedBackground))
-                .cornerRadius(12)
+                .cornerRadius(16)
 
-                // 6. Lịch sử đơn
+                // 4. Lịch sử đơn (siêu gọn)
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.text")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                         Text("Đơn (\(customerOrders.count))")
                             .font(.caption.weight(.bold))
                             .foregroundColor(.secondary)
@@ -313,15 +362,19 @@ struct CustomerDetailView: View {
                                 .foregroundColor(.accentColor)
                         }
                     }
+                    .padding(.horizontal, 4)
 
                     if customerOrders.isEmpty {
-                        Text("Chưa có đơn")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(14)
-                            .background(Color(.secondarySystemGroupedBackground))
-                            .cornerRadius(12)
+                        HStack(spacing: 6) {
+                            Image(systemName: "tray")
+                            Text("Trống")
+                        }
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .cornerRadius(14)
                     } else {
                         VStack(spacing: 8) {
                             ForEach(customerOrders) { order in

@@ -662,9 +662,10 @@ final class LocalBHXOCRService {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+            .replacingOccurrences(of: #"[•·\-]?\s*Xem\s*chỉ\s*đường"#, with: "", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: " ,", with: ",")
-            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":")))
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":,•·-")))
 
         // Lọc trường bị che bằng icon con mắt gạch chéo (Vision đôi khi đọc nhầm thành 1-2 ký tự nhiễu như "ø", "Q", "@", "***")
         guard joined.count >= 2 else { return "" }
