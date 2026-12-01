@@ -274,7 +274,7 @@ private struct GeminiKeysSettingsView: View {
                     editingEntry = GeminiAPIKeyEntry(
                         name: "Gmail \(nextNum)",
                         apiKey: "",
-                        model: GeminiModelOption.flash38.rawValue,
+                        model: GeminiModelOption.flashLite35.rawValue,
                         customModel: "",
                         isEnabled: true
                     )
@@ -312,7 +312,7 @@ private struct GeminiKeysSettingsView: View {
                     editingEntry = GeminiAPIKeyEntry(
                         name: "Gmail \(nextNum)",
                         apiKey: "",
-                        model: GeminiModelOption.flash38.rawValue,
+                        model: GeminiModelOption.flashLite35.rawValue,
                         customModel: "",
                         isEnabled: true
                     )
@@ -432,7 +432,7 @@ private struct GeminiKeyEditorSheet: View {
                     }
 
                     if entry.model == GeminiModelOption.custom.rawValue {
-                        TextField("VD: gemini-2.5-flash-lite", text: $entry.customModel)
+                        TextField("VD: gemini-3.5-flash-lite", text: $entry.customModel)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }

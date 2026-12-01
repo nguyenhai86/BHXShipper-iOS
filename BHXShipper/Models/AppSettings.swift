@@ -1,10 +1,11 @@
 import Foundation
 
 enum GeminiModelOption: String, CaseIterable, Identifiable {
+    case flashLite35 = "gemini-3.5-flash-lite"
     case flash38 = "gemini-3.8-flash"
-    case flashLite25 = "gemini-2.5-flash-lite"
     case flash36 = "gemini-3.6-flash"
     case flash25 = "gemini-2.5-flash"
+    case flashLite25 = "gemini-2.5-flash-lite"
     case gemini4Carbon = "gemini-4-carbon"
     case custom = "custom"
 
@@ -12,10 +13,11 @@ enum GeminiModelOption: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .flash38: return "Gemini 3.8 Flash (Khuyên dùng - Miễn phí)"
-        case .flashLite25: return "Gemini 2.5 Flash-Lite (Nhiều lượt miễn phí)"
+        case .flashLite35: return "Gemini 3.5 Flash-Lite (Khuyên dùng - Miễn phí)"
+        case .flash38: return "Gemini 3.8 Flash"
         case .flash36: return "Gemini 3.6 Flash"
         case .flash25: return "Gemini 2.5 Flash"
+        case .flashLite25: return "Gemini 2.5 Flash-Lite (Key cũ)"
         case .gemini4Carbon: return "Gemini 4 Carbon (Trả phí)"
         case .custom: return "Tự nhập tên model..."
         }
@@ -23,10 +25,11 @@ enum GeminiModelOption: String, CaseIterable, Identifiable {
 
     var shortLabel: String {
         switch self {
+        case .flashLite35: return "3.5 Flash-Lite"
         case .flash38: return "3.8 Flash"
-        case .flashLite25: return "2.5 Flash-Lite"
         case .flash36: return "3.6 Flash"
         case .flash25: return "2.5 Flash"
+        case .flashLite25: return "2.5 Flash-Lite"
         case .gemini4Carbon: return "4 Carbon"
         case .custom: return "Tự nhập"
         }
@@ -38,7 +41,7 @@ struct GeminiAPIKeyEntry: Identifiable, Codable, Equatable {
     var id: String = UUID().uuidString
     var name: String = ""
     var apiKey: String = ""
-    var model: String = GeminiModelOption.flash38.rawValue
+    var model: String = GeminiModelOption.flashLite35.rawValue
     var customModel: String = ""
     var isEnabled: Bool = true
 
@@ -49,7 +52,7 @@ struct GeminiAPIKeyEntry: Identifiable, Codable, Equatable {
     var effectiveModel: String {
         if model == GeminiModelOption.custom.rawValue {
             let trimmed = customModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? GeminiModelOption.flash38.rawValue : trimmed
+            return trimmed.isEmpty ? GeminiModelOption.flashLite35.rawValue : trimmed
         }
         return model
     }
@@ -186,8 +189,8 @@ struct AppSettings: Codable, Equatable {
             if !list.contains(m) { list.append(m) }
         }
         let backups = [
+            "gemini-3.5-flash-lite",
             "gemini-3.8-flash",
-            "gemini-2.5-flash-lite",
             "gemini-3.6-flash",
             "gemini-2.5-flash"
         ]
