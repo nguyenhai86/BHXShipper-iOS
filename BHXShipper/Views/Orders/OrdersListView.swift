@@ -43,6 +43,7 @@ struct OrdersListView: View {
     @State private var selectedIdsForHandover: Set<String> = []
     @State private var showBatchHandoverSheet: Bool = false
     @State private var showBatchCollageSheet: Bool = false
+    @State private var quickHandoverOrder: Order? = nil
 
     private let quickStatuses: [OrderStatus] = [
         .pendingHandover, .handedOver, .paidOnline, .recordedOnly
@@ -196,6 +197,64 @@ struct OrdersListView: View {
                                 } label: {
                                     OrderRowCard(order: order, linkedCustomer: store.customer(forId: order.customerId))
                                 }
+                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                    if order.needsCashHandover {
+                                        Button {
+                                            quickHandoverOrder = order
+                                        } label: {
+                                            Label(
+                                                order.paymentMethod == .bankTransferShipper ? "Đưa két" : "Nộp tiền",
+                                                systemImage: "banknote.fill"
+                                            )
+                                        }
+                                        .tint(order.paymentMethod == .bankTransferShipper ? .purple : .orange)
+                                    } else if order.orderType == .storePickup && order.status == .recordedOnly {
+                                        Button {
+                                            var updated = order
+                                            updated.paymentMethod = .bankTransferShipper
+                                            if updated.collectAmount == 0 && updated.totalAmount > 0 {
+                                                updated.collectAmount = updated.totalAmount
+                                            }
+                                            updated.status = .pendingHandover
+                                            store.saveOrder(updated)
+                                            store.showToast("Chuyển CK cá nhân → Cần đưa két")
+                                        } label: {
+                                            Label("CK cá nhân", systemImage: "arrow.left.arrow.right")
+                                        }
+                                        .tint(.purple)
+                                    }
+                                }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    let linkedCust = store.customer(forId: order.customerId)
+                                    let quickPhone = linkedCust?.normalizedPhone.isEmpty == false
+                                        ? linkedCust!.normalizedPhone
+                                        : (!order.customerPhoneHint.isEmpty ? order.customerPhoneHint : order.receiverPhone)
+
+                                    if !quickPhone.isEmpty {
+                                        Button {
+                                            ExternalAppsHelper.callPhone(quickPhone)
+                                        } label: {
+                                            Label("Gọi", systemImage: "phone.fill")
+                                        }
+                                        .tint(.green)
+
+                                        Button {
+                                            UIPasteboard.general.string = quickPhone
+                                            store.showToast("Đã copy SĐT \(quickPhone)")
+                                        } label: {
+                                            Label("Copy SĐT", systemImage: "doc.on.doc")
+                                        }
+                                        .tint(.blue)
+                                    } else if !order.invoiceCode.isEmpty {
+                                        Button {
+                                            UIPasteboard.general.string = order.invoiceCode
+                                            store.showToast("Đã copy \(order.invoiceCode)")
+                                        } label: {
+                                            Label("Copy OV", systemImage: "doc.on.doc")
+                                        }
+                                        .tint(.indigo)
+                                    }
+                                }
                                 .contextMenu {
                                     if !order.invoiceCode.isEmpty {
                                         Button {
@@ -318,6 +377,9 @@ struct OrdersListView: View {
                     title: "NỘP GỘP \(Date().shortDateVN)",
                     allowScopeFilter: false
                 )
+            }
+            .sheet(item: $quickHandoverOrder) { ord in
+                CashierHandoverSheet(ordersToHandover: [ord])
             }
         }
     }

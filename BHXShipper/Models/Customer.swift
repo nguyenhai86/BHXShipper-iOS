@@ -104,8 +104,15 @@ struct Customer: Identifiable, Codable, Equatable {
         return String(format: "%.6f, %.6f", lat, lng)
     }
 
+    static let noZaloTag = "Không có Zalo"
+
+    var hasNoZalo: Bool {
+        tags.contains(Self.noZaloTag)
+    }
+
     var hasWarning: Bool {
-        severity == .red || severity == .amber || !tags.isEmpty || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let nonZaloTags = tags.filter { $0 != Self.noZaloTag }
+        return severity == .red || severity == .amber || !nonZaloTags.isEmpty || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     static let defaultTags: [String] = [

@@ -76,6 +76,19 @@ struct CustomerDetailView: View {
                                             .clipShape(Capsule())
                                     }
                                     .buttonStyle(.plain)
+
+                                    Button {
+                                        store.toggleCustomerNoZalo(customer)
+                                    } label: {
+                                        Text(customer.hasNoZalo ? "Không Zalo" : "Báo ko Zalo")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 4)
+                                            .background(customer.hasNoZalo ? Color.gray.opacity(0.22) : Color(.tertiarySystemGroupedBackground))
+                                            .foregroundColor(customer.hasNoZalo ? .primary : .secondary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                             if !customer.zaloName.isEmpty {
@@ -105,13 +118,13 @@ struct CustomerDetailView: View {
                             ExternalAppsHelper.openZalo(phone: customer.phone, customLink: customer.effectiveZaloURL)
                             store.showToast("Đã copy \(customer.normalizedPhone) & mở Zalo")
                         } label: {
-                            Label("Zalo", systemImage: "message.fill")
+                            Label(customer.hasNoZalo ? "Ko Zalo" : "Zalo", systemImage: "message.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(.blue)
+                        .tint(customer.hasNoZalo ? .gray : .blue)
                         .disabled(customer.effectiveZaloURL.isEmpty)
 
                         Button {
@@ -140,42 +153,38 @@ struct CustomerDetailView: View {
                     CustomerWarningBanner(customer: customer)
                 }
 
-                // 3. Address & GPS Card
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Địa chỉ & Tọa độ Google Maps")
-                        .font(.headline)
-                    if !customer.address.isEmpty {
-                        Label(customer.address, systemImage: "house.fill")
-                            .font(.subheadline)
-                    } else {
-                        Text("Chưa có địa chỉ cụ thể")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                    }
-                    if let coord = customer.coordinateDisplay {
-                        HStack {
-                            Label("Tọa độ GPS: \(coord)", systemImage: "mappin.and.ellipse")
+                // 3. Địa chỉ & GPS (gọn sạch, ẩn dòng thừa khi trống)
+                if !customer.address.isEmpty || customer.hasCoordinates {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !customer.address.isEmpty {
+                            Label(customer.address, systemImage: "mappin.and.ellipse")
+                                .font(.subheadline)
+                        }
+                        if let coord = customer.coordinateDisplay {
+                            HStack {
+                                Text(coord)
+                                    .font(.caption.monospaced())
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Button("Copy GPS") {
+                                    UIPasteboard.general.string = coord
+                                    store.showToast("Đã copy GPS")
+                                }
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(.green)
-                            Spacer()
-                            Button("Copy") {
-                                UIPasteboard.general.string = coord
-                                store.showToast("Đã copy tọa độ GPS")
                             }
-                            .font(.caption.weight(.bold))
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Color(.secondarySystemGroupedBackground))
+                    .cornerRadius(12)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(Color(.secondarySystemGroupedBackground))
-                .cornerRadius(14)
 
-                // 3.5. Thẻ Mã Tích Điểm (Đọc từ ảnh Barcode & Tái tạo lại sắc nét cho máy quét siêu thị)
-                VStack(alignment: .leading, spacing: 10) {
+                // 3.5. Mã tích điểm (chỉ 1 dòng gọn khi trống; hiện mã vạch sắc nét khi có mã)
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("Mã tích điểm (Barcode)", systemImage: "barcode")
-                            .font(.headline)
+                        Label("Mã tích điểm", systemImage: "barcode")
+                            .font(.subheadline.weight(.semibold))
                         Spacer()
                         Button {
                             showBarcodePicker = true
@@ -183,52 +192,49 @@ struct CustomerDetailView: View {
                             if isReadingBarcode {
                                 ProgressView()
                             } else {
-                                Label(customer.loyaltyBarcode.isEmpty ? "Đọc từ ảnh" : "Đổi ảnh", systemImage: "barcode.viewfinder")
+                                Label(customer.loyaltyBarcode.isEmpty ? "Đọc ảnh" : "Đổi", systemImage: "barcode.viewfinder")
                                     .font(.caption.weight(.semibold))
                             }
                         }
                         .disabled(isReadingBarcode)
                     }
 
-                    if customer.loyaltyBarcode.isEmpty {
-                        Text("Chọn ảnh chụp màn hình chứa mã vạch tích điểm khách gửi — app sẽ tự đọc mã và tạo lại Barcode sắc nét để quét tại quầy.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    } else if let barcodeImg = BarcodeService.shared.generateBarcodeImage(
+                    if !customer.loyaltyBarcode.isEmpty,
+                       let barcodeImg = BarcodeService.shared.generateBarcodeImage(
                         code: customer.loyaltyBarcode,
                         format: customer.loyaltyBarcodeFormat
-                    ) {
+                       ) {
                         Button {
-                            zoomTitle = "Mã tích điểm — \(customer.name)"
+                            zoomTitle = customer.name
                             zoomImage = barcodeImg
                         } label: {
                             Image(uiImage: barcodeImg)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
-                                .frame(maxHeight: 170)
+                                .frame(maxHeight: 160)
                                 .frame(maxWidth: .infinity)
                                 .padding(8)
                                 .background(Color.white)
-                                .cornerRadius(12)
+                                .cornerRadius(10)
                         }
                         .buttonStyle(.plain)
 
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             Button {
                                 UIPasteboard.general.string = customer.loyaltyBarcode
-                                store.showToast("Đã copy mã tích điểm: \(customer.loyaltyBarcode)")
+                                store.showToast("Đã copy \(customer.loyaltyBarcode)")
                             } label: {
-                                Label("Copy mã", systemImage: "doc.on.doc")
+                                Label("Copy", systemImage: "doc.on.doc")
                                     .font(.caption.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.bordered)
 
                             Button {
-                                zoomTitle = "Mã tích điểm — \(customer.name)"
+                                zoomTitle = customer.name
                                 zoomImage = barcodeImg
                             } label: {
-                                Label("Phóng to / Tải về", systemImage: "arrow.up.left.and.arrow.down.right")
+                                Label("Phóng to", systemImage: "arrow.up.left.and.arrow.down.right")
                                     .font(.caption.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                             }
@@ -236,23 +242,23 @@ struct CustomerDetailView: View {
                         }
                     }
                 }
-                .padding(14)
+                .padding(12)
                 .background(Color(.secondarySystemGroupedBackground))
-                .cornerRadius(14)
+                .cornerRadius(12)
 
-                // 4. House Photos Gallery (Hình nhà khách — hỗ trợ tải xuống cả ảnh máy & ảnh Cloud)
+                // 4. Ảnh nhà khách (chỉ 1 dòng gọn khi trống; có ảnh mới mở gallery)
                 let allHouseImages = resolvedHouseImages(for: customer)
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("Hình ảnh nhà khách (\(max(customer.houseImageLocalPaths.count, customer.houseImageCloudUrls.count)))", systemImage: "house.and.flag.fill")
-                            .font(.headline)
+                        Label("Ảnh nhà (\(max(customer.houseImageLocalPaths.count, customer.houseImageCloudUrls.count)))", systemImage: "house.fill")
+                            .font(.subheadline.weight(.semibold))
                         Spacer()
                         if !allHouseImages.isEmpty {
                             Button {
                                 downloadAllHousePhotos(allHouseImages)
                             } label: {
                                 Image(systemName: "arrow.down.circle")
-                                    .font(.title3)
+                                    .font(.subheadline)
                             }
                             .buttonStyle(.plain)
                         }
@@ -260,38 +266,34 @@ struct CustomerDetailView: View {
                             Button {
                                 showHouseCamera = true
                             } label: {
-                                Label("Chụp ảnh nhà ngay", systemImage: "camera")
+                                Label("Chụp ảnh", systemImage: "camera")
                             }
                             Button {
                                 showHouseLibrary = true
                             } label: {
-                                Label("Chọn từ Thư viện", systemImage: "photo.on.rectangle")
+                                Label("Thư viện", systemImage: "photo.on.rectangle")
                             }
                         } label: {
-                            Label("Thêm ảnh", systemImage: "plus.circle.fill")
-                                .font(.subheadline.weight(.semibold))
+                            Label("Thêm", systemImage: "plus.circle.fill")
+                                .font(.caption.weight(.semibold))
                         }
                     }
 
-                    if customer.houseImageLocalPaths.isEmpty && customer.houseImageCloudUrls.isEmpty {
-                        Text("Chưa có ảnh nhà khách. Chụp mặt tiền nhà hoặc đầu hẻm để các lần giao sau tìm nhà cực nhanh!")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    } else {
+                    if !customer.houseImageLocalPaths.isEmpty || !customer.houseImageCloudUrls.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
+                            HStack(spacing: 8) {
                                 ForEach(Array(allHouseImages.enumerated()), id: \.offset) { idx, img in
                                     ZStack(alignment: .bottomTrailing) {
                                         Button {
-                                            zoomTitle = "Nhà \(customer.name) (\(idx + 1))"
+                                            zoomTitle = "\(customer.name) (\(idx + 1))"
                                             zoomImage = img
                                         } label: {
                                             Image(uiImage: img)
                                                 .resizable()
                                                 .aspectRatio(contentMode: .fill)
-                                                .frame(width: 120, height: 120)
+                                                .frame(width: 112, height: 112)
                                                 .clipped()
-                                                .cornerRadius(12)
+                                                .cornerRadius(10)
                                         }
                                         .buttonStyle(.plain)
 
@@ -299,10 +301,10 @@ struct CustomerDetailView: View {
                                             saveSingleHousePhoto(img)
                                         } label: {
                                             Image(systemName: "arrow.down.circle.fill")
-                                                .font(.title3)
+                                                .font(.subheadline)
                                                 .foregroundColor(.white)
                                                 .background(Color.black.opacity(0.45).clipShape(Circle()))
-                                                .padding(6)
+                                                .padding(5)
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -314,33 +316,36 @@ struct CustomerDetailView: View {
                         }
                     }
                 }
-                .padding(14)
+                .padding(12)
                 .background(Color(.secondarySystemGroupedBackground))
-                .cornerRadius(14)
+                .cornerRadius(12)
 
-                // 5. Full Order History of this Customer
-                VStack(alignment: .leading, spacing: 10) {
+                // 5. Lịch sử đơn hàng (gọn)
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("Lịch sử đơn hàng (\(customerOrders.count))")
-                            .font(.headline)
+                        Text("Đơn (\(customerOrders.count))")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.secondary)
                         Spacer()
-                        Text("Tổng: \(totalSpent.vndFormatted)")
-                            .font(.caption.weight(.bold))
-                            .foregroundColor(.accentColor)
+                        if totalSpent > 0 {
+                            Text(totalSpent.vndFormatted)
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(.accentColor)
+                        }
                     }
 
                     if cancelledCount > 0 {
-                        Text("Khách này có \(cancelledCount) đơn bị hủy / hoàn đơn.")
+                        Text("\(cancelledCount) đơn hủy")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(.red)
                     }
 
                     if customerOrders.isEmpty {
-                        Text("Chưa có đơn hàng nào liên kết với khách này.")
-                            .font(.subheadline)
+                        Text("Chưa có đơn")
+                            .font(.caption)
                             .foregroundColor(.secondary)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity)
+                            .padding(14)
                             .background(Color(.secondarySystemGroupedBackground))
                             .cornerRadius(12)
                     } else {

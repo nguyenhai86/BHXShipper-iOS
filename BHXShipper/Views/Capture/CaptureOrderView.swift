@@ -365,12 +365,29 @@ struct CaptureOrderView: View {
 
             var jobs: [ParallelAIJob] = []
             var appScreenshotDrafts: [DraftScannedOrder] = []
+            var preBlockedDuplicateDrafts: [DraftScannedOrder] = []
             var visionAppCount = 0
+            var skippedDuplicateAPICount = 0
 
             for (_, split) in preSplitResults {
                 switch split {
                 case .preCroppedReceipts(let units):
-                    for u in units { jobs.append(.preCropped(u)) }
+                    for u in units {
+                        // CHẶN TRÙNG NGAY TỪ GIAI ĐOẠN 1 (trước khi gọi Gemini) -> tiết kiệm 100% lượt API nếu chọn nhầm hóa đơn đã lưu!
+                        if let ov = u.offlineFallbackItem.invoiceCode,
+                           store.hasExistingOrderWithReceiptImage(invoiceCode: ov) {
+                            let res = GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: [u.offlineFallbackItem])
+                            let blocked = store.buildReviewDrafts(
+                                from: res,
+                                originalImage: u.originalImage,
+                                preCroppedImage: u.croppedImage
+                            )
+                            preBlockedDuplicateDrafts.append(contentsOf: blocked)
+                            skippedDuplicateAPICount += 1
+                        } else {
+                            jobs.append(.preCropped(u))
+                        }
+                    }
                 case .parsedAppScreenshot(let appResult, let origImg):
                     // Ảnh App BHX đọc 100% bằng Apple Vision trên iPhone (0 token Gemini!), dành trọn quota AI cho hóa đơn giấy!
                     let generated = store.buildReviewDrafts(from: appResult, originalImage: origImg)
@@ -517,7 +534,8 @@ struct CaptureOrderView: View {
                     errors.append(err)
                 }
             }
-            // Ghép thêm thông tin giao hàng từ ảnh App BHX (đọc bằng Apple Vision 0 token) để tự bắt cặp với bill giấy cùng lô!
+            // Ghép thêm thông tin giao hàng từ ảnh App BHX (0 token) & các đơn trùng đã chặn trước khi gọi Gemini!
+            collectedDrafts.append(contentsOf: preBlockedDuplicateDrafts)
             collectedDrafts.append(contentsOf: appScreenshotDrafts)
 
             isAnalyzing = false
@@ -526,14 +544,18 @@ struct CaptureOrderView: View {
 
             if merged.isEmpty {
                 analysisError = errors.isEmpty
-                    ? "Không phát hiện hóa đơn Bách Hóa Xanh hợp lệ (mã hóa đơn phải bắt đầu bằng OV và đủ 17 ký tự) hoặc thông tin giao hàng App BHX."
+                    ? "Không phát hiện hóa đơn hợp lệ (OV đủ 17 ký tự) hoặc ảnh App BHX."
                     : errors.joined(separator: "\n")
             } else {
                 drafts = merged
-                if usedOfflineCount > 0 {
-                    store.showToast("Đọc xong \(merged.count) mục (có \(usedOfflineCount) bill dùng Apple Vision dự phòng 0 token)!")
+                if skippedDuplicateAPICount > 0 && jobs.isEmpty {
+                    store.showToast("Bỏ qua \(skippedDuplicateAPICount) hóa đơn trùng (0 tốn API)!")
+                } else if skippedDuplicateAPICount > 0 {
+                    store.showToast("Đã bỏ qua \(skippedDuplicateAPICount) đơn trùng không gọi AI!")
+                } else if usedOfflineCount > 0 {
+                    store.showToast("Đọc xong \(merged.count) mục (có \(usedOfflineCount) bill dùng Apple Vision 0 token)!")
                 } else if visionAppCount > 0 && jobs.isEmpty {
-                    store.showToast("Đã đọc thông tin App BHX bằng Apple Vision (0 token AI)!")
+                    store.showToast("Đã đọc thông tin App BHX (0 token AI)!")
                 } else if !errors.isEmpty {
                     store.showToast("Đọc được \(merged.count) mục (\(errors.count) lỗi)")
                 }
@@ -746,6 +768,16 @@ private struct CompactDraftOrderCard: View {
                     .padding(7)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.red.opacity(0.1))
+                    .cornerRadius(8)
+            }
+
+            if let exc = draft.exceptionWarning {
+                Label(exc, systemImage: "exclamationmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.orange)
+                    .padding(7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12))
                     .cornerRadius(8)
             }
 

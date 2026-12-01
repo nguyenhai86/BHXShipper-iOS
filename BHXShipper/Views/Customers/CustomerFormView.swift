@@ -179,15 +179,14 @@ struct CustomerFormView: View {
                     }
                 }
 
-                // 3. Địa chỉ + 2 nút 1 chạm (GPS & Dán link Maps từ Clipboard)
-                Section("Địa chỉ & Google Maps") {
-                    TextField("Địa chỉ văn bản (VD: Gần chùa Phú Thọ...)", text: $customer.address, axis: .vertical)
-                        .lineLimit(2...3)
+                Section("Địa chỉ") {
+                    TextField("Địa chỉ", text: $customer.address, axis: .vertical)
+                        .lineLimit(1...3)
 
                     if let coord = customer.coordinateDisplay {
                         HStack {
-                            Label("GPS: \(coord)", systemImage: "mappin.and.ellipse")
-                                .font(.caption.weight(.semibold))
+                            Label(coord, systemImage: "mappin.and.ellipse")
+                                .font(.caption.monospaced())
                                 .foregroundColor(.green)
                             Spacer()
                             Button("Xóa") {
@@ -206,7 +205,7 @@ struct CustomerFormView: View {
                         } label: {
                             HStack(spacing: 5) {
                                 if isLocatingGPS { ProgressView() } else { Image(systemName: "location.fill") }
-                                Text("Lấy GPS ngay")
+                                Text("GPS")
                             }
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
@@ -220,7 +219,7 @@ struct CustomerFormView: View {
                         } label: {
                             HStack(spacing: 5) {
                                 if isParsingMapLink { ProgressView() } else { Image(systemName: "doc.on.clipboard") }
-                                Text("Dán link Maps")
+                                Text("Dán Maps")
                             }
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
@@ -237,13 +236,13 @@ struct CustomerFormView: View {
                     }
                 }
 
-                // 4. Hình nhà khách hàng
-                Section("Hình nhà khách (\(customer.houseImageLocalPaths.count))") {
+                // 4. Ảnh nhà
+                Section("Ảnh nhà (\(customer.houseImageLocalPaths.count))") {
                     HStack(spacing: 10) {
                         Button {
                             showHouseCamera = true
                         } label: {
-                            Label("Chụp nhà", systemImage: "camera.fill")
+                            Label("Chụp", systemImage: "camera.fill")
                                 .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                         }
@@ -294,8 +293,8 @@ struct CustomerFormView: View {
                     }
                 }
 
-                // 5. Mã tích điểm (Đọc Barcode từ ảnh chụp màn hình & tạo lại mã vạch sắc nét)
-                Section("Mã tích điểm (Barcode)") {
+                // 5. Mã tích điểm
+                Section("Mã tích điểm") {
                     Button {
                         showBarcodeImagePicker = true
                     } label: {
@@ -305,14 +304,14 @@ struct CustomerFormView: View {
                             } else {
                                 Image(systemName: "barcode.viewfinder")
                             }
-                            Text("Đọc Barcode từ ảnh chụp màn hình khách gửi")
+                            Text("Đọc ảnh Barcode")
                                 .font(.subheadline.weight(.semibold))
                         }
                     }
                     .disabled(isReadingBarcode)
 
                     HStack {
-                        TextField("Mã số tích điểm (hoặc tự đọc từ ảnh)", text: $customer.loyaltyBarcode)
+                        TextField("Mã tích điểm", text: $customer.loyaltyBarcode)
                             .textInputAutocapitalization(.characters)
                             .autocorrectionDisabled()
                         if !customer.loyaltyBarcode.isEmpty {

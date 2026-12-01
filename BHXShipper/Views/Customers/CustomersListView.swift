@@ -59,21 +59,16 @@ struct CustomersListView: View {
                             onlyWithHousePhoto = false
                             onlyWithGPS = false
                         }
-                        ForEach([CustomerSeverity.red, .amber, .green], id: \.self) { sev in
+                        ForEach([CustomerSeverity.red, .amber], id: \.self) { sev in
                             filterChip(sev.shortName, color: sev.color, isSelected: selectedSeverity == sev) {
                                 selectedSeverity = (selectedSeverity == sev) ? nil : sev
                             }
                         }
-                        filterChip("Có ảnh nhà", color: .teal, isSelected: onlyWithHousePhoto) {
+                        filterChip("Ảnh nhà", color: .teal, isSelected: onlyWithHousePhoto) {
                             onlyWithHousePhoto.toggle()
                         }
-                        filterChip("Có GPS", color: .blue, isSelected: onlyWithGPS) {
+                        filterChip("GPS", color: .blue, isSelected: onlyWithGPS) {
                             onlyWithGPS.toggle()
-                        }
-                        ForEach(["Hay bùng hàng", "Khó tính", "Yêu cầu bỏ bọc"], id: \.self) { tag in
-                            filterChip(tag, color: .secondary, isSelected: selectedTag == tag) {
-                                selectedTag = (selectedTag == tag) ? nil : tag
-                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -127,7 +122,7 @@ struct CustomersListView: View {
             }
             .navigationTitle("Khách hàng")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "Gõ 4 số cuối SĐT, tên, Zalo, địa chỉ...")
+            .searchable(text: $searchText, prompt: "Tìm khách, SĐT...")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -238,16 +233,26 @@ private struct CustomerRowCard: View {
                     }
                     .buttonStyle(.plain)
 
-                    Button(action: onZaloTap) {
-                        Text("Zalo")
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 8)
+                    if customer.hasNoZalo {
+                        Text("Ko Zalo")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 5)
-                            .background(Color.blue.opacity(0.12))
-                            .foregroundColor(.blue)
+                            .background(Color.gray.opacity(0.15))
+                            .foregroundColor(.secondary)
                             .clipShape(Capsule())
+                    } else {
+                        Button(action: onZaloTap) {
+                            Text("Zalo")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(Color.blue.opacity(0.12))
+                                .foregroundColor(.blue)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 if customer.hasCoordinates || !customer.address.isEmpty {
                     Button(action: onMapTap) {
