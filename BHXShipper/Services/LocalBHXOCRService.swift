@@ -49,16 +49,16 @@ final class LocalBHXOCRService {
     // MARK: - 1. Stage 1 On-Device Pre-Splitter (Multi-Threaded)
 
     func preSplitImageForParallelAI(_ image: UIImage) async -> VisionPreSplitOutput {
-        await Task.detached(priority: .userInitiated) {
+        await Task.detached(priority: .userInitiated) { () -> VisionPreSplitOutput in
             let normalized = ImageStorageService.shared.normalizeOrientation(image)
             guard let cgImage = normalized.cgImage else {
-                return .passOriginalReceiptToAI(normalized)
+                return VisionPreSplitOutput.passOriginalReceiptToAI(normalized)
             }
 
             let enhancedCG = self.enhanceThermalReceiptForOCR(cgImage) ?? cgImage
             let obsLines = await self.recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
             guard !obsLines.isEmpty else {
-                return .passOriginalReceiptToAI(normalized)
+                return VisionPreSplitOutput.passOriginalReceiptToAI(normalized)
             }
 
             let rawFull = obsLines.map { $0.text }.joined(separator: "\n")
@@ -70,13 +70,13 @@ final class LocalBHXOCRService {
                 let mergedRows = self.mergeObservationsIntoLogicalRows(crispObs.isEmpty ? obsLines : crispObs)
                 let items = self.parseAppScreenshotLines(mergedRows)
                 let res = GeminiImageAnalysisResult(sourceType: .appScreenshot, items: items)
-                return .parsedAppScreenshot(res, originalImage: normalized)
+                return VisionPreSplitOutput.parsedAppScreenshot(res, originalImage: normalized)
             }
 
             let parsedItems = self.parseMultiPaperReceipts(obsLines)
             let validItems = parsedItems.filter { $0.invoiceCode?.isValidBHXInvoiceCode == true }
             guard !validItems.isEmpty else {
-                return .passOriginalReceiptToAI(normalized)
+                return VisionPreSplitOutput.passOriginalReceiptToAI(normalized)
             }
 
             let allBoxes = validItems.compactMap { $0.boundingBox }.filter { $0.count == 4 }
@@ -103,14 +103,14 @@ final class LocalBHXOCRService {
                 return indexed.sorted { $0.0 < $1.0 }.map { $0.1 }
             }
 
-            return .preCroppedReceipts(units)
+            return VisionPreSplitOutput.preCroppedReceipts(units)
         }.value
     }
 
     // MARK: - 2. Full Offline Analysis (0 token)
 
     func analyzeImage(_ image: UIImage) async -> GeminiImageAnalysisResult? {
-        await Task.detached(priority: .userInitiated) {
+        await Task.detached(priority: .userInitiated) { () -> GeminiImageAnalysisResult? in
             let normalized = ImageStorageService.shared.normalizeOrientation(image)
             guard let cgImage = normalized.cgImage else { return nil }
 

@@ -338,6 +338,11 @@ final class SupabaseSyncService {
 
     // MARK: - Private Upsert Payloads (Exact 100% Schema Parity)
 
+    private func jsonNullable<T>(_ value: T?) -> Any {
+        if let value = value { return value }
+        return NSNull()
+    }
+
     private func upsertCashierRow(_ c: Cashier, baseURL: String, apiKey: String) async throws {
         guard let url = URL(string: "\(baseURL)/rest/v1/cashiers?on_conflict=id") else { return }
         let payload: [String: Any] = [
@@ -356,13 +361,13 @@ final class SupabaseSyncService {
         let payload: [String: Any] = [
             "id": c.id,
             "name": c.name,
-            "phone": cleanPhone.isEmpty ? NSNull() : cleanPhone,
+            "phone": jsonNullable(cleanPhone.isEmpty ? nil : cleanPhone),
             "zalo_name": c.zaloName,
             "zalo_link": c.effectiveZaloURL,
             "has_no_zalo": c.hasNoZalo,
             "address": c.address,
-            "latitude": c.latitude ?? NSNull(),
-            "longitude": c.longitude ?? NSNull(),
+            "latitude": jsonNullable(c.latitude),
+            "longitude": jsonNullable(c.longitude),
             "map_url": c.mapUrl,
             "note": c.note,
             "severity": c.severity.rawValue,
@@ -382,8 +387,8 @@ final class SupabaseSyncService {
         let payload: [String: Any] = [
             "id": p.id,
             "customer_id": p.customerId,
-            "customer_phone": fkPhone.isEmpty ? NSNull() : fkPhone,
-            "cloud_url": p.cloudUrl ?? NSNull(),
+            "customer_phone": jsonNullable(fkPhone.isEmpty ? nil : fkPhone),
+            "cloud_url": jsonNullable(p.cloudUrl),
             "sort_order": p.sortOrder,
             "created_at": p.createdAt.iso8601String,
             "updated_at": p.updatedAt.iso8601String
@@ -399,7 +404,7 @@ final class SupabaseSyncService {
             "cashier_name": b.cashierName,
             "total_amount": b.totalAmount,
             "order_count": b.orderCount,
-            "collage_cloud_url": b.collageCloudUrl ?? NSNull(),
+            "collage_cloud_url": jsonNullable(b.collageCloudUrl),
             "handover_time": b.handoverTime.iso8601String,
             "note": b.note,
             "created_at": b.createdAt.iso8601String,
@@ -413,11 +418,11 @@ final class SupabaseSyncService {
         let fkPhone = (o.customerPhone ?? "").normalizedVNPhone
         let payload: [String: Any] = [
             "id": o.id,
-            "customer_id": o.customerId ?? NSNull(),
-            "customer_phone": fkPhone.isEmpty ? NSNull() : fkPhone,
-            "handover_batch_id": o.handoverBatchId ?? NSNull(),
-            "cashier_id": o.cashierId ?? NSNull(),
-            "batch_capture_id": o.batchCaptureId ?? NSNull(),
+            "customer_id": jsonNullable(o.customerId),
+            "customer_phone": jsonNullable(fkPhone.isEmpty ? nil : fkPhone),
+            "handover_batch_id": jsonNullable(o.handoverBatchId),
+            "cashier_id": jsonNullable(o.cashierId),
+            "batch_capture_id": jsonNullable(o.batchCaptureId),
             "order_type": o.orderType.rawValue,
             "payment_method": o.paymentMethod.rawValue,
             "status": o.status.rawValue,
@@ -437,8 +442,8 @@ final class SupabaseSyncService {
             "receiver_phone": o.receiverPhone,
             "delivery_address": o.deliveryAddress,
             "cashier_name": o.cashierName,
-            "handover_time": o.handoverTime?.iso8601String ?? NSNull(),
-            "cloud_image_url": o.cloudImageUrl ?? NSNull(),
+            "handover_time": jsonNullable(o.handoverTime?.iso8601String),
+            "cloud_image_url": jsonNullable(o.cloudImageUrl),
             "ocr_status": o.ocrStatus.rawValue,
             "note": o.note,
             "staff_code": o.staffCode,

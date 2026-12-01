@@ -216,26 +216,27 @@ struct CashierHandoverSheet: View {
         }()
         let batchNote = note
 
-        Task.detached(priority: .userInitiated) {
-            // Tự tạo ảnh ghép tổng hợp cho đợt nộp (nếu các đơn có ảnh cục bộ) để lưu vào bảng `handover_batches`
-            let collage = ReceiptCollageService.shared.generateCollage(
-                orders: targetOrders,
-                title: targetCashier.name,
-                subtitle: nil,
-                cashierName: targetCashier.name,
-                prefetchedCloudImages: [:]
-            )
-            await MainActor.run {
-                store.handoverOrders(
-                    orderIds: targetOrders.map { $0.id },
-                    cashier: targetCashier,
-                    collageImage: collage,
-                    note: batchNote
+        Task {
+            let collage = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                // Tự tạo ảnh ghép tổng hợp cho đợt nộp (nếu các đơn có ảnh cục bộ) để lưu vào bảng `handover_batches`
+                return ReceiptCollageService.shared.generateCollage(
+                    orders: targetOrders,
+                    title: targetCashier.name,
+                    subtitle: nil,
+                    cashierName: targetCashier.name,
+                    prefetchedCloudImages: [:]
                 )
-                isSubmitting = false
-                onCompleted?()
-                dismiss()
-            }
+            }.value
+
+            store.handoverOrders(
+                orderIds: targetOrders.map { $0.id },
+                cashier: targetCashier,
+                collageImage: collage,
+                note: batchNote
+            )
+            isSubmitting = false
+            onCompleted?()
+            dismiss()
         }
     }
 }
