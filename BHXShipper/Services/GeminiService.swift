@@ -424,91 +424,110 @@ final class GeminiService {
         return nil
     }
 
-    // MARK: - 2. Auto Classify Customer Note (Offline Instant + Gemini Semantic)
+    /// Phân tích 1 tờ hóa đơn ĐÃ được Apple Vision trên iPhone cắt riêng & xoay thẳng đứng:
+    /// - Ảnh chỉ ~90KB (upload 4G/5G nhanh gấp 3x), prompt gọn tập trung 100% vào độ chính xác SỐ TIỀN & MÃ OV!
+    func analyzePreCroppedReceipt(_ croppedImage: UIImage, settings: AppSettings) async throws -> GeminiExtractedItem? {
+        let keys = settings.geminiApiKeys
+        guard !keys.isEmpty else { throw GeminiError.missingApiKey }
+        guard let jpegData = ImageStorageService.shared.prepareCompactJPEGForSingleReceipt(croppedImage) else {
+            throw GeminiError.invalidImage
+        }
 
-    /// Phân tích tức thì trên máy (0ms, chạy offline hoàn hảo)
+        let base64Image = jpegData.base64EncodedString()
+        let prompt = """
+        Ảnh này là 1 TỜ HÓA ĐƠN BÁCH HÓA XANH ĐÃ CẮT SẴN VÀ XOAY THẲNG ĐỨNG.
+        Hãy đọc CHÍNH XÁC TUYỆT ĐỐI các con số tiền và mã chứng từ trên hóa đơn này:
+        - invoice_code: Số CT bắt đầu bằng "OV" và đủ 17 ký tự (OV + 15 số). Sửa "0V" -> "OV". Nếu không thấy mã OV đủ ký tự -> trả "".
+        - delivery_time_text: Ngày giờ "dd/MM/yyyy HH:mm" ngay dưới Số CT.
+        - staff_code: Mã NV sau "NV:".
+        - summary: Tóm tắt ngắn 3-5 mặt hàng chính.
+        - has_shipping_fee_line: true nếu có BẤT KỲ dòng nào chứa "phí giao hàng" (kể cả quà tặng 0đ); ngược lại false.
+        - is_store_pickup: !has_shipping_fee_line.
+        - delivery_slot: Khung giao nếu có ("Siêu tốc", "Khung dài 4h", "Khung ngắn 30 phút", "Tiết kiệm 24h").
+        - total_amount: Số nguyên VNĐ ở dòng "Tổng tiền:".
+        - points_used: Số nguyên VNĐ ở dòng "Điểm sử dụng:" (mặc định 0).
+        - has_bank_transfer_line: true nếu có chữ "Chuyển khoản"; ngược lại false.
+        - transfer_amount: Số nguyên VNĐ ở dòng "Chuyển khoản" (mặc định 0).
+        - collect_amount: Số nguyên VNĐ ở dòng "Tổng tiền thu khách hàng:" (nếu ghi 0 -> BẮT BUỘC trả 0! Nếu không có dòng này thì lấy "Tiền mặt làm tròn" hoặc total_amount).
+        - payment_method: "CHUYEN_KHOAN_ST" nếu has_bank_transfer_line == true hoặc (transfer_amount > 0 && collect_amount == 0); ngược lại "TIEN_MAT".
+        - customer_name: Tên khách từ dòng cuối "A/C <Tên> ***<4 số>".
+        - customer_phone_last4: 4 số cuối sau dấu ***.
+
+        Trả về DUY NHẤT 1 JSON object hợp lệ.
+        """
+
+        let itemSchema: [String: Any] = [
+            "type": "OBJECT",
+            "properties": [
+                "invoice_code": ["type": "STRING"],
+                "delivery_slot": ["type": "STRING"],
+                "delivery_time_text": ["type": "STRING"],
+                "summary": ["type": "STRING"],
+                "has_shipping_fee_line": ["type": "BOOLEAN"],
+                "has_bank_transfer_line": ["type": "BOOLEAN"],
+                "is_store_pickup": ["type": "BOOLEAN"],
+                "total_amount": ["type": "INTEGER"],
+                "collect_amount": ["type": "INTEGER"],
+                "transfer_amount": ["type": "INTEGER"],
+                "points_used": ["type": "INTEGER"],
+                "payment_method": ["type": "STRING", "enum": ["TIEN_MAT", "CHUYEN_KHOAN_ST"]],
+                "customer_name": ["type": "STRING"],
+                "customer_phone_last4": ["type": "STRING"],
+                "staff_code": ["type": "STRING"]
+            ],
+            "required": [
+                "invoice_code",
+                "summary",
+                "has_shipping_fee_line",
+                "has_bank_transfer_line",
+                "is_store_pickup",
+                "total_amount",
+                "collect_amount",
+                "transfer_amount",
+                "points_used",
+                "payment_method"
+            ]
+        ]
+
+        let requestBody: [String: Any] = [
+            "contents": [
+                [
+                    "parts": [
+                        ["text": prompt],
+                        [
+                            "inline_data": [
+                                "mime_type": "image/jpeg",
+                                "data": base64Image
+                            ]
+                        ]
+                    ]
+                ]
+            ],
+            "generationConfig": [
+                "temperature": 0.05,
+                "responseMimeType": "application/json",
+                "responseSchema": itemSchema
+            ]
+        ]
+
+        let rawText = try await sendGeminiRequestWithFallback(settings: settings, body: requestBody)
+        let cleanedJSON = extractJSONObject(from: rawText)
+        guard let jsonData = cleanedJSON.data(using: .utf8) else {
+            throw GeminiError.decodingFailed("Không tạo được UTF-8 data")
+        }
+        return try JSONDecoder().decode(GeminiExtractedItem.self, from: jsonData)
+    }
+
+    // MARK: - 2. Auto Classify Customer Note (Local iPhone AI + Optional Gemini Semantic)
+
+    /// Phân tích tức thì 100% LOCAL trên iPhone 13 (Apple NaturalLanguage + phủ định & mệnh đề đối lập)
     func classifyCustomerNoteOffline(_ note: String) -> NoteClassificationResult {
-        let norm = note.vietnameseNormalized
-        guard !norm.isEmpty else {
-            return NoteClassificationResult(severity: .neutral, suggestedTags: [], shortWarning: "")
-        }
-
-        var tags: [String] = []
-        var scoreRed = 0
-        var scoreAmber = 0
-        var scoreGreen = 0
-
-        let redKeywords: [(String, String?)] = [
-            ("bung hang", "Hay bùng hàng"),
-            ("bom hang", "Hay bùng hàng"),
-            ("hay bom", "Hay bùng hàng"),
-            ("hay bung", "Hay bùng hàng"),
-            ("khong nhan", "Hay bùng hàng"),
-            ("huy don", "Hay bùng hàng"),
-            ("tat may", "Hay bùng hàng"),
-            ("chan so", "Hay bùng hàng"),
-            ("cho du", "Nhà chó dữ"),
-            ("cho can", "Nhà chó dữ"),
-            ("chui", "Khó tính"),
-            ("coc can", "Khó tính"),
-            ("quat", "Khó tính"),
-            ("lua dao", "Hay bùng hàng")
-        ]
-
-        let amberKeywords: [(String, String?)] = [
-            ("kho tinh", "Khó tính"),
-            ("bo boc", "Yêu cầu bỏ bọc"),
-            ("them boc", "Yêu cầu bỏ bọc"),
-            ("tui ni long", "Yêu cầu bỏ bọc"),
-            ("goi truoc", "Gọi trước khi giao"),
-            ("kiem hang", "Kiểm hàng kỹ"),
-            ("soi ky", "Kiểm hàng kỹ"),
-            ("gio hanh chinh", "Giao giờ hành chính"),
-            ("khong goi trua", "Gọi trước khi giao"),
-            ("hem sau", nil),
-            ("kho tim", nil),
-            ("doi lau", "Khó tính"),
-            ("nhay cam", "Khó tính")
-        ]
-
-        let greenKeywords: [(String, String?)] = [
-            ("de tinh", "Dễ tính"),
-            ("khach quen", "Khách quen"),
-            ("than thien", "Dễ tính"),
-            ("hay bo", "Khách quen"),
-            ("bo them", "Khách quen"),
-            ("chuyen khoan nhanh", "Hay chuyển khoản"),
-            ("hay chuyen khoan", "Hay chuyển khoản"),
-            ("de truoc cua", "Dễ tính"),
-            ("vui ve", "Dễ tính")
-        ]
-
-        for (kw, tag) in redKeywords where norm.contains(kw) {
-            scoreRed += 1
-            if let tag = tag, !tags.contains(tag) { tags.append(tag) }
-        }
-        for (kw, tag) in amberKeywords where norm.contains(kw) {
-            scoreAmber += 1
-            if let tag = tag, !tags.contains(tag) { tags.append(tag) }
-        }
-        for (kw, tag) in greenKeywords where norm.contains(kw) {
-            scoreGreen += 1
-            if let tag = tag, !tags.contains(tag) { tags.append(tag) }
-        }
-
-        let severity: CustomerSeverity
-        if scoreRed > 0 {
-            severity = .red
-        } else if scoreAmber > 0 {
-            severity = .amber
-        } else if scoreGreen > 0 {
-            severity = .green
-        } else {
-            severity = .amber // Có ghi chú nhưng chưa khớp từ khóa -> mặc định cần chú ý nhẹ
-        }
-
-        let shortWarning = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
-        return NoteClassificationResult(severity: severity, suggestedTags: tags, shortWarning: shortWarning)
+        let local = LocalCustomerNoteAI.shared.analyze(note)
+        return NoteClassificationResult(
+            severity: local.severity,
+            suggestedTags: local.suggestedTags,
+            shortWarning: local.shortWarning
+        )
     }
 
     /// Phân tích ngữ nghĩa bằng Gemini AI (hiểu đúng ngữ cảnh, phủ định tiếng Việt, tránh phân loại loạn; tự fallback offline nếu mất mạng)
@@ -626,7 +645,46 @@ final class GeminiService {
         }
     }
 
-    // MARK: - Multi-Key & Multi-Model Auto-Fallback Networking
+    // MARK: - Multi-Key Round-Robin Load Balancer & 429/404 Cooldown Pool
+
+    /// Bộ điều phối đa luồng an toàn: chia tải đều qua 2-3 API Key khi gửi song song nhiều hóa đơn
+    /// và ghi nhớ tạm (cooldown) các cặp (key, model) vừa dính 429/404 để không mất thời gian thử lại!
+    private actor KeyModelPool {
+        private var roundRobinCursor: Int = 0
+        private var cooldownUntil: [String: Date] = [:]
+
+        func nextStartIndex(keyCount: Int) -> Int {
+            guard keyCount > 0 else { return 0 }
+            let idx = roundRobinCursor % keyCount
+            roundRobinCursor = (roundRobinCursor + 1) % max(1, keyCount * 1000)
+            return idx
+        }
+
+        func isCoolingDown(model: String, key: String) -> Bool {
+            let slot = "\(model)|\(key.suffix(8))"
+            if let until = cooldownUntil[slot] {
+                if until > Date() { return true }
+                cooldownUntil.removeValue(forKey: slot)
+            }
+            return false
+        }
+
+        func markCooldown(model: String, key: String, statusCode: Int) {
+            let slot = "\(model)|\(key.suffix(8))"
+            // 429 hết quota -> né trong 10 phút; 404 model không tồn tại -> né trong 6 giờ; 503 quá tải -> né 45 giây
+            let duration: TimeInterval
+            if statusCode == 404 {
+                duration = 6 * 3600
+            } else if statusCode == 429 {
+                duration = 10 * 60
+            } else {
+                duration = 45
+            }
+            cooldownUntil[slot] = Date().addingTimeInterval(duration)
+        }
+    }
+
+    private let keyModelPool = KeyModelPool()
 
     private func sendGeminiRequestWithFallback(settings: AppSettings, body: [String: Any]) async throws -> String {
         let (text, _, _) = try await sendGeminiRequestWithFallbackInfo(settings: settings, body: body)
@@ -641,11 +699,19 @@ final class GeminiService {
         guard !keys.isEmpty else { throw GeminiError.missingApiKey }
         let models = settings.fallbackModelChain
 
-        var lastError: Error = GeminiError.emptyResponse
+        // Chia đều lượt khởi điểm qua tất cả API Key để các luồng song song không dồn vào cùng 1 key!
+        let startKeyIdx = await keyModelPool.nextStartIndex(keyCount: keys.count)
+        let rotatedKeyIndices = (0..<keys.count).map { (startKeyIdx + $0) % keys.count }
 
-        // Thử từng model -> với mỗi model xoay qua tất cả API Key đã dán
+        var lastError: Error = GeminiError.httpError(429, "Tất cả API Key & Model đang tạm hết hạn mức.")
+
+        // Lượt 1: ưu tiên các cặp (model, key) KHÔNG nằm trong danh sách cooldown 429/404
         for model in models {
-            for (idx, key) in keys.enumerated() {
+            for idx in rotatedKeyIndices {
+                let key = keys[idx]
+                if await keyModelPool.isCoolingDown(model: model, key: key) {
+                    continue
+                }
                 do {
                     let reply = try await sendGeminiRequest(model: model, apiKey: key, body: body)
                     return (reply, model, idx)
@@ -653,7 +719,7 @@ final class GeminiService {
                     lastError = err
                     switch err {
                     case .httpError(let code, _) where code == 429 || code == 404 || code == 503:
-                        // Hết quota 20 lượt/ngày (429) hoặc model cũ (404) -> tự động xoay key / đổi model kế tiếp!
+                        await keyModelPool.markCooldown(model: model, key: key, statusCode: code)
                         continue
                     default:
                         throw err

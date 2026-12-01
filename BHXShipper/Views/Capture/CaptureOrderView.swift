@@ -14,6 +14,7 @@ struct CaptureOrderView: View {
     @State private var capturedImage: UIImage? = nil
     @State private var batchTotalImages: Int = 1
     @State private var batchCurrentIndex: Int = 1
+    @State private var analysisStatusText: String = "Apple Vision đang tách & xoay hóa đơn..."
     @State private var isAnalyzing = false
     @State private var analysisError: String? = nil
     @State private var detectedSourceType: GeminiImageSourceType = .receiptPhoto
@@ -148,13 +149,12 @@ struct CaptureOrderView: View {
             ProgressView()
                 .scaleEffect(1.25)
 
-            Text(batchTotalImages > 1
-                 ? "Đang quét ảnh \(batchCurrentIndex) / \(batchTotalImages)..."
-                 : "AI đang tách & cắt hóa đơn...")
+            Text(analysisStatusText)
                 .font(.headline)
+                .multilineTextAlignment(.center)
 
             if batchTotalImages > 1 {
-                ProgressView(value: Double(batchCurrentIndex), total: Double(batchTotalImages))
+                ProgressView(value: Double(min(batchCurrentIndex, batchTotalImages)), total: Double(batchTotalImages))
                     .padding(.horizontal, 36)
             }
 
@@ -226,8 +226,8 @@ struct CaptureOrderView: View {
                         Label(
                             detectedSourceType == .receiptPhoto
                                 ? "Tách được \(drafts.count) hóa đơn"
-                                : "Đọc được \(drafts.count) đơn từ App BHX",
-                            systemImage: detectedSourceType == .receiptPhoto ? "doc.text.fill" : "iphone.gen3"
+                                : "Thông tin giao hàng App BHX (\(drafts.count)) — Không tạo đơn",
+                            systemImage: detectedSourceType == .receiptPhoto ? "doc.text.fill" : "info.circle.fill"
                         )
                         .font(.subheadline.weight(.bold))
                         Spacer()
@@ -267,27 +267,40 @@ struct CaptureOrderView: View {
                     return true
                 }
                 let selectedCount = validSelected.count
-                let mergeCount = validSelected.filter { $0.mergeWithExisting }.count
-                let newCount = selectedCount - mergeCount
+                let mergeCount = validSelected.filter { $0.mergeWithExisting && $0.matchedExistingOrderId != nil }.count
+                let receiptNewCount = validSelected.filter {
+                    $0.sourceType == .receiptPhoto && !($0.mergeWithExisting && $0.matchedExistingOrderId != nil)
+                }.count
+                let infoOnlyCount = validSelected.filter {
+                    $0.sourceType == .appScreenshot && !($0.mergeWithExisting && $0.matchedExistingOrderId != nil)
+                }.count
 
                 Button {
                     let result = store.commitReviewDrafts(drafts, originalImage: originalImage)
-                    if result.merged > 0 && result.savedNew > 0 {
-                        store.showToast("Đã lưu \(result.savedNew) mới & ghép \(result.merged) đơn!")
-                    } else if result.merged > 0 {
-                        store.showToast("Đã tự ghép vào \(result.merged) đơn có sẵn!")
+                    var parts: [String] = []
+                    if result.savedNew > 0 { parts.append("lưu \(result.savedNew) đơn mới") }
+                    if result.merged > 0 { parts.append("cập nhật \(result.merged) đơn có sẵn") }
+                    if result.savedCustomersOnly > 0 { parts.append("lưu thông tin \(result.savedCustomersOnly) khách (không tạo đơn)") }
+                    if parts.isEmpty {
+                        store.showToast("Chưa có đơn khớp hoặc SĐT để cập nhật (ảnh App BHX không tạo đơn mới)")
                     } else {
-                        store.showToast("Đã lưu \(result.savedNew) đơn mới!")
+                        store.showToast("Đã " + parts.joined(separator: " & ") + "!")
                     }
                     dismiss()
                 } label: {
                     let labelText: String = {
-                        if mergeCount > 0 && newCount > 0 {
-                            return "Lưu \(newCount) mới & Ghép \(mergeCount) đơn"
+                        if receiptNewCount > 0 && mergeCount > 0 {
+                            return "Lưu \(receiptNewCount) đơn & Cập nhật \(mergeCount) đơn"
+                        } else if receiptNewCount > 0 {
+                            return "Lưu tất cả (\(receiptNewCount) đơn)"
+                        } else if mergeCount > 0 && infoOnlyCount > 0 {
+                            return "Cập nhật \(mergeCount) đơn & Lưu \(infoOnlyCount) thông tin khách"
                         } else if mergeCount > 0 {
-                            return "Xác nhận Ghép \(mergeCount) đơn"
+                            return "Cập nhật thông tin vào \(mergeCount) đơn"
+                        } else if infoOnlyCount > 0 {
+                            return "Chỉ lưu thông tin giao hàng (\(infoOnlyCount)) — Không tạo đơn"
                         } else {
-                            return "Lưu tất cả (\(selectedCount) đơn)"
+                            return "Không có mục hợp lệ để lưu"
                         }
                     }()
                     Text(labelText)
@@ -337,74 +350,260 @@ struct CaptureOrderView: View {
         isAnalyzing = true
         analysisError = nil
         batchTotalImages = images.count
-        batchCurrentIndex = 1
+        batchCurrentIndex = 0
+        analysisStatusText = images.count > 1
+            ? "Apple Vision đang tách & xoay thẳng \(images.count) ảnh (đa luồng)..."
+            : "Apple Vision đang tách & xoay thẳng hóa đơn..."
+
+        let settings = store.settings
 
         Task {
-            var collectedDrafts: [DraftScannedOrder] = []
-            var errors: [String] = []
-            var usedOfflineCount = 0
-            var lastSource: GeminiImageSourceType = .receiptPhoto
-
-            for (idx, img) in images.enumerated() {
-                batchCurrentIndex = idx + 1
-                capturedImage = img
-                do {
-                    let result = try await GeminiService.shared.analyzeImage(img, settings: store.settings)
-                    lastSource = result.sourceType
-                    let generated = store.buildReviewDrafts(from: result, originalImage: img)
-                    collectedDrafts.append(contentsOf: generated)
-                } catch {
-                    // TỰ ĐỘNG DỰ PHÒNG bằng Apple Vision trên iPhone khi Gemini dính 429 hết quota hoặc lỗi mạng!
-                    if let localResult = await LocalBHXOCRService.shared.analyzeImage(img) {
-                        lastSource = localResult.sourceType
-                        let generated = store.buildReviewDrafts(from: localResult, originalImage: img)
-                        if !generated.isEmpty {
-                            collectedDrafts.append(contentsOf: generated)
-                            usedOfflineCount += 1
-                            continue
-                        }
+            // GIAI ĐOẠN 1: Apple Vision chạy ĐA LUỒNG trên Neural Engine iPhone 13 để tách từng tờ bill + cắt nền + xoay đứng trước!
+            let preSplitResults: [(Int, VisionPreSplitOutput)] = await withTaskGroup(of: (Int, VisionPreSplitOutput).self) { group in
+                for (idx, img) in images.enumerated() {
+                    group.addTask(priority: .userInitiated) {
+                        let out = await LocalBHXOCRService.shared.preSplitImageForParallelAI(img)
+                        return (idx, out)
                     }
-                    errors.append("Ảnh \(idx + 1): \(error.localizedDescription)")
+                }
+                var out: [(Int, VisionPreSplitOutput)] = []
+                for await pair in group { out.append(pair) }
+                return out.sorted { $0.0 < $1.0 }
+            }
+
+            enum ParallelAIJob {
+                case preCropped(PreCroppedReceiptUnit)
+                case wholeImage(UIImage)
+            }
+
+            var jobs: [ParallelAIJob] = []
+            var appScreenshotDrafts: [DraftScannedOrder] = []
+            var visionAppCount = 0
+
+            for (_, split) in preSplitResults {
+                switch split {
+                case .preCroppedReceipts(let units):
+                    for u in units { jobs.append(.preCropped(u)) }
+                case .parsedAppScreenshot(let appResult, let origImg):
+                    // Ảnh App BHX đọc 100% bằng Apple Vision trên iPhone (0 token Gemini!), dành trọn quota AI cho hóa đơn giấy!
+                    let generated = store.buildReviewDrafts(from: appResult, originalImage: origImg)
+                    appScreenshotDrafts.append(contentsOf: generated)
+                    visionAppCount += generated.count
+                case .passOriginalReceiptToAI(let img):
+                    jobs.append(.wholeImage(img))
                 }
             }
 
+            // GIAI ĐOẠN 2: Chỉ đẩy hóa đơn giấy (liên quan tiền) SONG SONG ĐA LUỒNG lên Gemini AI!
+            struct JobOutcome {
+                let index: Int
+                let sourceType: GeminiImageSourceType
+                let result: GeminiImageAnalysisResult?
+                let originalImage: UIImage
+                let preCroppedImage: UIImage?
+                let usedOffline: Bool
+                let errorMessage: String?
+            }
+            var outcomes: [JobOutcome] = []
+
+            if !jobs.isEmpty {
+                let totalJobs = jobs.count
+                batchTotalImages = totalJobs
+                batchCurrentIndex = 0
+                analysisStatusText = totalJobs > 1
+                    ? "AI đang đọc song song \(totalJobs) hóa đơn (0/\(totalJobs))..."
+                    : "AI đang đọc chi tiết tiền & mã hóa đơn..."
+
+                let maxConcurrency = 4
+                var completedCount = 0
+
+                await withTaskGroup(of: JobOutcome.self) { group in
+                    var nextIdx = 0
+
+                    func enqueue(_ jobIdx: Int) {
+                        let job = jobs[jobIdx]
+                        group.addTask(priority: .userInitiated) {
+                            switch job {
+                            case .preCropped(let unit):
+                                do {
+                                    if let aiItem = try await GeminiService.shared.analyzePreCroppedReceipt(unit.croppedImage, settings: settings),
+                                       (aiItem.invoiceCode?.isValidBHXInvoiceCode == true) {
+                                        return JobOutcome(
+                                            index: jobIdx,
+                                            sourceType: .receiptPhoto,
+                                            result: GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: [aiItem]),
+                                            originalImage: unit.originalImage,
+                                            preCroppedImage: unit.croppedImage,
+                                            usedOffline: false,
+                                            errorMessage: nil
+                                        )
+                                    }
+                                } catch {
+                                    // Hết lượt 429 / mất mạng -> dùng ngay kết quả Apple Vision đã đọc sẵn trên tờ bill đứng thẳng!
+                                }
+                                return JobOutcome(
+                                    index: jobIdx,
+                                    sourceType: .receiptPhoto,
+                                    result: GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: [unit.offlineFallbackItem]),
+                                    originalImage: unit.originalImage,
+                                    preCroppedImage: unit.croppedImage,
+                                    usedOffline: true,
+                                    errorMessage: nil
+                                )
+
+                            case .wholeImage(let img):
+                                do {
+                                    let res = try await GeminiService.shared.analyzeImage(img, settings: settings)
+                                    return JobOutcome(
+                                        index: jobIdx,
+                                        sourceType: res.sourceType,
+                                        result: res,
+                                        originalImage: img,
+                                        preCroppedImage: nil,
+                                        usedOffline: false,
+                                        errorMessage: nil
+                                    )
+                                } catch {
+                                    if let localRes = await LocalBHXOCRService.shared.analyzeImage(img) {
+                                        return JobOutcome(
+                                            index: jobIdx,
+                                            sourceType: localRes.sourceType,
+                                            result: localRes,
+                                            originalImage: img,
+                                            preCroppedImage: nil,
+                                            usedOffline: true,
+                                            errorMessage: nil
+                                        )
+                                    }
+                                    return JobOutcome(
+                                        index: jobIdx,
+                                        sourceType: .receiptPhoto,
+                                        result: nil,
+                                        originalImage: img,
+                                        preCroppedImage: nil,
+                                        usedOffline: false,
+                                        errorMessage: "Hóa đơn \(jobIdx + 1): \(error.localizedDescription)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    let initialBatch = min(maxConcurrency, jobs.count)
+                    while nextIdx < initialBatch {
+                        enqueue(nextIdx)
+                        nextIdx += 1
+                    }
+
+                    for await outcome in group {
+                        outcomes.append(outcome)
+                        completedCount += 1
+                        batchCurrentIndex = completedCount
+                        analysisStatusText = totalJobs > 1
+                            ? "AI đang đọc song song (\(completedCount)/\(totalJobs) hóa đơn)..."
+                            : "Đang hoàn tất kết quả..."
+                        if nextIdx < jobs.count {
+                            enqueue(nextIdx)
+                            nextIdx += 1
+                        }
+                    }
+                }
+            }
+
+            let ordered = outcomes.sorted { $0.index < $1.index }
+            var collectedDrafts: [DraftScannedOrder] = []
+            var errors: [String] = []
+            var usedOfflineCount = 0
+            var lastSource: GeminiImageSourceType = appScreenshotDrafts.isEmpty ? .receiptPhoto : .appScreenshot
+
+            for out in ordered {
+                if let res = out.result {
+                    lastSource = out.sourceType
+                    let generated = store.buildReviewDrafts(
+                        from: res,
+                        originalImage: out.originalImage,
+                        preCroppedImage: out.preCroppedImage
+                    )
+                    collectedDrafts.append(contentsOf: generated)
+                    if out.usedOffline { usedOfflineCount += 1 }
+                } else if let err = out.errorMessage {
+                    errors.append(err)
+                }
+            }
+            // Ghép thêm thông tin giao hàng từ ảnh App BHX (đọc bằng Apple Vision 0 token) để tự bắt cặp với bill giấy cùng lô!
+            collectedDrafts.append(contentsOf: appScreenshotDrafts)
+
             isAnalyzing = false
-            detectedSourceType = lastSource
             let merged = store.mergeDraftsWithinBatch(collectedDrafts)
+            detectedSourceType = merged.contains(where: { $0.sourceType == .receiptPhoto }) ? .receiptPhoto : lastSource
 
             if merged.isEmpty {
                 analysisError = errors.isEmpty
-                    ? "Không phát hiện hóa đơn Bách Hóa Xanh hợp lệ (mã hóa đơn phải bắt đầu bằng OV và đủ 17 ký tự)."
+                    ? "Không phát hiện hóa đơn Bách Hóa Xanh hợp lệ (mã hóa đơn phải bắt đầu bằng OV và đủ 17 ký tự) hoặc thông tin giao hàng App BHX."
                     : errors.joined(separator: "\n")
             } else {
                 drafts = merged
                 if usedOfflineCount > 0 {
-                    store.showToast("Gemini hết lượt — Đã tự đọc \(usedOfflineCount) ảnh bằng Apple Vision (0 token)!")
+                    store.showToast("Đọc xong \(merged.count) mục (có \(usedOfflineCount) bill dùng Apple Vision dự phòng 0 token)!")
+                } else if visionAppCount > 0 && jobs.isEmpty {
+                    store.showToast("Đã đọc thông tin App BHX bằng Apple Vision (0 token AI)!")
                 } else if !errors.isEmpty {
-                    store.showToast("Đọc được \(merged.count) đơn (\(errors.count) ảnh lỗi)")
+                    store.showToast("Đọc được \(merged.count) mục (\(errors.count) lỗi)")
                 }
             }
         }
     }
 
-    /// Đọc trực tiếp trên iPhone bằng Apple Vision (hoàn toàn miễn phí, không giới hạn lượt/ngày)
+    /// Đọc trực tiếp ĐA LUỒNG trên iPhone bằng Apple Vision (hoàn toàn miễn phí, không giới hạn lượt/ngày)
     private func runOfflineVisionFallback(on images: [UIImage]) {
         isAnalyzing = true
         analysisError = nil
         batchTotalImages = images.count
-        batchCurrentIndex = 1
+        batchCurrentIndex = 0
+        analysisStatusText = "Apple Vision đang xử lý đa luồng \(images.count) ảnh (0 token)..."
 
         Task {
+            let results: [(Int, VisionPreSplitOutput)] = await withTaskGroup(of: (Int, VisionPreSplitOutput).self) { group in
+                for (idx, img) in images.enumerated() {
+                    group.addTask(priority: .userInitiated) {
+                        let out = await LocalBHXOCRService.shared.preSplitImageForParallelAI(img)
+                        return (idx, out)
+                    }
+                }
+                var out: [(Int, VisionPreSplitOutput)] = []
+                for await pair in group {
+                    out.append(pair)
+                    batchCurrentIndex = out.count
+                }
+                return out.sorted { $0.0 < $1.0 }
+            }
+
             var collectedDrafts: [DraftScannedOrder] = []
             var lastSource: GeminiImageSourceType = .receiptPhoto
 
-            for (idx, img) in images.enumerated() {
-                batchCurrentIndex = idx + 1
-                capturedImage = img
-                if let localResult = await LocalBHXOCRService.shared.analyzeImage(img) {
-                    lastSource = localResult.sourceType
-                    let generated = store.buildReviewDrafts(from: localResult, originalImage: img)
+            for (_, split) in results {
+                switch split {
+                case .preCroppedReceipts(let units):
+                    lastSource = .receiptPhoto
+                    for u in units {
+                        let res = GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: [u.offlineFallbackItem])
+                        let generated = store.buildReviewDrafts(
+                            from: res,
+                            originalImage: u.originalImage,
+                            preCroppedImage: u.croppedImage
+                        )
+                        collectedDrafts.append(contentsOf: generated)
+                    }
+                case .parsedAppScreenshot(let appResult, let origImg):
+                    lastSource = .appScreenshot
+                    let generated = store.buildReviewDrafts(from: appResult, originalImage: origImg)
                     collectedDrafts.append(contentsOf: generated)
+                case .passOriginalReceiptToAI(let img):
+                    if let localResult = await LocalBHXOCRService.shared.analyzeImage(img) {
+                        lastSource = localResult.sourceType
+                        let generated = store.buildReviewDrafts(from: localResult, originalImage: img)
+                        collectedDrafts.append(contentsOf: generated)
+                    }
                 }
             }
 
@@ -413,10 +612,10 @@ struct CaptureOrderView: View {
             let merged = store.mergeDraftsWithinBatch(collectedDrafts)
 
             if merged.isEmpty {
-                analysisError = "Apple Vision chưa nhận ra hóa đơn BHX hợp lệ (OV đủ 17 ký tự). Với ảnh chụp nhiều bill cạnh nhau, hãy bật Gemini AI hoặc chụp rõ từng tờ."
+                analysisError = "Apple Vision chưa nhận ra hóa đơn BHX hợp lệ (OV đủ 17 ký tự). Hãy bấm 'Quét AI lại' hoặc chụp rõ hơn."
             } else {
                 drafts = merged
-                store.showToast("Đã đọc \(merged.count) đơn bằng Apple Vision (0 token)!")
+                store.showToast("Đã đọc \(merged.count) mục bằng Apple Vision trên iPhone (0 token)!")
             }
         }
     }
@@ -482,17 +681,34 @@ private struct CompactDraftOrderCard: View {
 
                 if draft.sourceType == .receiptPhoto, let cropped = draft.croppedImage {
                     let shown = draft.useCroppedImage ? cropped : originalImage
-                    Button {
-                        onPreviewImage(shown, draft.invoiceCode.isEmpty ? "Hóa đơn" : draft.invoiceCode)
-                    } label: {
-                        Image(uiImage: shown)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: 48, height: 64)
-                            .clipped()
-                            .cornerRadius(8)
+                    VStack(spacing: 4) {
+                        Button {
+                            onPreviewImage(shown, draft.invoiceCode.isEmpty ? "Hóa đơn" : draft.invoiceCode)
+                        } label: {
+                            Image(uiImage: shown)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: 50, height: 66)
+                                .clipped()
+                                .cornerRadius(8)
+                        }
+                        .buttonStyle(.plain)
+
+                        // Nút 1 chạm xoay 90° nếu người dùng muốn chỉnh chiều thủ công
+                        Button {
+                            draft.croppedImage = ImageStorageService.shared.rotateImage(cropped, clockwiseDegrees: 90)
+                            draft.useCroppedImage = true
+                        } label: {
+                            Label("Xoay", systemImage: "rotate.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.accentColor.opacity(0.14))
+                                .foregroundColor(.accentColor)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -564,103 +780,27 @@ private struct CompactDraftOrderCard: View {
                 .cornerRadius(8)
             }
 
-            if let cust = linkedCustomer, cust.hasWarning {
-                CustomerWarningBanner(customer: cust)
-            }
-
-            // 2. Quick 2-Row Controls: Loại đơn & Thanh toán
-            Picker("Loại đơn", selection: $draft.orderType) {
-                ForEach(OrderType.allCases) { type in
-                    Text(type.displayName).tag(type)
-                }
-            }
-            .pickerStyle(.segmented)
-            .onChange(of: draft.orderType) { newType in
-                draft.status = Order.defaultStatus(
-                    orderType: newType,
-                    paymentMethod: draft.paymentMethod,
-                    collectAmount: draft.collectAmount
+            // Banner rõ ràng cho Ảnh thông tin App BHX (KHÔNG tạo đơn mới)
+            if draft.sourceType == .appScreenshot {
+                Label(
+                    draft.matchedExistingOrderId != nil
+                        ? "Thông tin giao hàng từ App BHX — Tự điền vào đơn có sẵn, KHÔNG tạo đơn mới."
+                        : "Thông tin giao hàng từ App BHX — Chỉ lưu Tên, SĐT, Địa chỉ vào danh bạ khách (KHÔNG tạo đơn mới).",
+                    systemImage: "info.circle.fill"
                 )
-            }
-
-            Picker("Thanh toán", selection: $draft.paymentMethod) {
-                ForEach(PaymentMethod.allCases) { pm in
-                    Text(pm.shortLabel).tag(pm)
-                }
-            }
-            .pickerStyle(.segmented)
-            .onChange(of: draft.paymentMethod) { newPM in
-                if newPM == .bankTransferStore {
-                    draft.collectAmount = 0
-                    draft.status = draft.orderType == .storePickup ? .recordedOnly : .paidOnline
-                } else {
-                    if draft.collectAmount == 0 && draft.totalAmount > 0 {
-                        draft.collectAmount = draft.totalAmount
-                    }
-                    draft.status = Order.defaultStatus(
-                        orderType: draft.orderType,
-                        paymentMethod: newPM,
-                        collectAmount: draft.collectAmount
-                    )
-                }
-            }
-
-            // 3. Prominent Collect / Safe-Deposit Amount Row + Expandable "Chi tiết thêm"
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(draft.paymentMethod == .bankTransferShipper ? "Tiền cần đưa két (VNĐ)" : "Tiền thu khách (VNĐ)")
-                        .font(.caption2.weight(.medium))
-                        .foregroundColor(.secondary)
-                    TextField("0", value: $draft.collectAmount, format: .number)
-                        .keyboardType(.numberPad)
-                        .font(.title3.weight(.bold))
-                        .foregroundColor(draft.status == .paidOnline ? .blue : (draft.paymentMethod == .bankTransferShipper ? .purple : .orange))
-                        .onChange(of: draft.collectAmount) { newAmt in
-                            draft.status = Order.defaultStatus(
-                                orderType: draft.orderType,
-                                paymentMethod: draft.paymentMethod,
-                                collectAmount: newAmt
-                            )
-                        }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color(.tertiarySystemGroupedBackground))
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.blue)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.blue.opacity(0.1))
                 .cornerRadius(8)
 
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showExtraFields.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(showExtraFields ? "Thu gọn" : "Chi tiết thêm")
-                            .font(.caption.weight(.semibold))
-                        Image(systemName: showExtraFields ? "chevron.up" : "chevron.down")
-                            .font(.caption2)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 12)
-                    .background(Color(.tertiarySystemGroupedBackground))
-                    .foregroundColor(.secondary)
-                    .cornerRadius(8)
-                }
-                .buttonStyle(.plain)
-            }
-
-            // 4. Secondary Fields (Collapsed by default)
-            if showExtraFields {
-                Divider()
+                // Hiển thị ngay thông tin giao hàng tách được từ App BHX
                 VStack(spacing: 8) {
-                    if draft.sourceType == .receiptPhoto && draft.croppedImage != nil {
-                        Toggle("Dùng ảnh hóa đơn đã cắt tự động", isOn: $draft.useCroppedImage)
-                            .font(.caption)
-                    }
                     HStack(spacing: 8) {
                         miniField("Mã ĐGH", text: $draft.deliveryCode)
-                        miniNumberField("Tổng đơn", value: $draft.totalAmount)
+                        miniField("Mốc giao", text: $draft.deliverySlot)
                     }
-                    miniField("Nội dung chính", text: $draft.summary)
                     HStack(spacing: 8) {
                         miniField("Tên khách", text: $draft.customerNameHint)
                         miniField("SĐT khách", text: $draft.customerPhoneHint, keyboard: .phonePad)
@@ -672,11 +812,125 @@ private struct CompactDraftOrderCard: View {
                         }
                     }
                     miniField("Địa chỉ giao", text: $draft.deliveryAddress)
-                    miniField("Khung / Mốc giao", text: $draft.deliverySlot)
-                    DatePicker("Thời gian", selection: $draft.deliveryTime)
-                        .font(.caption)
-                        .environment(\.locale, Locale(identifier: "vi_VN"))
-                    miniField("Ghi chú", text: $draft.note)
+                    miniField("Ghi chú giao hàng", text: $draft.note)
+                }
+            }
+
+            if let cust = linkedCustomer, cust.hasWarning {
+                CustomerWarningBanner(customer: cust)
+            }
+
+            // 2. Quick 2-Row Controls: CHỈ hiện cho Hóa đơn giấy (vì ảnh App BHX không tạo đơn mới)
+            if draft.sourceType == .receiptPhoto {
+                Picker("Loại đơn", selection: $draft.orderType) {
+                    ForEach(OrderType.allCases) { type in
+                        Text(type.displayName).tag(type)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: draft.orderType) { newType in
+                    draft.status = Order.defaultStatus(
+                        orderType: newType,
+                        paymentMethod: draft.paymentMethod,
+                        collectAmount: draft.collectAmount
+                    )
+                }
+
+                Picker("Thanh toán", selection: $draft.paymentMethod) {
+                    ForEach(PaymentMethod.allCases) { pm in
+                        Text(pm.shortLabel).tag(pm)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: draft.paymentMethod) { newPM in
+                    if newPM == .bankTransferStore {
+                        draft.collectAmount = 0
+                        draft.status = draft.orderType == .storePickup ? .recordedOnly : .paidOnline
+                    } else {
+                        if draft.collectAmount == 0 && draft.totalAmount > 0 {
+                            draft.collectAmount = draft.totalAmount
+                        }
+                        draft.status = Order.defaultStatus(
+                            orderType: draft.orderType,
+                            paymentMethod: newPM,
+                            collectAmount: draft.collectAmount
+                        )
+                    }
+                }
+
+                // 3. Prominent Collect / Safe-Deposit Amount Row + Expandable "Chi tiết thêm"
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(draft.paymentMethod == .bankTransferShipper ? "Tiền cần đưa két (VNĐ)" : "Tiền thu khách (VNĐ)")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(.secondary)
+                        TextField("0", value: $draft.collectAmount, format: .number)
+                            .keyboardType(.numberPad)
+                            .font(.title3.weight(.bold))
+                            .foregroundColor(draft.status == .paidOnline ? .blue : (draft.paymentMethod == .bankTransferShipper ? .purple : .orange))
+                            .onChange(of: draft.collectAmount) { newAmt in
+                                draft.status = Order.defaultStatus(
+                                    orderType: draft.orderType,
+                                    paymentMethod: draft.paymentMethod,
+                                    collectAmount: newAmt
+                                )
+                            }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemGroupedBackground))
+                    .cornerRadius(8)
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showExtraFields.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(showExtraFields ? "Thu gọn" : "Chi tiết thêm")
+                                .font(.caption.weight(.semibold))
+                            Image(systemName: showExtraFields ? "chevron.up" : "chevron.down")
+                                .font(.caption2)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 12)
+                        .background(Color(.tertiarySystemGroupedBackground))
+                        .foregroundColor(.secondary)
+                        .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // 4. Secondary Fields (Collapsed by default)
+                if showExtraFields {
+                    Divider()
+                    VStack(spacing: 8) {
+                        if draft.croppedImage != nil {
+                            Toggle("Dùng ảnh hóa đơn đã cắt tự động", isOn: $draft.useCroppedImage)
+                                .font(.caption)
+                        }
+                        HStack(spacing: 8) {
+                            miniField("Mã ĐGH", text: $draft.deliveryCode)
+                            miniNumberField("Tổng đơn", value: $draft.totalAmount)
+                        }
+                        miniField("Nội dung chính", text: $draft.summary)
+                        HStack(spacing: 8) {
+                            miniField("Tên khách", text: $draft.customerNameHint)
+                            miniField("SĐT khách", text: $draft.customerPhoneHint, keyboard: .phonePad)
+                        }
+                        if !draft.receiverName.isEmpty || !draft.receiverPhone.isEmpty {
+                            HStack(spacing: 8) {
+                                miniField("Người nhận", text: $draft.receiverName)
+                                miniField("SĐT người nhận", text: $draft.receiverPhone, keyboard: .phonePad)
+                            }
+                        }
+                        miniField("Địa chỉ giao", text: $draft.deliveryAddress)
+                        miniField("Khung / Mốc giao", text: $draft.deliverySlot)
+                        DatePicker("Thời gian", selection: $draft.deliveryTime)
+                            .font(.caption)
+                            .environment(\.locale, Locale(identifier: "vi_VN"))
+                        miniField("Ghi chú", text: $draft.note)
+                    }
                 }
             }
         }

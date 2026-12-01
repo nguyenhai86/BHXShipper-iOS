@@ -134,6 +134,13 @@ final class ImageStorageService {
         return resized.jpegData(compressionQuality: 0.78)
     }
 
+    /// Chuẩn bị ảnh siêu gọn (~80-130KB) cho 1 tờ hóa đơn ĐÃ được Apple Vision cắt riêng & xoay thẳng đứng -> upload 4G/5G cực nhanh!
+    func prepareCompactJPEGForSingleReceipt(_ image: UIImage) -> Data? {
+        let normalized = normalizeOrientation(image)
+        let resized = resizeImage(normalized, maxDimension: 1280)
+        return resized.jpegData(compressionQuality: 0.76)
+    }
+
     /// Cắt riêng từng hóa đơn từ ảnh gốc độ phân giải cao theo bounding_box [ymin, xmin, ymax, xmax] (0...1000):
     /// - Phân tách rạch ròi các hóa đơn đặt cạnh nhau bằng ranh giới trung điểm giữa siblingBoxes (KHÔNG chồng lấn)
     /// - Chừa biên an toàn để KHÔNG BAO GIỜ cắt lẹm chữ/số tiền
@@ -325,7 +332,8 @@ final class ImageStorageService {
                         let ratio = corrected.extent.width / corrected.extent.height
                         if ratio >= 0.15 && ratio <= 3.5,
                            let outCG = ciContext.createCGImage(corrected, from: corrected.extent) {
-                            return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
+                            let warped = UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
+                            return autoOrientReceiptUpright(warped)
                         }
                     }
                 }
@@ -359,12 +367,119 @@ final class ImageStorageService {
 
                 if cropRect.width > 100 && cropRect.height > 100,
                    let outCG = cgImage.cropping(to: cropRect) {
-                    return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
+                    let trimmed = UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
+                    return autoOrientReceiptUpright(trimmed)
                 }
             }
         }
 
-        return normalized
+        return autoOrientReceiptUpright(normalized)
+    }
+
+    /// Tự động xoay tờ hóa đơn BHX về ĐÚNG CHIỀU THẲNG ĐỨNG (đầu "PHIẾU THANH TOÁN / Số CT OV" ở trên, "Tổng tiền / Tích điểm" ở dưới)
+    /// Chạy offline bằng Apple Vision trên bản thu nhỏ 640px (< 60ms) rồi xoay ảnh gốc độ phân giải cao.
+    func autoOrientReceiptUpright(_ image: UIImage) -> UIImage {
+        let normalized = normalizeOrientation(image)
+        let thumb = resizeImage(normalized, maxDimension: 640)
+
+        let eval0 = evaluateReceiptUprightScore(thumb)
+        let isPortrait0 = thumb.size.height >= thumb.size.width * 0.95
+
+        // Fast-path: đã đúng chiều đứng & nhận diện rõ phần đầu/chân hóa đơn -> trả về ngay (~20ms)
+        if isPortrait0 && eval0.landmarkScore >= 40 && eval0.charCount >= 16 {
+            return normalized
+        }
+
+        // Thử các góc xoay còn lại (90, 270, 180) để tìm chiều chuẩn dễ đọc nhất
+        let candidateAngles = isPortrait0 ? [180, 90, 270] : [90, 270, 180]
+        var bestAngle = 0
+        var bestScore = eval0.totalScore
+
+        for angle in candidateAngles {
+            let rotatedThumb = rotateImage(thumb, clockwiseDegrees: angle)
+            let eval = evaluateReceiptUprightScore(rotatedThumb)
+            let bonus = (!isPortrait0 && (angle == 90 || angle == 270)) ? 10.0 : 0.0
+            if eval.totalScore + bonus > bestScore + 12.0 {
+                bestScore = eval.totalScore + bonus
+                bestAngle = angle
+            }
+        }
+
+        if bestAngle == 0 {
+            return normalized
+        }
+        return rotateImage(normalized, clockwiseDegrees: bestAngle)
+    }
+
+    private func evaluateReceiptUprightScore(_ image: UIImage) -> (totalScore: Double, landmarkScore: Double, charCount: Int) {
+        guard let cgImage = image.cgImage else { return (-999, 0, 0) }
+
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .fast
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["vi-VN", "en-US"]
+
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return (-999, 0, 0)
+        }
+
+        let observations = request.results ?? []
+        var readableScore = 0.0
+        var landmarkScore = 0.0
+        var charCount = 0
+
+        let topKeywords = [
+            "phieu thanh toan", "bach hoa xanh", "so ct", "ten hang",
+            "gia ban", "thanh tien", "ov2", "ov1"
+        ]
+        let bottomKeywords = [
+            "tong tien thu", "hoa don tich diem", "cam on quy khach",
+            "chuyen khoan", "tien mat lam tron", "diem su dung", "tong tien"
+        ]
+
+        for obs in observations {
+            guard let text = obs.topCandidates(1).first?.string, !text.isEmpty else { continue }
+            let box = obs.boundingBox
+            let norm = text.vietnameseNormalized
+
+            // Chỉ cộng điểm đọc cho các dòng chữ nằm ngang bình thường
+            if box.width >= box.height * 1.1 {
+                let weight = Double(min(text.count, 40)) * Double(obs.confidence)
+                readableScore += weight
+                charCount += text.count
+            }
+
+            // Vision tọa độ gốc dưới-trái: midY gần 1.0 là PHÍA TRÊN, midY gần 0.0 là PHÍA DƯỚI
+            if topKeywords.contains(where: { norm.contains($0) }) {
+                if box.midY >= 0.48 {
+                    landmarkScore += 50.0
+                } else if box.midY <= 0.42 {
+                    landmarkScore -= 50.0
+                }
+            }
+            if bottomKeywords.contains(where: { norm.contains($0) }) {
+                if box.midY <= 0.55 {
+                    landmarkScore += 50.0
+                } else if box.midY >= 0.60 {
+                    landmarkScore -= 50.0
+                }
+            }
+        }
+
+        // Hóa đơn BHX luôn có khổ dọc (cao > rộng)
+        let portraitBonus: Double
+        if image.size.height >= image.size.width * 1.08 {
+            portraitBonus = 30.0
+        } else if image.size.width >= image.size.height * 1.15 {
+            portraitBonus = -45.0
+        } else {
+            portraitBonus = 0.0
+        }
+
+        return (readableScore + landmarkScore + portraitBonus, landmarkScore, charCount)
     }
 
     func rotateImage(_ image: UIImage, clockwiseDegrees: Int) -> UIImage {

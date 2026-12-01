@@ -58,9 +58,25 @@ struct CustomerDetailView: View {
                             Text(customer.name.isEmpty ? "Khách chưa đặt tên" : customer.name)
                                 .font(.title3.weight(.bold))
                             if !customer.normalizedPhone.isEmpty {
-                                Text(customer.normalizedPhone)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(.blue)
+                                HStack(spacing: 6) {
+                                    Text(customer.normalizedPhone)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.blue)
+                                        .textSelection(.enabled)
+                                    Button {
+                                        UIPasteboard.general.string = customer.normalizedPhone
+                                        store.showToast("Đã copy SĐT \(customer.normalizedPhone)")
+                                    } label: {
+                                        Image(systemName: "doc.on.doc")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 4)
+                                            .background(Color.accentColor.opacity(0.14))
+                                            .foregroundColor(.accentColor)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
                             if !customer.zaloName.isEmpty {
                                 Text("Zalo: \(customer.zaloName)")

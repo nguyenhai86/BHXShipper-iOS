@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct CustomersListView: View {
     @EnvironmentObject private var store: AppStore
@@ -103,6 +104,10 @@ struct CustomersListView: View {
                                 CustomerRowCard(
                                     customer: customer,
                                     orderCount: store.orders(for: customer).count,
+                                    onCopyPhoneTap: {
+                                        UIPasteboard.general.string = customer.normalizedPhone
+                                        store.showToast("Đã copy SĐT \(customer.normalizedPhone)")
+                                    },
                                     onZaloTap: {
                                         ExternalAppsHelper.openZalo(phone: customer.phone, customLink: customer.effectiveZaloURL)
                                         store.showToast("Đã copy \(customer.normalizedPhone) & mở Zalo")
@@ -159,6 +164,7 @@ struct CustomersListView: View {
 private struct CustomerRowCard: View {
     let customer: Customer
     let orderCount: Int
+    let onCopyPhoneTap: () -> Void
     let onZaloTap: () -> Void
     let onMapTap: () -> Void
 
@@ -226,6 +232,16 @@ private struct CustomerRowCard: View {
 
             HStack(spacing: 6) {
                 if !customer.normalizedPhone.isEmpty {
+                    Button(action: onCopyPhoneTap) {
+                        Image(systemName: "doc.on.doc")
+                            .font(.caption2)
+                            .padding(6)
+                            .background(Color.accentColor.opacity(0.12))
+                            .foregroundColor(.accentColor)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+
                     Button(action: onZaloTap) {
                         Text("Zalo")
                             .font(.caption2.weight(.bold))

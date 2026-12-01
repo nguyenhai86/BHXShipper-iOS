@@ -525,7 +525,8 @@ final class AppStore: ObservableObject {
 
     func buildReviewDrafts(
         from analysis: GeminiImageAnalysisResult,
-        originalImage: UIImage
+        originalImage: UIImage,
+        preCroppedImage: UIImage? = nil
     ) -> [DraftScannedOrder] {
         var drafts: [DraftScannedOrder] = []
 
@@ -608,16 +609,20 @@ final class AppStore: ObservableObject {
 
             let custName = (item.customerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
-            // Cắt & xoay thẳng đứng nếu là hóa đơn giấy (truyền thêm tất cả siblingBoxes để phân tách rõ giữa các tờ!)
+            // Cắt & xoay thẳng đứng nếu là hóa đơn giấy (tái sử dụng ngay ảnh đã tách ở luồng nền nếu có!)
             let cropped: UIImage?
             if analysis.sourceType == .receiptPhoto {
-                let allBoxes = analysis.items.compactMap { $0.boundingBox }.filter { $0.count == 4 }
-                cropped = ImageStorageService.shared.cropAndRotateReceipt(
-                    from: originalImage,
-                    boundingBox: item.boundingBox,
-                    rotationDegrees: item.rotationDegrees ?? 0,
-                    siblingBoxes: allBoxes
-                )
+                if let alreadyCropped = preCroppedImage {
+                    cropped = alreadyCropped
+                } else {
+                    let allBoxes = analysis.items.compactMap { $0.boundingBox }.filter { $0.count == 4 }
+                    cropped = ImageStorageService.shared.cropAndRotateReceipt(
+                        from: originalImage,
+                        boundingBox: item.boundingBox,
+                        rotationDegrees: item.rotationDegrees ?? 0,
+                        siblingBoxes: allBoxes
+                    )
+                }
             } else {
                 cropped = nil
             }
@@ -810,8 +815,10 @@ final class AppStore: ObservableObject {
         return (nil, nil)
     }
 
-    /// Lưu tất cả đơn đã chọn (tự gộp vào đơn cũ nếu bật mergeWithExisting, hoặc tạo đơn mới)
-    func commitReviewDrafts(_ drafts: [DraftScannedOrder], originalImage: UIImage) -> (savedNew: Int, merged: Int) {
+    /// Lưu tất cả đơn/thông tin đã chọn:
+    /// - Ảnh hóa đơn giấy (receiptPhoto) có mã OV hợp lệ: tạo đơn mới hoặc gộp ảnh + tiền vào đơn có sẵn
+    /// - Ảnh chụp màn hình App BHX (appScreenshot): CHỈ lấy thông tin giao hàng (gộp vào đơn đã có & lưu/cập nhật khách hàng), TUYỆT ĐỐI KHÔNG tạo đơn mới!
+    func commitReviewDrafts(_ drafts: [DraftScannedOrder], originalImage: UIImage) -> (savedNew: Int, merged: Int, savedCustomersOnly: Int) {
         // Không bao giờ lưu các đơn trùng mã OV hoặc hóa đơn giấy thiếu mã OV hợp lệ
         let selected = drafts.filter { d in
             guard d.isSelected && !d.isDuplicateBlocked else { return false }
@@ -820,11 +827,12 @@ final class AppStore: ObservableObject {
             }
             return true
         }
-        guard !selected.isEmpty else { return (0, 0) }
+        guard !selected.isEmpty else { return (0, 0, 0) }
 
-        let batchId = selected.count > 1 ? UUID().uuidString : nil
+        let receiptDraftsCount = selected.filter { $0.sourceType == .receiptPhoto }.count
+        let batchId = receiptDraftsCount > 1 ? UUID().uuidString : nil
         var originalBatchPath: String? = nil
-        if selected.count > 1 && selected.first?.sourceType == .receiptPhoto {
+        if receiptDraftsCount > 1 {
             originalBatchPath = ImageStorageService.shared.saveImage(
                 originalImage,
                 folder: .receipts,
@@ -836,18 +844,19 @@ final class AppStore: ObservableObject {
 
         var savedNew = 0
         var mergedCount = 0
+        var savedCustomersOnly = 0
         var seenInvoiceCodesInCommit: Set<String> = []
 
         for draft in selected {
             let normInv = draft.invoiceCode.normalizedOVCode
-            if !normInv.isEmpty {
+            if !normInv.isEmpty && draft.sourceType == .receiptPhoto {
                 if seenInvoiceCodesInCommit.contains(normInv) {
                     continue
                 }
                 seenInvoiceCodesInCommit.insert(normInv)
             }
 
-            // Lưu ảnh hóa đơn giấy: LUÔN cắt background trước khi lưu!
+            // Lưu ảnh hóa đơn giấy: LUÔN cắt background & xoay thẳng đứng trước khi lưu!
             var savedReceiptPath: String? = nil
             if draft.sourceType == .receiptPhoto {
                 let fallbackOrig = draft.sourceOriginalImage ?? originalImage
@@ -864,8 +873,9 @@ final class AppStore: ObservableObject {
                 )
             }
 
-            // Tạo/cập nhật hồ sơ khách hàng nếu có SĐT 10 số
+            // Tạo/cập nhật hồ sơ khách hàng nếu có SĐT 10 số (cả khách đặt và nếu cần thì lưu danh bạ)
             var resolvedCustomerId = draft.matchedCustomerId
+            var updatedCustomerFromApp = false
             if draft.customerPhoneHint.count >= 9 {
                 if let cust = upsertCustomerFromOrderInfo(
                     name: draft.customerNameHint,
@@ -873,6 +883,7 @@ final class AppStore: ObservableObject {
                     address: draft.deliveryAddress
                 ) {
                     resolvedCustomerId = cust.id
+                    updatedCustomerFromApp = true
                 }
             }
 
@@ -930,6 +941,12 @@ final class AppStore: ObservableObject {
                 existing.syncStatus = .pending
                 DatabaseManager.shared.upsertOrder(existing)
                 mergedCount += 1
+            } else if draft.sourceType == .appScreenshot {
+                // QUY TẮC BẮT BUỘC: Ảnh chụp màn hình App BHX là ảnh THÔNG TIN GIAO HÀNG —
+                // CHỈ lấy thông tin (đã cập nhật danh bạ khách nếu có SĐT), TUYỆT ĐỐI KHÔNG tạo đơn mới!
+                if updatedCustomerFromApp {
+                    savedCustomersOnly += 1
+                }
             } else {
                 let status = draft.status
                 let newOrder = Order(
@@ -973,7 +990,7 @@ final class AppStore: ObservableObject {
 
         reloadAll()
         BackgroundSyncManager.shared.scheduleNightSync(settings: settings)
-        return (savedNew, mergedCount)
+        return (savedNew, mergedCount, savedCustomersOnly)
     }
 
     // MARK: - Analytics for Dashboard

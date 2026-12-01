@@ -67,11 +67,20 @@ struct OrderDetailView: View {
                         }
                         .buttonStyle(.plain)
 
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             Button {
                                 saveImageToPhotos(img, label: "ảnh hóa đơn")
                             } label: {
-                                Label("Tải ảnh xuống", systemImage: "arrow.down.to.line")
+                                Label("Tải ảnh", systemImage: "arrow.down.to.line")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
+                                rotateSavedReceipt(order: order, image: img)
+                            } label: {
+                                Label("Xoay 90°", systemImage: "rotate.right")
                                     .font(.caption.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                             }
@@ -448,12 +457,25 @@ struct OrderDetailView: View {
     }
 
     private func contactActionRow(label: String, phone: String, zaloLink: String?) -> some View {
-        HStack {
+        HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).font(.caption).foregroundColor(.secondary)
                 Text(phone).font(.subheadline.weight(.bold)).textSelection(.enabled)
             }
             Spacer()
+            Button {
+                UIPasteboard.general.string = phone.normalizedVNPhone.isEmpty ? phone : phone.normalizedVNPhone
+                store.showToast("Đã copy SĐT \(phone)")
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .font(.caption)
+                    .padding(8)
+                    .background(Color.accentColor.opacity(0.14))
+                    .foregroundColor(.accentColor)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+
             Button {
                 ExternalAppsHelper.callPhone(phone)
             } label: {
@@ -490,6 +512,27 @@ struct OrderDetailView: View {
                     store.showToast("Đã tải \(label) về Ảnh iPhone!")
                 }
             }
+        }
+    }
+
+    private func rotateSavedReceipt(order: Order, image: UIImage) {
+        let rotated = ImageStorageService.shared.rotateImage(image, clockwiseDegrees: 90)
+        if let newPath = ImageStorageService.shared.saveImage(
+            rotated,
+            folder: .receipts,
+            fileName: "receipt_\(UUID().uuidString)",
+            maxDimension: 1800,
+            quality: 0.82
+        ) {
+            if let oldPath = order.localImagePath, oldPath != newPath {
+                ImageStorageService.shared.deleteImage(relativePath: oldPath)
+            }
+            var updated = order
+            updated.localImagePath = newPath
+            updated.cloudImageUrl = nil // Đẩy bản đã xoay đúng chiều lên Cloud
+            cloudReceiptImage = rotated
+            store.saveOrder(updated)
+            store.showToast("Đã xoay ảnh hóa đơn 90°!")
         }
     }
 
