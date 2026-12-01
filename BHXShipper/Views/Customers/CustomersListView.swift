@@ -6,7 +6,6 @@ struct CustomersListView: View {
 
     @State private var searchText: String = ""
     @State private var selectedSeverity: CustomerSeverity? = nil
-    @State private var selectedTag: String? = nil
     @State private var onlyWithHousePhoto: Bool = false
     @State private var onlyWithGPS: Bool = false
     @State private var showAddCustomer = false
@@ -17,7 +16,6 @@ struct CustomersListView: View {
 
         return store.customers.filter { customer in
             if let sev = selectedSeverity, customer.severity != sev { return false }
-            if let tag = selectedTag, !customer.tags.contains(tag) { return false }
             if onlyWithHousePhoto && customer.houseImageLocalPaths.isEmpty { return false }
             if onlyWithGPS && !customer.hasCoordinates { return false }
 
@@ -53,9 +51,8 @@ struct CustomersListView: View {
                 // Filter by AI Color Severity & Quick Attributes
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        filterChip("Tất cả (\(store.customers.count))", color: .accentColor, isSelected: selectedSeverity == nil && selectedTag == nil && !onlyWithHousePhoto && !onlyWithGPS) {
+                        filterChip("Tất cả (\(store.customers.count))", color: .accentColor, isSelected: selectedSeverity == nil && !onlyWithHousePhoto && !onlyWithGPS) {
                             selectedSeverity = nil
-                            selectedTag = nil
                             onlyWithHousePhoto = false
                             onlyWithGPS = false
                         }
