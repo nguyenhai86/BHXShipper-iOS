@@ -1,20 +1,6 @@
 import Foundation
 import SwiftUI
 
-enum LoyaltyBarcodeFormat: String, Codable, CaseIterable, Identifiable {
-    case code128 = "CODE128"
-    case qr = "QR"
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .code128: return "Mã vạch (1D)"
-        case .qr: return "QR Code (2D)"
-        }
-    }
-}
-
 enum CustomerSeverity: String, Codable, CaseIterable, Identifiable {
     case red = "red"
     case amber = "amber"
