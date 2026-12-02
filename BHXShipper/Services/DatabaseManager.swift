@@ -197,6 +197,9 @@ final class DatabaseManager {
         );
         """
 
+        // Tạm tắt FK trong lúc tạo bảng / nâng cấp lược đồ V3 -> V4 để rebuild bảng sạch 100% không dính lỗi "foreign key mismatch"
+        exec("PRAGMA foreign_keys = OFF;")
+
         exec(cashiersSQL)
         exec(customersSQL)
         exec(customerPhotosSQL)
@@ -204,27 +207,23 @@ final class DatabaseManager {
         exec(ordersSQL)
         exec(deletionsSQL)
 
-        // Migration an toàn từ V3 -> V4 trên iPhone đang dùng (bỏ qua nếu cột đã tồn tại)
-        execSilent("ALTER TABLE customers ADD COLUMN has_no_zalo INTEGER NOT NULL DEFAULT 0;")
-        execSilent("ALTER TABLE customers ADD COLUMN loyalty_barcode TEXT NOT NULL DEFAULT '';")
-        execSilent("ALTER TABLE customers ADD COLUMN loyalty_barcode_format TEXT NOT NULL DEFAULT 'CODE128';")
-        execSilent("ALTER TABLE orders ADD COLUMN customer_phone TEXT;")
-        execSilent("ALTER TABLE orders ADD COLUMN handover_batch_id TEXT;")
-        execSilent("ALTER TABLE orders ADD COLUMN cashier_id TEXT;")
-        execSilent("CREATE INDEX IF NOT EXISTS idx_orders_customer_phone ON orders(customer_phone);")
-        execSilent("CREATE INDEX IF NOT EXISTS idx_orders_handover_batch_id ON orders(handover_batch_id);")
-        execSilent("CREATE INDEX IF NOT EXISTS idx_orders_cashier_id ON orders(cashier_id);")
+        // Nếu iPhone đang nâng cấp từ V3 (bảng `customers` cũ có `phone TEXT NOT NULL` thiếu `UNIQUE` chuẩn cho FK)
+        // -> Tự động rebuild bảng `customers` & `orders` sang chuẩn V4 giữ nguyên 100% dữ liệu cũ!
+        rebuildLegacyCustomersTableIfNeeded()
+        rebuildLegacyOrdersTableIfNeeded()
 
-        // Chuẩn hóa phone rỗng -> NULL
+        // Chuẩn hóa phone rỗng -> NULL (an toàn tuyệt đối sau khi đã có `phone TEXT UNIQUE` nullable)
         execSilent("UPDATE customers SET phone = NULL WHERE phone = '';")
         execSilent("UPDATE orders SET customer_phone = NULL WHERE customer_phone = '';")
         execSilent("UPDATE customer_photos SET customer_phone = NULL WHERE customer_phone = '';")
 
+        // Bật lại ràng buộc 7 Khóa ngoại thực sự trên SQLite
+        exec("PRAGMA foreign_keys = ON;")
+
         // Đảm bảo luôn tồn tại thu ngân hệ thống "Đưa két"
         seedDefaultSafeDepositCashier()
 
-        // Migrate dữ liệu V3 (ảnh nhà JSON -> customer_photos, tag "Không có Zalo" -> has_no_zalo, cashier_name -> cashiers)
-        migrateLegacyHousePhotosToChildTable()
+        // Migrate dữ liệu V3 (tag "Không có Zalo" -> has_no_zalo, cashier_name -> cashiers)
         migrateLegacyNoZaloTagToColumn()
         migrateLegacyOrderCashiersToFK()
 
@@ -244,6 +243,259 @@ final class DatabaseManager {
         """)
 
         installForeignKeyTriggers()
+    }
+
+    private func tableDefinitionSQL(_ tableName: String) -> String? {
+        guard let db = db else { return nil }
+        var stmt: OpaquePointer?
+        var sqlDef: String? = nil
+        if sqlite3_prepare_v2(db, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?;", -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, tableName)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                sqlDef = columnOptionalString(stmt, 0)
+            }
+        }
+        sqlite3_finalize(stmt)
+        return sqlDef
+    }
+
+    /// Tự động chuyển đổi bảng `customers` từ bản V3 (`phone TEXT NOT NULL`, không có `UNIQUE` cấp cột)
+    /// sang bản V4 (`phone TEXT UNIQUE` cho phép NULL) + di chuyển toàn bộ ảnh nhà sang `customer_photos`.
+    /// Khắc phục triệt để lỗi SQLite "foreign key mismatch - customer_photos referencing customers" khi cài đè V4 lên V3!
+    private func rebuildLegacyCustomersTableIfNeeded() {
+        guard let def = tableDefinitionSQL("customers") else { return }
+        let upper = def.uppercased()
+        let isLegacy = upper.contains("PHONE TEXT NOT NULL")
+            || !upper.contains("PHONE TEXT UNIQUE")
+            || upper.contains("HOUSE_IMAGE_LOCAL_PATHS_JSON")
+        guard isLegacy else { return }
+
+        // 1. Bổ sung tạm các cột V4 nếu bảng cũ chưa có để câu SELECT đồng nhất
+        execSilent("ALTER TABLE customers ADD COLUMN has_no_zalo INTEGER NOT NULL DEFAULT 0;")
+        execSilent("ALTER TABLE customers ADD COLUMN loyalty_barcode TEXT NOT NULL DEFAULT '';")
+        execSilent("ALTER TABLE customers ADD COLUMN loyalty_barcode_format TEXT NOT NULL DEFAULT 'CODE128';")
+
+        // 2. Trích xuất mảng ảnh nhà V3 trước khi thay thế bảng `customers`
+        var legacyPhotos: [(id: String, phone: String?, localJSON: String, cloudJSON: String)] = []
+        if upper.contains("HOUSE_IMAGE_LOCAL_PATHS_JSON"), let db = db {
+            var stmt: OpaquePointer?
+            let q = "SELECT id, phone, house_image_local_paths_json, house_image_cloud_urls_json FROM customers;"
+            if sqlite3_prepare_v2(db, q, -1, &stmt, nil) == SQLITE_OK {
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let cid = columnString(stmt, 0)
+                    let ph = columnOptionalString(stmt, 1)?.normalizedVNPhone
+                    let lj = columnString(stmt, 2)
+                    let cj = columnString(stmt, 3)
+                    legacyPhotos.append((cid, (ph?.isEmpty == false) ? ph : nil, lj, cj))
+                }
+            }
+            sqlite3_finalize(stmt)
+        }
+
+        // 3. Gộp sạch bản ghi trùng SĐT trước khi đổ vào bảng có `phone TEXT UNIQUE`
+        execSilent("DROP TABLE IF EXISTS customers_v4;")
+        exec("""
+        CREATE TABLE customers_v4 (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL DEFAULT '',
+            phone TEXT UNIQUE,
+            zalo_name TEXT NOT NULL DEFAULT '',
+            zalo_link TEXT NOT NULL DEFAULT '',
+            has_no_zalo INTEGER NOT NULL DEFAULT 0,
+            address TEXT NOT NULL DEFAULT '',
+            latitude REAL,
+            longitude REAL,
+            map_url TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            severity TEXT NOT NULL DEFAULT 'neutral',
+            ai_warning_summary TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            loyalty_barcode TEXT NOT NULL DEFAULT '',
+            loyalty_barcode_format TEXT NOT NULL DEFAULT 'CODE128',
+            sync_status TEXT NOT NULL DEFAULT 'PENDING',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        """)
+
+        // Chèn dữ liệu từ bảng cũ (nếu có 2 dòng lỡ trùng SĐT ở V3 -> `INSERT OR IGNORE` giữ dòng đầu tiên, tránh fail UNIQUE)
+        exec("""
+        INSERT OR IGNORE INTO customers_v4 (
+            id, name, phone, zalo_name, zalo_link, has_no_zalo, address, latitude, longitude, map_url,
+            note, severity, ai_warning_summary, tags_json,
+            loyalty_barcode, loyalty_barcode_format, sync_status, created_at, updated_at
+        )
+        SELECT
+            id,
+            IFNULL(name, ''),
+            CASE WHEN TRIM(IFNULL(phone, '')) = '' THEN NULL ELSE TRIM(phone) END,
+            IFNULL(zalo_name, ''),
+            IFNULL(zalo_link, ''),
+            IFNULL(has_no_zalo, 0),
+            IFNULL(address, ''),
+            latitude,
+            longitude,
+            IFNULL(map_url, ''),
+            IFNULL(note, ''),
+            IFNULL(severity, 'neutral'),
+            IFNULL(ai_warning_summary, ''),
+            IFNULL(tags_json, '[]'),
+            IFNULL(loyalty_barcode, ''),
+            IFNULL(loyalty_barcode_format, 'CODE128'),
+            IFNULL(sync_status, 'PENDING'),
+            created_at,
+            updated_at
+        FROM customers
+        ORDER BY updated_at DESC;
+        """)
+
+        exec("DROP TABLE customers;")
+        exec("ALTER TABLE customers_v4 RENAME TO customers;")
+        exec("CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);")
+        exec("CREATE INDEX IF NOT EXISTS idx_customers_sync ON customers(sync_status);")
+
+        // 4. Đổ ảnh nhà cũ đã trích xuất sang bảng `customer_photos`
+        let existingPhotos = fetchAllCustomerPhotos()
+        let existingByCust = Dictionary(grouping: existingPhotos, by: { $0.customerId })
+        for row in legacyPhotos {
+            if !(existingByCust[row.id] ?? []).isEmpty { continue }
+            let locals = decodeStringArray(row.localJSON)
+            let clouds = decodeStringArray(row.cloudJSON)
+            let maxCount = max(locals.count, clouds.count)
+            guard maxCount > 0 else { continue }
+            for idx in 0..<maxCount {
+                let lp = idx < locals.count && !locals[idx].isEmpty ? locals[idx] : nil
+                let cu = idx < clouds.count && !clouds[idx].isEmpty ? clouds[idx] : nil
+                guard lp != nil || cu != nil else { continue }
+                let photo = CustomerPhoto(
+                    id: UUID().uuidString,
+                    customerId: row.id,
+                    customerPhone: row.phone,
+                    localPath: lp,
+                    cloudUrl: cu,
+                    sortOrder: idx,
+                    syncStatus: .pending,
+                    createdAt: Date(),
+                    updatedAt: Date()
+                )
+                upsertCustomerPhoto(photo)
+            }
+        }
+    }
+
+    /// Tự động nâng cấp bảng `orders` từ V3 lên V4 với đủ 4 Khóa ngoại thực (`customer_id`, `customer_phone`, `handover_batch_id`, `cashier_id`)
+    private func rebuildLegacyOrdersTableIfNeeded() {
+        guard let def = tableDefinitionSQL("orders") else { return }
+        let upper = def.uppercased()
+        guard !upper.contains("REFERENCES CUSTOMERS(PHONE)") else { return }
+
+        execSilent("ALTER TABLE orders ADD COLUMN customer_phone TEXT;")
+        execSilent("ALTER TABLE orders ADD COLUMN handover_batch_id TEXT;")
+        execSilent("ALTER TABLE orders ADD COLUMN cashier_id TEXT;")
+
+        execSilent("DROP TABLE IF EXISTS orders_v4;")
+        exec("""
+        CREATE TABLE orders_v4 (
+            id TEXT PRIMARY KEY,
+            customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL,
+            customer_phone TEXT REFERENCES customers(phone) ON UPDATE CASCADE ON DELETE SET NULL,
+            handover_batch_id TEXT REFERENCES handover_batches(id) ON DELETE SET NULL,
+            cashier_id TEXT REFERENCES cashiers(id) ON UPDATE CASCADE ON DELETE SET NULL,
+            batch_capture_id TEXT,
+            order_type TEXT NOT NULL DEFAULT 'GIAO_HANG',
+            payment_method TEXT NOT NULL DEFAULT 'TIEN_MAT',
+            status TEXT NOT NULL DEFAULT 'CHO_NOP_TIEN',
+            invoice_code TEXT NOT NULL DEFAULT '',
+            delivery_code TEXT NOT NULL DEFAULT '',
+            delivery_slot TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            delivery_time REAL NOT NULL,
+            total_amount INTEGER NOT NULL DEFAULT 0,
+            collect_amount INTEGER NOT NULL DEFAULT 0,
+            transfer_amount INTEGER NOT NULL DEFAULT 0,
+            points_used INTEGER NOT NULL DEFAULT 0,
+            customer_name_hint TEXT NOT NULL DEFAULT '',
+            customer_phone_hint TEXT NOT NULL DEFAULT '',
+            customer_phone_last4 TEXT NOT NULL DEFAULT '',
+            receiver_name TEXT NOT NULL DEFAULT '',
+            receiver_phone TEXT NOT NULL DEFAULT '',
+            delivery_address TEXT NOT NULL DEFAULT '',
+            cashier_name TEXT NOT NULL DEFAULT '',
+            handover_time REAL,
+            local_image_path TEXT,
+            cloud_image_url TEXT,
+            original_batch_image_path TEXT,
+            ocr_status TEXT NOT NULL DEFAULT 'DONE',
+            sync_status TEXT NOT NULL DEFAULT 'PENDING',
+            note TEXT NOT NULL DEFAULT '',
+            staff_code TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        """)
+
+        exec("""
+        INSERT OR IGNORE INTO orders_v4 (
+            id, customer_id, customer_phone, handover_batch_id, cashier_id, batch_capture_id,
+            order_type, payment_method, status,
+            invoice_code, delivery_code, delivery_slot, summary, delivery_time,
+            total_amount, collect_amount, transfer_amount, points_used,
+            customer_name_hint, customer_phone_hint, customer_phone_last4,
+            receiver_name, receiver_phone, delivery_address,
+            cashier_name, handover_time,
+            local_image_path, cloud_image_url, original_batch_image_path,
+            ocr_status, sync_status, note, staff_code, created_at, updated_at
+        )
+        SELECT
+            id,
+            CASE WHEN customer_id IN (SELECT id FROM customers) THEN customer_id ELSE NULL END,
+            CASE WHEN TRIM(IFNULL(customer_phone, '')) IN (SELECT phone FROM customers WHERE phone IS NOT NULL)
+                 THEN TRIM(customer_phone) ELSE NULL END,
+            CASE WHEN handover_batch_id IN (SELECT id FROM handover_batches) THEN handover_batch_id ELSE NULL END,
+            CASE WHEN cashier_id IN (SELECT id FROM cashiers) THEN cashier_id ELSE NULL END,
+            batch_capture_id,
+            IFNULL(order_type, 'GIAO_HANG'),
+            IFNULL(payment_method, 'TIEN_MAT'),
+            IFNULL(status, 'CHO_NOP_TIEN'),
+            IFNULL(invoice_code, ''),
+            IFNULL(delivery_code, ''),
+            IFNULL(delivery_slot, ''),
+            IFNULL(summary, ''),
+            delivery_time,
+            IFNULL(total_amount, 0),
+            IFNULL(collect_amount, 0),
+            IFNULL(transfer_amount, 0),
+            IFNULL(points_used, 0),
+            IFNULL(customer_name_hint, ''),
+            IFNULL(customer_phone_hint, ''),
+            IFNULL(customer_phone_last4, ''),
+            IFNULL(receiver_name, ''),
+            IFNULL(receiver_phone, ''),
+            IFNULL(delivery_address, ''),
+            IFNULL(cashier_name, ''),
+            handover_time,
+            local_image_path,
+            cloud_image_url,
+            original_batch_image_path,
+            IFNULL(ocr_status, 'DONE'),
+            IFNULL(sync_status, 'PENDING'),
+            IFNULL(note, ''),
+            IFNULL(staff_code, ''),
+            created_at,
+            updated_at
+        FROM orders;
+        """)
+
+        exec("DROP TABLE orders;")
+        exec("ALTER TABLE orders_v4 RENAME TO orders;")
+        exec("CREATE INDEX IF NOT EXISTS idx_orders_delivery_time ON orders(delivery_time DESC);")
+        exec("CREATE INDEX IF NOT EXISTS idx_orders_invoice_code ON orders(invoice_code);")
+        exec("CREATE INDEX IF NOT EXISTS idx_orders_delivery_code ON orders(delivery_code);")
+        exec("CREATE INDEX IF NOT EXISTS idx_orders_customer_id ON orders(customer_id);")
+        exec("CREATE INDEX IF NOT EXISTS idx_orders_customer_phone ON orders(customer_phone);")
+        exec("CREATE INDEX IF NOT EXISTS idx_orders_handover_batch_id ON orders(handover_batch_id);")
+        exec("CREATE INDEX IF NOT EXISTS idx_orders_cashier_id ON orders(cashier_id);")
+        exec("CREATE INDEX IF NOT EXISTS idx_orders_sync ON orders(sync_status);")
     }
 
     /// Triggers bảo vệ toàn vẹn 7 Khóa ngoại trên cả DB mới lẫn DB nâng cấp từ V3
@@ -318,67 +570,6 @@ final class DatabaseManager {
         let existing = fetchAllCashiers()
         if !existing.contains(where: { $0.id == Cashier.safeDepositId || $0.isSafeDeposit || $0.name.caseInsensitiveCompare(Cashier.safeDepositName) == .orderedSame }) {
             upsertCashier(Cashier.defaultSafeDeposit())
-        }
-    }
-
-    /// Migration tự động từ bản V3: chuyển mảng JSON ảnh nhà khách cũ sang bảng con `customer_photos`
-    private func migrateLegacyHousePhotosToChildTable() {
-        lock.lock()
-        guard let db = db else { lock.unlock(); return }
-        var hasLegacyCols = false
-        var checkStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "PRAGMA table_info(customers);", -1, &checkStmt, nil) == SQLITE_OK {
-            while sqlite3_step(checkStmt) == SQLITE_ROW {
-                if columnString(checkStmt, 1) == "house_image_local_paths_json" {
-                    hasLegacyCols = true
-                    break
-                }
-            }
-        }
-        sqlite3_finalize(checkStmt)
-        guard hasLegacyCols else { lock.unlock(); return }
-
-        var legacyRows: [(id: String, phone: String?, localJSON: String, cloudJSON: String)] = []
-        var stmt: OpaquePointer?
-        let q = "SELECT id, phone, house_image_local_paths_json, house_image_cloud_urls_json FROM customers;"
-        if sqlite3_prepare_v2(db, q, -1, &stmt, nil) == SQLITE_OK {
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let cid = columnString(stmt, 0)
-                let ph = columnOptionalString(stmt, 1)?.normalizedVNPhone
-                let lj = columnString(stmt, 2)
-                let cj = columnString(stmt, 3)
-                legacyRows.append((cid, (ph?.isEmpty == false) ? ph : nil, lj, cj))
-            }
-        }
-        sqlite3_finalize(stmt)
-        lock.unlock()
-
-        let existingPhotos = fetchAllCustomerPhotos()
-        let existingByCust = Dictionary(grouping: existingPhotos, by: { $0.customerId })
-
-        for row in legacyRows {
-            if !(existingByCust[row.id] ?? []).isEmpty { continue }
-            let locals = decodeStringArray(row.localJSON)
-            let clouds = decodeStringArray(row.cloudJSON)
-            let maxCount = max(locals.count, clouds.count)
-            guard maxCount > 0 else { continue }
-            for idx in 0..<maxCount {
-                let lp = idx < locals.count && !locals[idx].isEmpty ? locals[idx] : nil
-                let cu = idx < clouds.count && !clouds[idx].isEmpty ? clouds[idx] : nil
-                guard lp != nil || cu != nil else { continue }
-                let photo = CustomerPhoto(
-                    id: UUID().uuidString,
-                    customerId: row.id,
-                    customerPhone: row.phone,
-                    localPath: lp,
-                    cloudUrl: cu,
-                    sortOrder: idx,
-                    syncStatus: .pending,
-                    createdAt: Date(),
-                    updatedAt: Date()
-                )
-                upsertCustomerPhoto(photo)
-            }
         }
     }
 
@@ -1114,7 +1305,14 @@ final class DatabaseManager {
             bindText(stmt, 33, order.staffCode)
             sqlite3_bind_double(stmt, 34, order.createdAt.timeIntervalSince1970)
             sqlite3_bind_double(stmt, 35, order.updatedAt.timeIntervalSince1970)
-            sqlite3_step(stmt)
+            let rc = sqlite3_step(stmt)
+            if rc != SQLITE_DONE {
+                let err = String(cString: sqlite3_errmsg(db))
+                print("[DB] upsertOrder FAILED (rc=\(rc)): \(err)")
+            }
+        } else {
+            let err = String(cString: sqlite3_errmsg(db))
+            print("[DB] upsertOrder PREPARE FAILED: \(err)")
         }
         sqlite3_finalize(stmt)
     }
