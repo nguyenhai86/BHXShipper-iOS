@@ -90,12 +90,13 @@ struct CashierBreakdownItem: Identifiable {
 
 @MainActor
 final class AppStore: ObservableObject {
-    // 5 bảng chuẩn hóa V4.0
+    // 6 bảng chuẩn hóa V4.0
     @Published var cashiers: [Cashier] = []
     @Published var customers: [Customer] = []
     @Published var customerPhotos: [CustomerPhoto] = []
     @Published var handoverBatches: [HandoverBatch] = []
     @Published var orders: [Order] = []
+    @Published var customerPromises: [CustomerPromise] = []
 
     @Published var pendingDeletionCount: Int = 0
     @Published var settings: AppSettings = AppSettings.load()
@@ -141,6 +142,7 @@ final class AppStore: ObservableObject {
         customerPhotos = DatabaseManager.shared.fetchAllCustomerPhotos()
         handoverBatches = DatabaseManager.shared.fetchAllHandoverBatches()
         orders = DatabaseManager.shared.fetchAllOrders()
+        customerPromises = DatabaseManager.shared.fetchAllCustomerPromises()
         pendingDeletionCount = DatabaseManager.shared.fetchPendingDeletions().count
         refreshDebtReminderNotification()
     }
@@ -203,8 +205,126 @@ final class AppStore: ObservableObject {
         DebtReminderNotificationService.shared.rescheduleDailyReminder(
             orders: orders,
             customers: customers,
+            promises: customerPromises,
             settings: settings
         )
+    }
+
+    // MARK: - Hẹn hàng & Nợ hàng khách (`customer_promises` — FK8, FK9, FK10)
+
+    var openPromises: [CustomerPromise] {
+        customerPromises
+            .filter { $0.isOpen }
+            .sorted { a, b in
+                if a.kind != b.kind { return a.kind == .owedItem }
+                return (a.dueDate ?? a.createdAt) < (b.dueDate ?? b.createdAt)
+            }
+    }
+
+    var openOwedItemPromises: [CustomerPromise] {
+        openPromises.filter { $0.kind == .owedItem }
+    }
+
+    var openRestockPromises: [CustomerPromise] {
+        openPromises.filter { $0.kind == .restockAlert }
+    }
+
+    func promises(for customer: Customer) -> [CustomerPromise] {
+        let cleanPhone = customer.normalizedPhone
+        return customerPromises
+            .filter { p in
+                p.customerId == customer.id ||
+                (!cleanPhone.isEmpty && p.customerPhone?.normalizedVNPhone == cleanPhone)
+            }
+            .sorted { a, b in
+                if a.isCompleted != b.isCompleted { return !a.isCompleted }
+                return a.updatedAt > b.updatedAt
+            }
+    }
+
+    func promises(for order: Order) -> [CustomerPromise] {
+        customerPromises
+            .filter { $0.orderId == order.id }
+            .sorted { a, b in
+                if a.isCompleted != b.isCompleted { return !a.isCompleted }
+                return a.updatedAt > b.updatedAt
+            }
+    }
+
+    func customer(forPromise promise: CustomerPromise) -> Customer? {
+        if let cid = promise.customerId, let byId = customer(forId: cid) {
+            return byId
+        }
+        if let phone = promise.customerPhone?.normalizedVNPhone, !phone.isEmpty {
+            return customers.first { $0.normalizedPhone == phone }
+        }
+        return nil
+    }
+
+    func order(forPromise promise: CustomerPromise) -> Order? {
+        guard let oid = promise.orderId, !oid.isEmpty else { return nil }
+        return orders.first { $0.id == oid }
+    }
+
+    /// Lưu ghi chú Hẹn hàng / Nợ hàng — tự bảo toàn FK8 (`customer_id`), FK9 (`customer_phone`), FK10 (`order_id`)
+    func savePromise(_ promise: CustomerPromise, newCustomerPhone: String? = nil) {
+        var updated = promise
+        updated.itemName = updated.itemName.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.note = updated.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.customerNameSnapshot = updated.customerNameSnapshot.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !updated.itemName.isEmpty else { return }
+
+        // Giải quyết FK8 & FK9 hợp lệ với bảng `customers`
+        var resolvedCustomer: Customer? = customer(forId: updated.customerId)
+        if resolvedCustomer == nil, let rawPhone = (newCustomerPhone ?? updated.customerPhone)?.normalizedVNPhone, rawPhone.count >= 9 {
+            if let existing = customers.first(where: { $0.normalizedPhone == rawPhone }) {
+                resolvedCustomer = existing
+            } else {
+                let fallbackName = updated.customerNameSnapshot.isEmpty ? "Khách \(rawPhone.phoneLast4)" : updated.customerNameSnapshot
+                if let res = upsertCustomerFromOrderInfo(name: fallbackName, phone: rawPhone, address: "") {
+                    resolvedCustomer = res.customer
+                }
+            }
+        }
+
+        if let cust = resolvedCustomer {
+            updated.customerId = cust.id
+            updated.customerPhone = cust.normalizedPhone.isEmpty ? nil : cust.normalizedPhone
+            if updated.customerNameSnapshot.isEmpty {
+                updated.customerNameSnapshot = cust.name
+            }
+        } else {
+            updated.customerId = nil
+            updated.customerPhone = nil
+        }
+
+        // Đảm bảo FK10 (`order_id`) tồn tại trong `orders`
+        if let oid = updated.orderId, !orders.contains(where: { $0.id == oid }) {
+            updated.orderId = nil
+        }
+
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertCustomerPromise(updated)
+        reloadAll()
+        showToast(updated.kind == .owedItem ? "Đã ghi nợ hàng khách" : "Đã ghi hẹn có hàng")
+    }
+
+    func togglePromiseCompleted(_ promise: CustomerPromise) {
+        var updated = promise
+        updated.isCompleted.toggle()
+        updated.completedAt = updated.isCompleted ? Date() : nil
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertCustomerPromise(updated)
+        reloadAll()
+        showToast(updated.isCompleted ? "Đã xong: \(updated.itemName)" : "Đã mở lại: \(updated.itemName)")
+    }
+
+    func deletePromise(_ promise: CustomerPromise) {
+        DatabaseManager.shared.deleteCustomerPromise(id: promise.id)
+        reloadAll()
+        showToast("Đã xóa ghi chú")
     }
 
     func showToast(_ message: String) {
@@ -546,7 +666,7 @@ final class AppStore: ObservableObject {
         persistPendingAppInfos()
     }
 
-    // MARK: - Pending Sync Count & Cloud Cleanup (5 bảng)
+    // MARK: - Pending Sync Count & Cloud Cleanup (6 bảng)
 
     var pendingSyncCount: Int {
         let pCashiers = cashiers.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
@@ -554,7 +674,8 @@ final class AppStore: ObservableObject {
         let pPhotos = customerPhotos.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
         let pBatches = handoverBatches.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
         let pOrders = orders.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
-        return pCashiers + pCustomers + pPhotos + pBatches + pOrders + pendingDeletionCount
+        let pPromises = customerPromises.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
+        return pCashiers + pCustomers + pPhotos + pBatches + pOrders + pPromises + pendingDeletionCount
     }
 
     func forceResyncAll() async {
@@ -582,7 +703,8 @@ final class AppStore: ObservableObject {
             var updated = settings
             updated.lastSyncDate = Date()
             updateSettings(updated)
-            lastSyncMessage = "Tải về \(summary.restoredOrders) đơn, \(summary.restoredCustomers) khách, \(summary.restoredCustomerPhotos) ảnh, \(summary.restoredBatches) đợt nộp."
+            let promiseText = summary.restoredPromises > 0 ? ", \(summary.restoredPromises) hẹn/nợ" : ""
+            lastSyncMessage = "Tải về \(summary.restoredOrders) đơn, \(summary.restoredCustomers) khách, \(summary.restoredCustomerPhotos) ảnh, \(summary.restoredBatches) đợt nộp\(promiseText)."
             showToast("Đã tải \(summary.totalRestored) mục từ Cloud")
         }
     }
@@ -1591,7 +1713,7 @@ final class AppStore: ObservableObject {
         }.sorted { $0.totalAmount > $1.totalAmount }
     }
 
-    // MARK: - Sync Orchestration (5 bảng, 2 chiều)
+    // MARK: - Sync Orchestration (6 bảng, 2 chiều)
 
     func syncNow(silentIfNotConfigured: Bool = false) async {
         guard settings.isSupabaseConfigured else {
@@ -1613,8 +1735,9 @@ final class AppStore: ObservableObject {
             var updated = settings
             updated.lastSyncDate = Date()
             updateSettings(updated)
+            let promiseText = summary.syncedPromises > 0 ? ", \(summary.syncedPromises) hẹn/nợ" : ""
             lastSyncMessage = summary.totalSynced > 0
-                ? "Đã đồng bộ \(summary.syncedOrders) đơn, \(summary.syncedCustomers) khách, \(summary.syncedCustomerPhotos) ảnh, \(summary.syncedBatches) đợt nộp."
+                ? "Đã đồng bộ \(summary.syncedOrders) đơn, \(summary.syncedCustomers) khách, \(summary.syncedCustomerPhotos) ảnh, \(summary.syncedBatches) đợt nộp\(promiseText)."
                 : "Dữ liệu đã mới nhất."
             if !silentIfNotConfigured {
                 showToast(summary.totalSynced > 0 ? "Đã đồng bộ \(summary.totalSynced) mục" : "Dữ liệu đã mới nhất")

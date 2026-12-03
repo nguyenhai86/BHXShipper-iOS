@@ -1,6 +1,7 @@
 -- =====================================================================
--- BƯỚC 1: XÓA SẠCH 5 BẢNG CŨ (Con -> Cha)
+-- BƯỚC 1: XÓA SẠCH 6 BẢNG CŨ (Con -> Cha)
 -- =====================================================================
+drop table if exists public.customer_promises cascade;
 drop table if exists public.orders cascade;
 drop table if exists public.handover_batches cascade;
 drop table if exists public.customer_photos cascade;
@@ -128,12 +129,35 @@ create index idx_orders_customer_phone on public.orders(customer_phone);
 create index idx_orders_handover_batch_id on public.orders(handover_batch_id);
 create index idx_orders_cashier_id on public.orders(cashier_id);
 
--- Tắt RLS trên cả 5 bảng cá nhân
+-- 6. Bảng Hẹn hàng & Nợ hàng (customer_promises — FK8 customer_id, FK9 customer_phone, FK10 order_id)
+create table public.customer_promises (
+  id text primary key,
+  customer_id text references public.customers(id) on delete cascade,
+  customer_phone text references public.customers(phone) on update cascade on delete set null,
+  order_id text references public.orders(id) on delete set null,
+  kind text not null default 'HEN_CO_HANG',
+  item_name text not null default '',
+  customer_name_snapshot text not null default '',
+  note text not null default '',
+  due_date timestamptz,
+  is_completed boolean not null default false,
+  completed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index idx_customer_promises_customer_id on public.customer_promises(customer_id);
+create index idx_customer_promises_customer_phone on public.customer_promises(customer_phone);
+create index idx_customer_promises_order_id on public.customer_promises(order_id);
+create index idx_customer_promises_completed on public.customer_promises(is_completed);
+
+-- Tắt RLS trên cả 6 bảng cá nhân
 alter table public.cashiers disable row level security;
 alter table public.customers disable row level security;
 alter table public.customer_photos disable row level security;
 alter table public.handover_batches disable row level security;
 alter table public.orders disable row level security;
+alter table public.customer_promises disable row level security;
 
 -- Đảm bảo 3 Storage Bucket + Policy đọc/ghi ảnh
 insert into storage.buckets (id, name, public)

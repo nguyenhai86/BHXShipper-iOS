@@ -189,6 +189,30 @@ final class DatabaseManager {
         CREATE INDEX IF NOT EXISTS idx_orders_sync ON orders(sync_status);
         """
 
+        let customerPromisesSQL = """
+        CREATE TABLE IF NOT EXISTS customer_promises (
+            id TEXT PRIMARY KEY,
+            customer_id TEXT REFERENCES customers(id) ON DELETE CASCADE,
+            customer_phone TEXT REFERENCES customers(phone) ON UPDATE CASCADE ON DELETE SET NULL,
+            order_id TEXT REFERENCES orders(id) ON DELETE SET NULL,
+            kind TEXT NOT NULL DEFAULT 'HEN_CO_HANG',
+            item_name TEXT NOT NULL DEFAULT '',
+            customer_name_snapshot TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            due_date REAL,
+            is_completed INTEGER NOT NULL DEFAULT 0,
+            completed_at REAL,
+            sync_status TEXT NOT NULL DEFAULT 'PENDING',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_customer_promises_customer_id ON customer_promises(customer_id);
+        CREATE INDEX IF NOT EXISTS idx_customer_promises_customer_phone ON customer_promises(customer_phone);
+        CREATE INDEX IF NOT EXISTS idx_customer_promises_order_id ON customer_promises(order_id);
+        CREATE INDEX IF NOT EXISTS idx_customer_promises_completed ON customer_promises(is_completed);
+        CREATE INDEX IF NOT EXISTS idx_customer_promises_sync ON customer_promises(sync_status);
+        """
+
         let deletionsSQL = """
         CREATE TABLE IF NOT EXISTS pending_deletions (
             table_name TEXT NOT NULL,
@@ -206,6 +230,7 @@ final class DatabaseManager {
         exec(customerPhotosSQL)
         exec(handoverBatchesSQL)
         exec(ordersSQL)
+        exec(customerPromisesSQL)
         exec(deletionsSQL)
 
         // Nếu iPhone đang nâng cấp từ V3 (bảng `customers` cũ có `phone TEXT NOT NULL` thiếu `UNIQUE` chuẩn cho FK)
@@ -220,6 +245,7 @@ final class DatabaseManager {
         execSilent("UPDATE customers SET phone = NULL WHERE phone = '';")
         execSilent("UPDATE orders SET customer_phone = NULL WHERE customer_phone = '';")
         execSilent("UPDATE customer_photos SET customer_phone = NULL WHERE customer_phone = '';")
+        execSilent("UPDATE customer_promises SET customer_phone = NULL WHERE customer_phone = '';")
 
         // Bật lại ràng buộc 7 Khóa ngoại thực sự trên SQLite
         exec("PRAGMA foreign_keys = ON;")
@@ -543,6 +569,12 @@ final class DatabaseManager {
                 sync_status = 'PENDING',
                 updated_at = strftime('%s', 'now')
             WHERE customer_phone = OLD.phone OR customer_id = OLD.id;
+
+            UPDATE customer_promises
+            SET customer_phone = CASE WHEN NEW.phone IS NOT NULL AND NEW.phone != '' THEN NEW.phone ELSE NULL END,
+                sync_status = 'PENDING',
+                updated_at = strftime('%s', 'now')
+            WHERE customer_phone = OLD.phone OR customer_id = OLD.id;
         END;
         """)
         exec("""
@@ -550,6 +582,7 @@ final class DatabaseManager {
         AFTER DELETE ON customers
         BEGIN
             DELETE FROM customer_photos WHERE customer_id = OLD.id;
+            DELETE FROM customer_promises WHERE customer_id = OLD.id;
             UPDATE orders
             SET customer_phone = NULL,
                 customer_id = NULL,
@@ -714,6 +747,16 @@ final class DatabaseManager {
             sqlite3_step(photoStmt)
         }
         sqlite3_finalize(photoStmt)
+
+        var promiseStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "UPDATE customer_promises SET customer_id = ?, customer_phone = ?, sync_status = 'PENDING', updated_at = ? WHERE customer_id = ?;", -1, &promiseStmt, nil) == SQLITE_OK {
+            bindText(promiseStmt, 1, newId)
+            bindText(promiseStmt, 2, fkPhone)
+            sqlite3_bind_double(promiseStmt, 3, Date().timeIntervalSince1970)
+            bindText(promiseStmt, 4, oldId)
+            sqlite3_step(promiseStmt)
+        }
+        sqlite3_finalize(promiseStmt)
     }
 
     private func deleteCustomerRowOnly(id: String) {
@@ -781,7 +824,7 @@ final class DatabaseManager {
     func markAllRecordsPendingForResync() {
         lock.lock()
         defer { lock.unlock() }
-        for table in ["cashiers", "customers", "customer_photos", "handover_batches", "orders"] {
+        for table in ["cashiers", "customers", "customer_photos", "handover_batches", "orders", "customer_promises"] {
             exec("UPDATE \(table) SET sync_status = 'PENDING';")
         }
     }
@@ -957,6 +1000,10 @@ final class DatabaseManager {
         let childPhotos = fetchPhotos(forCustomerId: id)
         for p in childPhotos {
             enqueueDeletion(table: "customer_photos", recordId: p.id)
+        }
+        let childPromises = fetchAllCustomerPromises().filter { $0.customerId == id }
+        for pr in childPromises {
+            enqueueDeletion(table: "customer_promises", recordId: pr.id)
         }
         lock.lock()
         if let db = db {
@@ -1429,7 +1476,117 @@ final class DatabaseManager {
         return arr
     }
 
-    // MARK: - Full 5-Table Backup Export
+    // MARK: - 6. Customer Promises CRUD (FK8 customer_id, FK9 customer_phone, FK10 order_id)
+
+    func fetchAllCustomerPromises() -> [CustomerPromise] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return [] }
+
+        let sql = """
+        SELECT id, customer_id, customer_phone, order_id, kind, item_name, customer_name_snapshot,
+               note, due_date, is_completed, completed_at, sync_status, created_at, updated_at
+        FROM customer_promises
+        ORDER BY is_completed ASC, created_at DESC;
+        """
+        var stmt: OpaquePointer?
+        var results: [CustomerPromise] = []
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let rawPhone = columnOptionalString(stmt, 2)?.normalizedVNPhone
+                let dueInterval = columnOptionalDouble(stmt, 8)
+                let completedInterval = columnOptionalDouble(stmt, 10)
+                results.append(CustomerPromise(
+                    id: columnString(stmt, 0),
+                    customerId: columnOptionalString(stmt, 1),
+                    customerPhone: (rawPhone?.isEmpty == false) ? rawPhone : nil,
+                    orderId: columnOptionalString(stmt, 3),
+                    kind: CustomerPromiseKind(rawValue: columnString(stmt, 4)) ?? .restockAlert,
+                    itemName: columnString(stmt, 5),
+                    customerNameSnapshot: columnString(stmt, 6),
+                    note: columnString(stmt, 7),
+                    dueDate: dueInterval.map { Date(timeIntervalSince1970: $0) },
+                    isCompleted: sqlite3_column_int(stmt, 9) != 0,
+                    completedAt: completedInterval.map { Date(timeIntervalSince1970: $0) },
+                    syncStatus: SyncStatus(rawValue: columnString(stmt, 11)) ?? .pending,
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 12)),
+                    updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 13))
+                ))
+            }
+        }
+        sqlite3_finalize(stmt)
+        return results
+    }
+
+    func fetchPendingSyncCustomerPromises() -> [CustomerPromise] {
+        fetchAllCustomerPromises().filter { $0.syncStatus == .pending || $0.syncStatus == .failed }
+    }
+
+    func upsertCustomerPromise(_ promise: CustomerPromise) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return }
+
+        let sql = """
+        INSERT INTO customer_promises (
+            id, customer_id, customer_phone, order_id, kind, item_name, customer_name_snapshot,
+            note, due_date, is_completed, completed_at, sync_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            customer_id = excluded.customer_id,
+            customer_phone = excluded.customer_phone,
+            order_id = excluded.order_id,
+            kind = excluded.kind,
+            item_name = excluded.item_name,
+            customer_name_snapshot = excluded.customer_name_snapshot,
+            note = excluded.note,
+            due_date = excluded.due_date,
+            is_completed = excluded.is_completed,
+            completed_at = excluded.completed_at,
+            sync_status = excluded.sync_status,
+            updated_at = excluded.updated_at;
+        """
+        let cleanPhone = (promise.customerPhone ?? "").normalizedVNPhone
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, promise.id)
+            bindText(stmt, 2, promise.customerId)
+            bindText(stmt, 3, cleanPhone.isEmpty ? nil : cleanPhone)
+            bindText(stmt, 4, promise.orderId)
+            bindText(stmt, 5, promise.kind.rawValue)
+            bindText(stmt, 6, promise.itemName.trimmingCharacters(in: .whitespacesAndNewlines))
+            bindText(stmt, 7, promise.customerNameSnapshot.trimmingCharacters(in: .whitespacesAndNewlines))
+            bindText(stmt, 8, promise.note.trimmingCharacters(in: .whitespacesAndNewlines))
+            bindDouble(stmt, 9, promise.dueDate?.timeIntervalSince1970)
+            sqlite3_bind_int(stmt, 10, promise.isCompleted ? 1 : 0)
+            bindDouble(stmt, 11, promise.completedAt?.timeIntervalSince1970)
+            bindText(stmt, 12, promise.syncStatus.rawValue)
+            sqlite3_bind_double(stmt, 13, promise.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 14, promise.updatedAt.timeIntervalSince1970)
+            let rc = sqlite3_step(stmt)
+            if rc != SQLITE_DONE {
+                let err = String(cString: sqlite3_errmsg(db))
+                print("[DB] upsertCustomerPromise FAILED (rc=\(rc)): \(err)")
+            }
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    func deleteCustomerPromise(id: String) {
+        lock.lock()
+        if let db = db {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM customer_promises WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
+                bindText(stmt, 1, id)
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+        lock.unlock()
+        enqueueDeletion(table: "customer_promises", recordId: id)
+    }
+
+    // MARK: - Full 6-Table Backup Export
 
     struct BackupPayload: Codable {
         let exportedAt: Date
@@ -1438,6 +1595,7 @@ final class DatabaseManager {
         let customerPhotos: [CustomerPhoto]
         let handoverBatches: [HandoverBatch]
         let orders: [Order]
+        let customerPromises: [CustomerPromise]
     }
 
     func exportBackupJSON() -> Data? {
@@ -1447,7 +1605,8 @@ final class DatabaseManager {
             customers: fetchAllCustomers(),
             customerPhotos: fetchAllCustomerPhotos(),
             handoverBatches: fetchAllHandoverBatches(),
-            orders: fetchAllOrders()
+            orders: fetchAllOrders(),
+            customerPromises: fetchAllCustomerPromises()
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

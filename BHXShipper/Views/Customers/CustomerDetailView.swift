@@ -9,6 +9,8 @@ struct CustomerDetailView: View {
 
     @State private var showEditSheet = false
     @State private var showDeleteConfirm = false
+    @State private var showAddPromiseSheet = false
+    @State private var editingPromise: CustomerPromise? = nil
     @State private var showHouseCamera = false
     @State private var showHouseLibrary = false
     @State private var showBarcodePicker = false
@@ -38,6 +40,8 @@ struct CustomerDetailView: View {
     private func content(_ customer: Customer) -> some View {
         let customerOrders = store.orders(for: customer)
         let customerPhotos = store.photos(for: customer)
+        let customerPromises = store.promises(for: customer)
+        let openCustomerPromises = customerPromises.filter { $0.isOpen }
         let totalSpent = customerOrders.filter { $0.status != .cancelled }.reduce(0) { $0 + $1.totalAmount }
         let cancelledCount = customerOrders.filter { $0.status == .cancelled }.count
 
@@ -336,6 +340,85 @@ struct CustomerDetailView: View {
                             }
                         }
                     }
+
+                    Divider()
+
+                    // Hẹn có hàng / Nợ hàng (1 dòng gọn khi trống — FK8 & FK9)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "megaphone.fill")
+                                .font(.subheadline)
+                                .foregroundColor(.indigo)
+                                .frame(width: 20)
+                            Text("Hẹn / Nợ hàng")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(openCustomerPromises.isEmpty ? .secondary : .primary)
+                            if !openCustomerPromises.isEmpty {
+                                Text("\(openCustomerPromises.count)")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.indigo.opacity(0.15))
+                                    .foregroundColor(.indigo)
+                                    .clipShape(Capsule())
+                            }
+                            Spacer()
+                            Button {
+                                showAddPromiseSheet = true
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .frame(width: 32, height: 32)
+                                    .background(Color.indigo.opacity(0.14))
+                                    .foregroundColor(.indigo)
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Thêm hẹn / nợ hàng")
+                        }
+
+                        if !customerPromises.isEmpty {
+                            VStack(spacing: 6) {
+                                ForEach(customerPromises.prefix(5)) { p in
+                                    HStack(spacing: 8) {
+                                        Image(systemName: p.isCompleted ? "checkmark.circle.fill" : p.kind.iconName)
+                                            .font(.caption)
+                                            .foregroundColor(p.isCompleted ? .green : p.kind.color)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(p.itemName)
+                                                .font(.caption.weight(.bold))
+                                                .strikethrough(p.isCompleted, color: .secondary)
+                                                .foregroundColor(p.isCompleted ? .secondary : .primary)
+                                                .lineLimit(1)
+                                            if !p.note.isEmpty {
+                                                Text(p.note)
+                                                    .font(.caption2)
+                                                    .foregroundColor(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        .contentShape(Rectangle())
+                                        .onTapGesture {
+                                            editingPromise = p
+                                        }
+                                        Spacer()
+                                        CircleIconButton(
+                                            systemName: p.isCompleted ? "arrow.uturn.backward" : "checkmark",
+                                            tint: p.isCompleted ? .orange : .green,
+                                            size: 26,
+                                            accessibilityLabel: p.isCompleted ? "Mở lại" : "Đã xong"
+                                        ) {
+                                            store.togglePromiseCompleted(p)
+                                        }
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .background(Color(.tertiarySystemGroupedBackground))
+                                    .cornerRadius(9)
+                                }
+                            }
+                        }
+                    }
                 }
                 .padding(14)
                 .background(Color(.secondarySystemGroupedBackground))
@@ -408,6 +491,12 @@ struct CustomerDetailView: View {
         }
         .sheet(isPresented: $showEditSheet) {
             CustomerFormView(existingCustomer: customer)
+        }
+        .sheet(isPresented: $showAddPromiseSheet) {
+            PromiseFormSheet(prefillCustomer: customer)
+        }
+        .sheet(item: $editingPromise) { promise in
+            PromiseFormSheet(existingPromise: promise)
         }
         .sheet(isPresented: $showHouseCamera) {
             ImagePicker(sourceType: .camera) { img in

@@ -13,6 +13,7 @@ struct DashboardView: View {
     @State private var cashierCollageTarget: CashierBreakdownItem? = nil
     @State private var previewBatchCollage: (image: UIImage, title: String)? = nil
     @State private var showUnpaidDebtSheet = false
+    @State private var showPromisesSheet = false
 
     private var dayOrders: [Order] {
         store.orders(on: selectedDate)
@@ -66,6 +67,10 @@ struct DashboardView: View {
                         unpaidCustomerDebtCard
                     }
 
+                    if !store.openPromises.isEmpty {
+                        openPromisesCard
+                    }
+
                     compactStatsStrip
 
                     if !dayBatches.isEmpty {
@@ -112,6 +117,9 @@ struct DashboardView: View {
             .sheet(isPresented: $showUnpaidDebtSheet) {
                 UnpaidCustomerOrdersSheet()
             }
+            .sheet(isPresented: $showPromisesSheet) {
+                CustomerPromisesSheet()
+            }
             .sheet(isPresented: Binding(
                 get: { previewBatchCollage != nil },
                 set: { if !$0 { previewBatchCollage = nil } }
@@ -147,6 +155,31 @@ struct DashboardView: View {
                 .cornerRadius(11)
             }
             .buttonStyle(.plain)
+
+            Button {
+                showPromisesSheet = true
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "shippingbox.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 40, height: 38)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .foregroundColor(store.openPromises.isEmpty ? .indigo : .purple)
+                        .cornerRadius(11)
+                    if !store.openPromises.isEmpty {
+                        Text("\(store.openPromises.count)")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(Color.purple)
+                            .clipShape(Capsule())
+                            .offset(x: 4, y: -4)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Hẹn & Nợ hàng")
 
             Button {
                 quickSearchMode = .customers
@@ -333,6 +366,69 @@ struct DashboardView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 13)
                     .stroke(Color.red.opacity(0.32), lineWidth: 1)
+            )
+            .cornerRadius(13)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Cảnh báo gom toàn bộ Hẹn có hàng & Nợ hàng khách chưa xử lý
+    private var openPromisesCard: some View {
+        let open = store.openPromises
+        let owedCount = store.openOwedItemPromises.count
+        let restockCount = store.openRestockPromises.count
+        let first = open.first
+        let firstCustName: String = {
+            guard let p = first else { return "" }
+            if let c = store.customer(forPromise: p), !c.name.isEmpty { return c.name }
+            return p.customerNameSnapshot
+        }()
+        let tint: Color = owedCount > 0 ? .purple : .indigo
+
+        return Button {
+            showPromisesSheet = true
+        } label: {
+            HStack(spacing: 10) {
+                ZStack {
+                    tint.opacity(0.14)
+                    Image(systemName: owedCount > 0 ? "shippingbox.fill" : "megaphone.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(tint)
+                }
+                .frame(width: 38, height: 38)
+                .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text("Hẹn / Nợ hàng (\(open.count))")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(tint)
+                        if owedCount > 0 && restockCount > 0 {
+                            Text("• \(owedCount) nợ, \(restockCount) hẹn")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    if let p = first {
+                        let prefix = firstCustName.isEmpty ? "" : "\(firstCustName): "
+                        Text("\(prefix)\(p.itemName)")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.secondary)
+            }
+            .padding(12)
+            .background(tint.opacity(0.08))
+            .overlay(
+                RoundedRectangle(cornerRadius: 13)
+                    .stroke(tint.opacity(0.32), lineWidth: 1)
             )
             .cornerRadius(13)
         }

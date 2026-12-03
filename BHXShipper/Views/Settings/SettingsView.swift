@@ -51,10 +51,10 @@ struct SettingsView: View {
                     }
                 }
 
-                // 1.5. Thông báo nhắc thu tiền khách chưa trả (hằng ngày trên iPhone)
-                Section("Nhắc thu tiền") {
+                // 1.5. Thông báo nhắc nợ tiền & hẹn/nợ hàng (hằng ngày trên iPhone)
+                Section("Nhắc hằng ngày") {
                     Toggle(isOn: $draftSettings.debtReminderEnabled) {
-                        Label("Nhắc khách chưa trả", systemImage: "bell.badge.fill")
+                        Label("Nhắc nợ tiền & hẹn hàng", systemImage: "bell.badge.fill")
                     }
                     .onChange(of: draftSettings.debtReminderEnabled) { enabled in
                         if enabled {
@@ -77,15 +77,24 @@ struct SettingsView: View {
 
                         HStack {
                             let debtCount = store.unpaidCustomerOrders.count
-                            Text(debtCount > 0 ? "Đang nợ: \(debtCount) đơn (\(store.totalCustomerOwedAmount.vndFormatted))" : "Hiện không có khách nợ")
-                                .font(.caption)
-                                .foregroundColor(debtCount > 0 ? .red : .secondary)
+                            let promiseCount = store.openPromises.count
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(debtCount > 0 ? "Nợ tiền: \(debtCount) đơn (\(store.totalCustomerOwedAmount.vndFormatted))" : "Không có khách nợ tiền")
+                                    .font(.caption)
+                                    .foregroundColor(debtCount > 0 ? .red : .secondary)
+                                if promiseCount > 0 {
+                                    Text("Hẹn / Nợ hàng: \(promiseCount) mục")
+                                        .font(.caption)
+                                        .foregroundColor(.purple)
+                                }
+                            }
                             Spacer()
                             Button {
                                 isSendingTestNotif = true
                                 Task {
                                     let sent = await DebtReminderNotificationService.shared.sendTestNotification(
                                         orders: store.orders,
+                                        promises: store.customerPromises,
                                         settings: draftSettings
                                     )
                                     isSendingTestNotif = false
@@ -168,7 +177,7 @@ struct SettingsView: View {
                     }
                 }
 
-                // 3. Dữ liệu & Thu ngân (5 bảng chuẩn V4.0)
+                // 3. Dữ liệu & Thu ngân (6 bảng chuẩn V4.0)
                 Section("Dữ liệu") {
                     let _ = storageRefreshTick
                     let totalStats = ImageStorageService.shared.totalLocalStorageStats()
@@ -628,14 +637,14 @@ private struct AdvancedSyncSettingsView: View {
                     onSave()
                     Task { await store.forceResyncAll() }
                 } label: {
-                    Label("Đẩy lại toàn bộ 5 bảng", systemImage: "arrow.clockwise.icloud")
+                    Label("Đẩy lại toàn bộ 6 bảng", systemImage: "arrow.clockwise.icloud")
                 }
                 .disabled(store.isSyncing)
 
                 Button {
                     showSQLSheet = true
                 } label: {
-                    Label("Copy SQL V4.0 (5 bảng & 7 FK)", systemImage: "doc.plaintext")
+                    Label("Copy SQL V4.0 (6 bảng & 10 FK)", systemImage: "doc.plaintext")
                 }
             }
         }
@@ -753,7 +762,7 @@ private struct SupabaseSQLSheet: View {
     @State private var copied = false
 
     private let sqlText = """
-    -- BHX Shipper iOS V4.0 — 5 Bảng & 7 Khóa ngoại
+    -- BHX Shipper iOS V4.0 — 6 Bảng & 10 Khóa ngoại
     create table if not exists public.cashiers (
       id text primary key,
       name text not null unique,
@@ -877,11 +886,33 @@ private struct SupabaseSQLSheet: View {
     create index if not exists idx_orders_handover_batch_id on public.orders(handover_batch_id);
     create index if not exists idx_orders_cashier_id on public.orders(cashier_id);
 
+    create table if not exists public.customer_promises (
+      id text primary key,
+      customer_id text references public.customers(id) on delete cascade,
+      customer_phone text references public.customers(phone) on update cascade on delete set null,
+      order_id text references public.orders(id) on delete set null,
+      kind text not null default 'HEN_CO_HANG',
+      item_name text not null default '',
+      customer_name_snapshot text not null default '',
+      note text not null default '',
+      due_date timestamptz,
+      is_completed boolean not null default false,
+      completed_at timestamptz,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    );
+
+    create index if not exists idx_customer_promises_customer_id on public.customer_promises(customer_id);
+    create index if not exists idx_customer_promises_customer_phone on public.customer_promises(customer_phone);
+    create index if not exists idx_customer_promises_order_id on public.customer_promises(order_id);
+    create index if not exists idx_customer_promises_completed on public.customer_promises(is_completed);
+
     alter table public.cashiers disable row level security;
     alter table public.customers disable row level security;
     alter table public.customer_photos disable row level security;
     alter table public.handover_batches disable row level security;
     alter table public.orders disable row level security;
+    alter table public.customer_promises disable row level security;
 
     insert into storage.buckets (id, name, public)
     values ('receipts', 'receipts', true), ('house-photos', 'house-photos', true), ('collages', 'collages', true)

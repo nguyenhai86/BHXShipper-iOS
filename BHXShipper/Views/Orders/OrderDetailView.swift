@@ -12,6 +12,8 @@ struct OrderDetailView: View {
     @State private var showHandoverSheet = false
     @State private var showEditSheet = false
     @State private var showCreateCustomerSheet = false
+    @State private var showAddPromiseSheet = false
+    @State private var editingPromise: CustomerPromise? = nil
     @State private var showCancelAlert = false
     @State private var cancelReason = ""
     @State private var showDeleteConfirm = false
@@ -40,6 +42,7 @@ struct OrderDetailView: View {
     private func orderContent(_ order: Order) -> some View {
         let linkedCustomer = store.customer(forOrder: order)
         let linkedBatch = store.batch(forId: order.handoverBatchId)
+        let orderPromises = store.promises(for: order)
         let localReceipt = ImageStorageService.shared.loadImage(relativePath: order.localImagePath)
         let receiptImage = localReceipt ?? cloudReceiptImage
         let batchImage = ImageStorageService.shared.loadImage(relativePath: order.originalBatchImagePath)
@@ -169,6 +172,75 @@ struct OrderDetailView: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                // 3.6. Nợ hàng / Hẹn hàng gắn trực tiếp với đơn này (FK10 `order_id`)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "shippingbox.fill")
+                            .font(.subheadline)
+                            .foregroundColor(.purple)
+                        Text(orderPromises.isEmpty ? "Nợ / Hẹn hàng" : "Nợ / Hẹn hàng (\(orderPromises.filter { $0.isOpen }.count))")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(orderPromises.isEmpty ? .secondary : .primary)
+                        Spacer()
+                        Button {
+                            showAddPromiseSheet = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .bold))
+                                .frame(width: 28, height: 28)
+                                .background(Color.purple.opacity(0.14))
+                                .foregroundColor(.purple)
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Thêm nợ / hẹn hàng")
+                    }
+
+                    if !orderPromises.isEmpty {
+                        ForEach(orderPromises) { p in
+                            HStack(spacing: 8) {
+                                Image(systemName: p.isCompleted ? "checkmark.circle.fill" : p.kind.iconName)
+                                    .font(.caption)
+                                    .foregroundColor(p.isCompleted ? .green : p.kind.color)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(p.itemName)
+                                        .font(.caption.weight(.bold))
+                                        .strikethrough(p.isCompleted, color: .secondary)
+                                        .foregroundColor(p.isCompleted ? .secondary : .primary)
+                                    if !p.note.isEmpty {
+                                        Text(p.note)
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    editingPromise = p
+                                }
+                                Spacer()
+                                CircleIconButton(
+                                    systemName: p.isCompleted ? "arrow.uturn.backward" : "checkmark",
+                                    tint: p.isCompleted ? .orange : .green,
+                                    size: 26,
+                                    accessibilityLabel: p.isCompleted ? "Mở lại" : "Đã xong"
+                                ) {
+                                    store.togglePromiseCompleted(p)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(orderPromises.contains(where: { $0.isOpen }) ? Color.purple.opacity(0.08) : Color(.secondarySystemGroupedBackground))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(orderPromises.contains(where: { $0.isOpen }) ? Color.purple.opacity(0.3) : Color.clear, lineWidth: 1)
+                )
+                .cornerRadius(12)
 
                 // 4. Thẻ thông tin chính (Tên khách hàng trên cùng, KHÔNG hiện Cloud)
                 VStack(alignment: .leading, spacing: 9) {
@@ -383,6 +455,12 @@ struct OrderDetailView: View {
                         Label("Sửa đơn", systemImage: "pencil")
                     }
 
+                    Button {
+                        showAddPromiseSheet = true
+                    } label: {
+                        Label("Ghi nợ / hẹn hàng", systemImage: "shippingbox.fill")
+                    }
+
                     if let img = receiptImage {
                         Button {
                             reScanWithGemini(order: order, image: img)
@@ -425,6 +503,12 @@ struct OrderDetailView: View {
         }
         .sheet(isPresented: $showEditSheet) {
             OrderEditSheet(order: order)
+        }
+        .sheet(isPresented: $showAddPromiseSheet) {
+            PromiseFormSheet(prefillCustomer: linkedCustomer, prefillOrder: order)
+        }
+        .sheet(item: $editingPromise) { promise in
+            PromiseFormSheet(existingPromise: promise)
         }
         .sheet(isPresented: $showCreateCustomerSheet) {
             let prefill = Customer(
