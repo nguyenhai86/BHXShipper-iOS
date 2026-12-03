@@ -74,7 +74,7 @@ private struct BHXWidgetEntryView: View {
             lockScreenCircularView
                 .widgetURL(WidgetDeepLink.dashboard.url)
                 .bhxWidgetBackground(isAccessory: true) { Color.clear }
-        @unknown default:
+        default:
             smallWidgetView
                 .widgetURL(WidgetDeepLink.dashboard.url)
                 .bhxWidgetBackground { smallGradientBackground }

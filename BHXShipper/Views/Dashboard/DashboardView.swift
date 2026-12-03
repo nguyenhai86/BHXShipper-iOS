@@ -617,7 +617,7 @@ struct DashboardView: View {
 
 // MARK: - Danh sách toàn bộ đơn khách chưa trả (hôm trước + hôm nay) với nút 1 chạm Đã thu / Gọi / Zalo
 
-private struct UnpaidCustomerOrdersSheet: View {
+struct UnpaidCustomerOrdersSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
