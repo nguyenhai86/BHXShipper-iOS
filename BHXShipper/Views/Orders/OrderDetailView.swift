@@ -138,6 +138,38 @@ struct OrderDetailView: View {
                     .tint(.purple)
                 }
 
+                // 3.5. Kiểm soát khách hàng đã trả tiền cho shipper hay chưa (độc lập với việc đã ứng nộp shop)
+                if order.status != .cancelled && (order.collectAmount > 0 || order.totalAmount > 0) {
+                    Button {
+                        store.toggleOrderCustomerPaid(order)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: order.customerPaid ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                .font(.subheadline.weight(.bold))
+                            Text(order.customerPaid ? "Khách đã trả tiền" : "Khách chưa trả tiền")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text(order.customerPaid ? "Đánh dấu nợ" : "Đã thu")
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(order.customerPaid ? Color(.tertiarySystemFill) : Color.green)
+                                .foregroundColor(order.customerPaid ? .secondary : .white)
+                                .clipShape(Capsule())
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(order.customerPaid ? Color(.secondarySystemGroupedBackground) : Color.red.opacity(0.1))
+                        .foregroundColor(order.customerPaid ? .green : .red)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(order.customerPaid ? Color.clear : Color.red.opacity(0.35), lineWidth: 1)
+                        )
+                        .cornerRadius(12)
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 // 4. Thẻ thông tin chính (Tên khách hàng trên cùng, KHÔNG hiện Cloud)
                 VStack(alignment: .leading, spacing: 9) {
                     let topName = linkedCustomer?.name.isEmpty == false ? linkedCustomer!.name : order.customerNameHint
@@ -673,6 +705,7 @@ private struct OrderEditSheet: View {
                     Picker("Trạng thái", selection: $order.status) {
                         ForEach(OrderStatus.allCases) { s in Text(s.displayName).tag(s) }
                     }
+                    Toggle("Khách đã trả tiền", isOn: $order.customerPaid)
                     DatePicker("Thời gian", selection: $order.deliveryTime)
                         .environment(\.locale, Locale(identifier: "vi_VN"))
                 }

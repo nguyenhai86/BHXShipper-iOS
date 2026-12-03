@@ -1,10 +1,18 @@
 -- =====================================================================
--- BHX Shipper iOS V4.0 — Supabase Relational Schema (5 Bảng & 7 Khóa ngoại)
--- Hướng dẫn: Mở Supabase Dashboard -> SQL Editor -> Dán toàn bộ và bấm Run
+-- BƯỚC 1: XÓA SẠCH 5 BẢNG CŨ (Con -> Cha)
+-- =====================================================================
+drop table if exists public.orders cascade;
+drop table if exists public.handover_batches cascade;
+drop table if exists public.customer_photos cascade;
+drop table if exists public.customers cascade;
+drop table if exists public.cashiers cascade;
+
+-- =====================================================================
+-- BƯỚC 2: KHỞI TẠO LẠI TOÀN BỘ DATABASE BHX SHIPPER V4.0 (5 Bảng & 7 FK)
 -- =====================================================================
 
 -- 1. Bảng Thu ngân / Két tiền (cashiers)
-create table if not exists public.cashiers (
+create table public.cashiers (
   id text primary key,
   name text not null unique,
   is_safe_deposit boolean not null default false,
@@ -13,11 +21,10 @@ create table if not exists public.cashiers (
 );
 
 insert into public.cashiers (id, name, is_safe_deposit)
-values ('cashier_safe_deposit', 'Đưa két', true)
-on conflict (id) do nothing;
+values ('cashier_safe_deposit', 'Đưa két', true);
 
 -- 2. Bảng Khách hàng (customers — 1 SĐT = 1 Khách hàng duy nhất)
-create table if not exists public.customers (
+create table public.customers (
   id text primary key,
   name text not null default '',
   phone text unique,
@@ -38,20 +45,13 @@ create table if not exists public.customers (
   updated_at timestamptz not null default now()
 );
 
--- Migration an toàn cho bảng customers từ bản cũ
-alter table public.customers add column if not exists has_no_zalo boolean not null default false;
-alter table public.customers add column if not exists loyalty_barcode text not null default '';
-alter table public.customers add column if not exists loyalty_barcode_format text not null default 'CODE128';
-alter table public.customers alter column phone drop not null;
-alter table public.customers alter column phone drop default;
-update public.customers set phone = null where phone = '';
-
-create index if not exists idx_customers_phone on public.customers(phone);
-create unique index if not exists idx_customers_phone_unique on public.customers(phone) where phone is not null and phone <> '';
-create index if not exists idx_customers_severity on public.customers(severity);
+create index idx_customers_phone on public.customers(phone);
+create unique index idx_customers_phone_unique
+  on public.customers(phone) where phone is not null and phone <> '';
+create index idx_customers_severity on public.customers(severity);
 
 -- 3. Bảng Ảnh nhà khách hàng (customer_photos — FK2 customer_id, FK3 customer_phone)
-create table if not exists public.customer_photos (
+create table public.customer_photos (
   id text primary key,
   customer_id text not null references public.customers(id) on delete cascade,
   customer_phone text references public.customers(phone) on update cascade on delete set null,
@@ -61,11 +61,11 @@ create table if not exists public.customer_photos (
   updated_at timestamptz not null default now()
 );
 
-create index if not exists idx_customer_photos_customer_id on public.customer_photos(customer_id);
-create index if not exists idx_customer_photos_customer_phone on public.customer_photos(customer_phone);
+create index idx_customer_photos_customer_id on public.customer_photos(customer_id);
+create index idx_customer_photos_customer_phone on public.customer_photos(customer_phone);
 
 -- 4. Bảng Đợt nộp tiền / Đưa két (handover_batches — FK1 cashier_id)
-create table if not exists public.handover_batches (
+create table public.handover_batches (
   id text primary key,
   cashier_id text not null references public.cashiers(id) on update cascade on delete restrict,
   cashier_name text not null default '',
@@ -78,11 +78,11 @@ create table if not exists public.handover_batches (
   updated_at timestamptz not null default now()
 );
 
-create index if not exists idx_handover_batches_cashier_id on public.handover_batches(cashier_id);
-create index if not exists idx_handover_batches_time on public.handover_batches(handover_time desc);
+create index idx_handover_batches_cashier_id on public.handover_batches(cashier_id);
+create index idx_handover_batches_time on public.handover_batches(handover_time desc);
 
 -- 5. Bảng Đơn hàng (orders — FK4 customer_phone, FK5 customer_id, FK6 handover_batch_id, FK7 cashier_id)
-create table if not exists public.orders (
+create table public.orders (
   id text primary key,
   customer_id text references public.customers(id) on delete set null,
   customer_phone text references public.customers(phone) on update cascade on delete set null,
@@ -113,32 +113,29 @@ create table if not exists public.orders (
   ocr_status text not null default 'DONE',
   note text not null default '',
   staff_code text not null default '',
+  customer_paid boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
--- Migration bổ sung 3 cột khóa ngoại mới cho bảng orders từ bản cũ
-alter table public.orders add column if not exists customer_phone text references public.customers(phone) on update cascade on delete set null;
-alter table public.orders add column if not exists handover_batch_id text references public.handover_batches(id) on delete set null;
-alter table public.orders add column if not exists cashier_id text references public.cashiers(id) on update cascade on delete set null;
+create index idx_orders_delivery_time on public.orders(delivery_time desc);
+create index idx_orders_invoice_code on public.orders(invoice_code);
+create unique index idx_orders_invoice_code_unique
+  on public.orders(invoice_code) where invoice_code <> '';
+create index idx_orders_delivery_code on public.orders(delivery_code);
+create index idx_orders_customer_id on public.orders(customer_id);
+create index idx_orders_customer_phone on public.orders(customer_phone);
+create index idx_orders_handover_batch_id on public.orders(handover_batch_id);
+create index idx_orders_cashier_id on public.orders(cashier_id);
 
-create index if not exists idx_orders_delivery_time on public.orders(delivery_time desc);
-create index if not exists idx_orders_invoice_code on public.orders(invoice_code);
-create unique index if not exists idx_orders_invoice_code_unique on public.orders(invoice_code) where invoice_code <> '';
-create index if not exists idx_orders_delivery_code on public.orders(delivery_code);
-create index if not exists idx_orders_customer_id on public.orders(customer_id);
-create index if not exists idx_orders_customer_phone on public.orders(customer_phone);
-create index if not exists idx_orders_handover_batch_id on public.orders(handover_batch_id);
-create index if not exists idx_orders_cashier_id on public.orders(cashier_id);
-
--- Tắt RLS trên cả 5 bảng cá nhân để đồng bộ trực tiếp bằng Publishable Key
+-- Tắt RLS trên cả 5 bảng cá nhân
 alter table public.cashiers disable row level security;
 alter table public.customers disable row level security;
 alter table public.customer_photos disable row level security;
 alter table public.handover_batches disable row level security;
 alter table public.orders disable row level security;
 
--- Tạo 3 Storage Bucket (hóa đơn, ảnh nhà khách, ảnh ghép đợt nộp)
+-- Đảm bảo 3 Storage Bucket + Policy đọc/ghi ảnh
 insert into storage.buckets (id, name, public)
 values
   ('receipts', 'receipts', true),

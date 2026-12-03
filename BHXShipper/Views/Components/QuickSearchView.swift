@@ -70,6 +70,8 @@ struct QuickSearchView: View {
 
         if quickFilter == "today" {
             list = list.filter { Calendar.current.isDateInToday($0.deliveryTime) }
+        } else if quickFilter == "debt" {
+            list = list.filter { $0.isCustomerOwing }
         } else if quickFilter == "pending" {
             list = list.filter { $0.needsCashHandover }
         } else if quickFilter == "ck" {
@@ -151,6 +153,7 @@ struct QuickSearchView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
+                        quickChip("Khách nợ", icon: "exclamationmark.circle.fill", id: "debt", color: .red)
                         quickChip("Đỏ", icon: "exclamationmark.triangle.fill", id: "red", color: .red)
                         quickChip("Chú ý", icon: "exclamationmark.circle.fill", id: "amber", color: .orange)
                         quickChip("Nhà", icon: "house.fill", id: "house", color: .green)

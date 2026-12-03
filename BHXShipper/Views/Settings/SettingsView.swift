@@ -12,6 +12,23 @@ struct SettingsView: View {
     @State private var showCleanupConfirm = false
     @State private var storageRefreshTick: Int = 0
     @State private var exportFileURL: URL? = nil
+    @State private var isSendingTestNotif = false
+
+    private var reminderTimeBinding: Binding<Date> {
+        Binding(
+            get: {
+                var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+                comps.hour = draftSettings.debtReminderHour
+                comps.minute = draftSettings.debtReminderMinute
+                return Calendar.current.date(from: comps) ?? Date()
+            },
+            set: { newDate in
+                let comps = Calendar.current.dateComponents([.hour, .minute], from: newDate)
+                draftSettings.debtReminderHour = comps.hour ?? 21
+                draftSettings.debtReminderMinute = comps.minute ?? 0
+            }
+        )
+    }
 
     var body: some View {
         NavigationStack {
@@ -30,6 +47,61 @@ struct SettingsView: View {
                             Text(activeCount > 0 ? "\(activeCount) Key" : "Chưa có")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(activeCount > 0 ? .green : .orange)
+                        }
+                    }
+                }
+
+                // 1.5. Thông báo nhắc thu tiền khách chưa trả (hằng ngày trên iPhone)
+                Section("Nhắc thu tiền") {
+                    Toggle(isOn: $draftSettings.debtReminderEnabled) {
+                        Label("Nhắc khách chưa trả", systemImage: "bell.badge.fill")
+                    }
+                    .onChange(of: draftSettings.debtReminderEnabled) { enabled in
+                        if enabled {
+                            Task {
+                                let ok = await DebtReminderNotificationService.shared.requestAuthorization()
+                                if !ok {
+                                    store.showToast("Hãy bật quyền Thông báo trong Cài đặt iPhone")
+                                }
+                            }
+                        }
+                    }
+
+                    if draftSettings.debtReminderEnabled {
+                        DatePicker(
+                            "Giờ nhắc mỗi ngày",
+                            selection: reminderTimeBinding,
+                            displayedComponents: .hourAndMinute
+                        )
+                        .environment(\.locale, Locale(identifier: "vi_VN"))
+
+                        HStack {
+                            let debtCount = store.unpaidCustomerOrders.count
+                            Text(debtCount > 0 ? "Đang nợ: \(debtCount) đơn (\(store.totalCustomerOwedAmount.vndFormatted))" : "Hiện không có khách nợ")
+                                .font(.caption)
+                                .foregroundColor(debtCount > 0 ? .red : .secondary)
+                            Spacer()
+                            Button {
+                                isSendingTestNotif = true
+                                Task {
+                                    let sent = await DebtReminderNotificationService.shared.sendTestNotification(
+                                        orders: store.orders,
+                                        settings: draftSettings
+                                    )
+                                    isSendingTestNotif = false
+                                    store.showToast(sent ? "Sẽ báo sau 3 giây!" : "Chưa cấp quyền Thông báo iPhone")
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if isSendingTestNotif { ProgressView().scaleEffect(0.75) }
+                                    Image(systemName: "paperplane.fill")
+                                    Text("Thử 3s")
+                                }
+                                .font(.caption.weight(.bold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isSendingTestNotif)
                         }
                     }
                 }
@@ -786,6 +858,7 @@ private struct SupabaseSQLSheet: View {
       ocr_status text not null default 'DONE',
       note text not null default '',
       staff_code text not null default '',
+      customer_paid boolean not null default true,
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
     );
@@ -793,6 +866,7 @@ private struct SupabaseSQLSheet: View {
     alter table public.orders add column if not exists customer_phone text references public.customers(phone) on update cascade on delete set null;
     alter table public.orders add column if not exists handover_batch_id text references public.handover_batches(id) on delete set null;
     alter table public.orders add column if not exists cashier_id text references public.cashiers(id) on update cascade on delete set null;
+    alter table public.orders add column if not exists customer_paid boolean not null default true;
 
     create index if not exists idx_orders_delivery_time on public.orders(delivery_time desc);
     create index if not exists idx_orders_invoice_code on public.orders(invoice_code);

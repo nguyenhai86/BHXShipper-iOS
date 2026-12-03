@@ -26,6 +26,7 @@ struct OrdersListView: View {
 
     @State private var searchText: String = ""
     @State private var filterStatus: OrderStatus? = nil
+    @State private var filterOnlyUnpaidByCustomer: Bool = false
     @State private var filterOrderType: OrderType? = nil
     @State private var filterPayment: PaymentMethod? = nil
 
@@ -53,6 +54,7 @@ struct OrdersListView: View {
         let cal = Calendar.current
 
         return store.orders.filter { order in
+            if filterOnlyUnpaidByCustomer && !order.isCustomerOwing { return false }
             if let st = filterStatus, order.status != st { return false }
             if let ot = filterOrderType, order.orderType != ot { return false }
             if let pm = filterPayment, order.paymentMethod != pm { return false }
@@ -129,11 +131,32 @@ struct OrdersListView: View {
                 // Status chips (Icon-first)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        statusChip("Tất cả (\(store.orders.count))", icon: nil, active: filterStatus == nil) {
+                        statusChip("Tất cả (\(store.orders.count))", icon: nil, active: filterStatus == nil && !filterOnlyUnpaidByCustomer) {
                             filterStatus = nil
+                            filterOnlyUnpaidByCustomer = false
                         }
+                        let unpaidCount = store.unpaidCustomerOrders.count
+                        Button {
+                            filterOnlyUnpaidByCustomer.toggle()
+                            if filterOnlyUnpaidByCustomer { filterStatus = nil }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "exclamationmark.circle.fill")
+                                    .font(.caption2)
+                                Text(unpaidCount > 0 ? "Khách nợ (\(unpaidCount))" : "Khách nợ")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(filterOnlyUnpaidByCustomer ? Color.red : (unpaidCount > 0 ? Color.red.opacity(0.14) : Color(.secondarySystemBackground)))
+                            .foregroundColor(filterOnlyUnpaidByCustomer ? .white : (unpaidCount > 0 ? .red : .primary))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
                         ForEach(quickStatuses) { st in
-                            statusChip(st.displayName, icon: st.iconName, active: filterStatus == st) {
+                            statusChip(st.displayName, icon: st.iconName, active: filterStatus == st && !filterOnlyUnpaidByCustomer) {
+                                filterOnlyUnpaidByCustomer = false
                                 filterStatus = (filterStatus == st) ? nil : st
                             }
                         }
@@ -256,6 +279,16 @@ struct OrdersListView: View {
                                     }
                                 }
                                 .contextMenu {
+                                    if order.status != .cancelled && (order.collectAmount > 0 || order.totalAmount > 0) {
+                                        Button {
+                                            store.toggleOrderCustomerPaid(order)
+                                        } label: {
+                                            Label(
+                                                order.customerPaid ? "Đánh dấu khách chưa trả" : "Khách đã trả tiền",
+                                                systemImage: order.customerPaid ? "exclamationmark.circle" : "checkmark.circle.fill"
+                                            )
+                                        }
+                                    }
                                     if !order.invoiceCode.isEmpty {
                                         Button {
                                             UIPasteboard.general.string = order.invoiceCode
@@ -530,6 +563,18 @@ struct OrderRowCard: View {
                             .font(.caption2.weight(.medium))
                             .foregroundColor(.green)
                             .lineLimit(1)
+                    }
+                    if order.isCustomerOwing {
+                        HStack(spacing: 2) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                            Text("Khách nợ")
+                        }
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.red.opacity(0.14))
+                        .foregroundColor(.red)
+                        .clipShape(Capsule())
                     }
                     Spacer()
                 }

@@ -124,6 +124,15 @@ final class SupabaseSyncService {
             }
         }
 
+        // Cache đọc nhanh bảng Cha cục bộ để tự động phục hồi (self-heal) nếu Supabase vừa reset / thiếu bản ghi Cha (lỗi FK 23503)
+        let allLocalCashiers = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCashiers().map { ($0.id, $0) })
+        let allLocalCustomersById = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCustomers().map { ($0.id, $0) })
+        let allLocalCustomersByPhone = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCustomers().compactMap { c -> (String, Customer)? in
+            let p = c.normalizedPhone
+            return p.isEmpty ? nil : (p, c)
+        })
+        let allLocalBatches = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllHandoverBatches().map { ($0.id, $0) })
+
         // BƯỚC 4: Đẩy `customer_photos` (+ upload ảnh nhà vào bucket `house-photos`)
         for var photo in DatabaseManager.shared.fetchPendingSyncCustomerPhotos() {
             do {
@@ -140,7 +149,16 @@ final class SupabaseSyncService {
                         apiKey: apiKey
                     )
                 }
-                try await upsertCustomerPhotoRow(photo, baseURL: baseURL, apiKey: apiKey)
+                do {
+                    try await upsertCustomerPhotoRow(photo, baseURL: baseURL, apiKey: apiKey)
+                } catch {
+                    if isForeignKeyViolation(error), let parentCust = allLocalCustomersById[photo.customerId] {
+                        try await upsertCustomerRow(parentCust, baseURL: baseURL, apiKey: apiKey)
+                        try await upsertCustomerPhotoRow(photo, baseURL: baseURL, apiKey: apiKey)
+                    } else {
+                        throw error
+                    }
+                }
                 photo.syncStatus = .synced
                 DatabaseManager.shared.upsertCustomerPhoto(photo)
                 summary.syncedCustomerPhotos += 1
@@ -152,7 +170,7 @@ final class SupabaseSyncService {
             }
         }
 
-        // BƯỚC 5: Đẩy `handover_batches` (+ upload ảnh ghép vào bucket `collages` nếu có)
+        // BƯỚC 5: Đẩy `handover_batches` (+ upload ảnh ghép vào bucket `collages` — không chặn lưu bản ghi đợt nộp nếu ảnh ghép lỗi)
         for var batch in DatabaseManager.shared.fetchPendingSyncHandoverBatches() {
             do {
                 if let localPath = batch.collageLocalPath,
@@ -160,15 +178,26 @@ final class SupabaseSyncService {
                    let data = ImageStorageService.shared.loadJPEGData(relativePath: localPath) {
                     let fileName = URL(fileURLWithPath: localPath).lastPathComponent
                     let remotePath = "\(batch.id)/\(fileName)"
-                    batch.collageCloudUrl = try await uploadImage(
+                    if let uploaded = try? await uploadImage(
                         data: data,
                         bucket: "collages",
                         remotePath: remotePath,
                         baseURL: baseURL,
                         apiKey: apiKey
-                    )
+                    ) {
+                        batch.collageCloudUrl = uploaded
+                    }
                 }
-                try await upsertHandoverBatchRow(batch, baseURL: baseURL, apiKey: apiKey)
+                do {
+                    try await upsertHandoverBatchRow(batch, baseURL: baseURL, apiKey: apiKey)
+                } catch {
+                    if isForeignKeyViolation(error), let parentCashier = allLocalCashiers[batch.cashierId] {
+                        try await upsertCashierRow(parentCashier, baseURL: baseURL, apiKey: apiKey)
+                        try await upsertHandoverBatchRow(batch, baseURL: baseURL, apiKey: apiKey)
+                    } else {
+                        throw error
+                    }
+                }
                 batch.syncStatus = .synced
                 DatabaseManager.shared.upsertHandoverBatch(batch)
                 summary.syncedBatches += 1
@@ -180,7 +209,7 @@ final class SupabaseSyncService {
             }
         }
 
-        // BƯỚC 6: Đẩy `orders` (+ upload ảnh hóa đơn vào bucket `receipts`)
+        // BƯỚC 6: Đẩy `orders` (+ tự động đẩy bù bản ghi Cha nếu gặp lỗi FK 23503 do Supabase vừa reset!)
         for var order in DatabaseManager.shared.fetchPendingSyncOrders() {
             do {
                 if let localPath = order.localImagePath,
@@ -196,7 +225,30 @@ final class SupabaseSyncService {
                         apiKey: apiKey
                     )
                 }
-                try await upsertOrderRow(order, baseURL: baseURL, apiKey: apiKey)
+                do {
+                    try await upsertOrderRow(order, baseURL: baseURL, apiKey: apiKey)
+                } catch {
+                    if isForeignKeyViolation(error) {
+                        // Tự đẩy bù đầy đủ Cha (Cashier -> Customer -> HandoverBatch) theo đúng thứ tự FK rồi thử lại ngay!
+                        if let cid = order.cashierId, let c = allLocalCashiers[cid] {
+                            try? await upsertCashierRow(c, baseURL: baseURL, apiKey: apiKey)
+                        }
+                        if let bid = order.handoverBatchId, let b = allLocalBatches[bid] {
+                            if let bc = allLocalCashiers[b.cashierId] {
+                                try? await upsertCashierRow(bc, baseURL: baseURL, apiKey: apiKey)
+                            }
+                            try? await upsertHandoverBatchRow(b, baseURL: baseURL, apiKey: apiKey)
+                        }
+                        if let custId = order.customerId, let cust = allLocalCustomersById[custId] {
+                            try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
+                        } else if let fkPhone = order.customerPhone?.normalizedVNPhone, let cust = allLocalCustomersByPhone[fkPhone] {
+                            try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
+                        }
+                        try await upsertOrderRow(order, baseURL: baseURL, apiKey: apiKey)
+                    } else {
+                        throw error
+                    }
+                }
                 order.syncStatus = .synced
                 DatabaseManager.shared.upsertOrder(order)
                 summary.syncedOrders += 1
@@ -209,6 +261,12 @@ final class SupabaseSyncService {
         }
 
         return summary
+    }
+
+    /// Nhận diện lỗi vi phạm Khóa ngoại từ PostgreSQL/PostgREST (HTTP 409 / code 23503)
+    private func isForeignKeyViolation(_ error: Error) -> Bool {
+        let msg = error.localizedDescription
+        return msg.contains("23503") || msg.contains("409") || msg.localizedCaseInsensitiveContains("foreign key")
     }
 
     // MARK: - 2. TEST CONNECTION
@@ -447,6 +505,7 @@ final class SupabaseSyncService {
             "ocr_status": o.ocrStatus.rawValue,
             "note": o.note,
             "staff_code": o.staffCode,
+            "customer_paid": o.customerPaid,
             "created_at": o.createdAt.iso8601String,
             "updated_at": o.updatedAt.iso8601String
         ]
@@ -665,6 +724,7 @@ final class SupabaseSyncService {
             syncStatus: .synced,
             note: row["note"] as? String ?? "",
             staffCode: row["staff_code"] as? String ?? "",
+            customerPaid: row["customer_paid"] as? Bool ?? true,
             createdAt: parseSupabaseISO8601(row["created_at"]) ?? Date(),
             updatedAt: parseSupabaseISO8601(row["updated_at"]) ?? Date()
         )

@@ -8,6 +8,8 @@ struct BHXShipperApp: App {
     init() {
         // Đăng ký BGProcessingTask để đồng bộ Cloud chạy ngầm vào ban khuya
         BackgroundSyncManager.shared.registerBackgroundTasks()
+        // Đăng ký delegate thông báo nhắc thu tiền khách chưa trả
+        DebtReminderNotificationService.shared.configureDelegate()
     }
 
     var body: some Scene {
@@ -18,6 +20,7 @@ struct BHXShipperApp: App {
                 .onChange(of: scenePhase) { newPhase in
                     switch newPhase {
                     case .active:
+                        store.refreshDebtReminderNotification()
                         store.triggerIdleWiFiSyncIfEligible()
                     case .background:
                         BackgroundSyncManager.shared.scheduleNightSync(settings: store.settings)

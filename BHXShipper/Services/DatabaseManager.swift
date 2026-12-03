@@ -175,6 +175,7 @@ final class DatabaseManager {
             sync_status TEXT NOT NULL DEFAULT 'PENDING',
             note TEXT NOT NULL DEFAULT '',
             staff_code TEXT NOT NULL DEFAULT '',
+            customer_paid INTEGER NOT NULL DEFAULT 1,
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
         );
@@ -211,6 +212,9 @@ final class DatabaseManager {
         // -> Tự động rebuild bảng `customers` & `orders` sang chuẩn V4 giữ nguyên 100% dữ liệu cũ!
         rebuildLegacyCustomersTableIfNeeded()
         rebuildLegacyOrdersTableIfNeeded()
+
+        // Bổ sung cột mới `customer_paid` (mặc định 1 = khách đã trả) cho máy đã cài V4 trước đó
+        execSilent("ALTER TABLE orders ADD COLUMN customer_paid INTEGER NOT NULL DEFAULT 1;")
 
         // Chuẩn hóa phone rỗng -> NULL (an toàn tuyệt đối sau khi đã có `phone TEXT UNIQUE` nullable)
         execSilent("UPDATE customers SET phone = NULL WHERE phone = '';")
@@ -392,6 +396,7 @@ final class DatabaseManager {
         execSilent("ALTER TABLE orders ADD COLUMN customer_phone TEXT;")
         execSilent("ALTER TABLE orders ADD COLUMN handover_batch_id TEXT;")
         execSilent("ALTER TABLE orders ADD COLUMN cashier_id TEXT;")
+        execSilent("ALTER TABLE orders ADD COLUMN customer_paid INTEGER NOT NULL DEFAULT 1;")
 
         execSilent("DROP TABLE IF EXISTS orders_v4;")
         exec("""
@@ -429,6 +434,7 @@ final class DatabaseManager {
             sync_status TEXT NOT NULL DEFAULT 'PENDING',
             note TEXT NOT NULL DEFAULT '',
             staff_code TEXT NOT NULL DEFAULT '',
+            customer_paid INTEGER NOT NULL DEFAULT 1,
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
         );
@@ -444,7 +450,7 @@ final class DatabaseManager {
             receiver_name, receiver_phone, delivery_address,
             cashier_name, handover_time,
             local_image_path, cloud_image_url, original_batch_image_path,
-            ocr_status, sync_status, note, staff_code, created_at, updated_at
+            ocr_status, sync_status, note, staff_code, customer_paid, created_at, updated_at
         )
         SELECT
             id,
@@ -481,6 +487,7 @@ final class DatabaseManager {
             IFNULL(sync_status, 'PENDING'),
             IFNULL(note, ''),
             IFNULL(staff_code, ''),
+            IFNULL(customer_paid, 1),
             created_at,
             updated_at
         FROM orders;
@@ -1191,7 +1198,7 @@ final class DatabaseManager {
                receiver_name, receiver_phone, delivery_address,
                cashier_name, handover_time,
                local_image_path, cloud_image_url, original_batch_image_path,
-               ocr_status, sync_status, note, staff_code, created_at, updated_at
+               ocr_status, sync_status, note, staff_code, customer_paid, created_at, updated_at
         FROM orders
         ORDER BY delivery_time DESC, created_at DESC;
         """
@@ -1225,8 +1232,8 @@ final class DatabaseManager {
             receiver_name, receiver_phone, delivery_address,
             cashier_name, handover_time,
             local_image_path, cloud_image_url, original_batch_image_path,
-            ocr_status, sync_status, note, staff_code, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ocr_status, sync_status, note, staff_code, customer_paid, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             customer_id = excluded.customer_id,
             customer_phone = excluded.customer_phone,
@@ -1260,6 +1267,7 @@ final class DatabaseManager {
             sync_status = excluded.sync_status,
             note = excluded.note,
             staff_code = excluded.staff_code,
+            customer_paid = excluded.customer_paid,
             updated_at = excluded.updated_at;
         """
 
@@ -1303,8 +1311,9 @@ final class DatabaseManager {
             bindText(stmt, 31, order.syncStatus.rawValue)
             bindText(stmt, 32, order.note)
             bindText(stmt, 33, order.staffCode)
-            sqlite3_bind_double(stmt, 34, order.createdAt.timeIntervalSince1970)
-            sqlite3_bind_double(stmt, 35, order.updatedAt.timeIntervalSince1970)
+            sqlite3_bind_int(stmt, 34, order.customerPaid ? 1 : 0)
+            sqlite3_bind_double(stmt, 35, order.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 36, order.updatedAt.timeIntervalSince1970)
             let rc = sqlite3_step(stmt)
             if rc != SQLITE_DONE {
                 let err = String(cString: sqlite3_errmsg(db))
@@ -1368,8 +1377,9 @@ final class DatabaseManager {
             syncStatus: SyncStatus(rawValue: columnString(stmt, 30)) ?? .pending,
             note: columnString(stmt, 31),
             staffCode: columnString(stmt, 32),
-            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 33)),
-            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 34))
+            customerPaid: sqlite3_column_int(stmt, 33) != 0,
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 34)),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 35))
         )
     }
 

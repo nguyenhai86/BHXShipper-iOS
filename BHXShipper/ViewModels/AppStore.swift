@@ -30,6 +30,8 @@ struct DraftScannedOrder: Identifiable {
     var deliveryAddress: String = ""
     var note: String = ""
     var staffCode: String = ""
+    /// Khách hàng đã trả tiền cho shipper chưa (mặc định true = đã trả)
+    var customerPaid: Bool = true
 
     /// Ảnh đã cắt + xoay thẳng đứng (cho hóa đơn giấy)
     var croppedImage: UIImage? = nil
@@ -140,6 +142,7 @@ final class AppStore: ObservableObject {
         handoverBatches = DatabaseManager.shared.fetchAllHandoverBatches()
         orders = DatabaseManager.shared.fetchAllOrders()
         pendingDeletionCount = DatabaseManager.shared.fetchPendingDeletions().count
+        refreshDebtReminderNotification()
     }
 
     func updateSettings(_ newSettings: AppSettings) {
@@ -149,11 +152,59 @@ final class AppStore: ObservableObject {
             settings.nightSyncHour != newSettings.nightSyncHour ||
             settings.nightSyncMinute != newSettings.nightSyncMinute ||
             settings.supabaseUrl != newSettings.supabaseUrl
+        let reminderChanged =
+            settings.debtReminderEnabled != newSettings.debtReminderEnabled ||
+            settings.debtReminderHour != newSettings.debtReminderHour ||
+            settings.debtReminderMinute != newSettings.debtReminderMinute
         settings = newSettings
         settings.save()
         if syncConfigChanged {
             BackgroundSyncManager.shared.scheduleNightSync(settings: settings)
         }
+        if reminderChanged {
+            refreshDebtReminderNotification()
+        }
+    }
+
+    // MARK: - Khách chưa trả tiền (Shipper ứng trước cho shop) & Nhắc iPhone hằng ngày
+
+    /// Toàn bộ đơn khách chưa trả tiền trên MỌI NGÀY (bao gồm cả hôm trước + hôm nay)
+    var unpaidCustomerOrders: [Order] {
+        orders
+            .filter { $0.isCustomerOwing }
+            .sorted { $0.deliveryTime < $1.deliveryTime }
+    }
+
+    var totalCustomerOwedAmount: Int {
+        unpaidCustomerOrders.reduce(0) { $0 + $1.customerOwedAmount }
+    }
+
+    var olderUnpaidCustomerOrdersCount: Int {
+        let cal = Calendar.current
+        return unpaidCustomerOrders.filter { !cal.isDateInToday($0.deliveryTime) }.count
+    }
+
+    func toggleOrderCustomerPaid(_ order: Order) {
+        var updated = order
+        updated.customerPaid.toggle()
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertOrder(updated)
+        reloadAll()
+        if updated.customerPaid {
+            showToast("Đã thu tiền khách")
+        } else {
+            let hhmm = String(format: "%02d:%02d", settings.debtReminderHour, settings.debtReminderMinute)
+            showToast(settings.debtReminderEnabled ? "Đánh dấu khách nợ • Nhắc lúc \(hhmm)" : "Đã đánh dấu khách chưa trả")
+        }
+    }
+
+    func refreshDebtReminderNotification() {
+        DebtReminderNotificationService.shared.rescheduleDailyReminder(
+            orders: orders,
+            customers: customers,
+            settings: settings
+        )
     }
 
     func showToast(_ message: String) {
@@ -1503,6 +1554,7 @@ final class AppStore: ObservableObject {
                     syncStatus: .pending,
                     note: draft.note,
                     staffCode: draft.staffCode,
+                    customerPaid: draft.customerPaid,
                     createdAt: Date(),
                     updatedAt: Date()
                 )

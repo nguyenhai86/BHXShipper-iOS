@@ -743,14 +743,31 @@ private struct CompactDraftOrderCard: View {
                         .foregroundColor(custHeader.isEmpty ? .primary : .secondary)
                         .textInputAutocapitalization(.characters)
 
-                    HStack(spacing: 6) {
-                        OrderStatusBadge(status: draft.status)
-                        if draft.totalAmount > 0 && draft.totalAmount != draft.collectAmount {
-                            Text("Tổng \(draft.totalAmount.vndFormatted)")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
+                        HStack(spacing: 6) {
+                            OrderStatusBadge(status: draft.status)
+                            if draft.sourceType == .receiptPhoto {
+                                Button {
+                                    draft.customerPaid.toggle()
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: draft.customerPaid ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                        Text(draft.customerPaid ? "Đã trả" : "Khách nợ")
+                                    }
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(draft.customerPaid ? Color.green.opacity(0.14) : Color.red.opacity(0.16))
+                                    .foregroundColor(draft.customerPaid ? .green : .red)
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if draft.totalAmount > 0 && draft.totalAmount != draft.collectAmount {
+                                Text("Tổng \(draft.totalAmount.vndFormatted)")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
                         }
-                    }
                 }
             }
 

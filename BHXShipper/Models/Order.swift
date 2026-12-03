@@ -189,6 +189,8 @@ struct Order: Identifiable, Codable, Equatable {
     var syncStatus: SyncStatus = .pending
     var note: String = ""
     var staffCode: String = ""
+    /// Khách hàng đã trả tiền cho shipper chưa (mặc định true = đã trả; false = khách nợ / shipper ứng tiền trước cho shop)
+    var customerPaid: Bool = true
 
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
@@ -228,5 +230,16 @@ struct Order: Identifiable, Codable, Equatable {
 
     var needsCashHandover: Bool {
         status == .pendingHandover && collectAmount > 0
+    }
+
+    /// Khách chưa trả tiền cho shipper (kể cả khi shipper đã ứng tiền đưa trước cho shop)
+    var isCustomerOwing: Bool {
+        !customerPaid && status != .cancelled && (collectAmount > 0 || totalAmount > 0)
+    }
+
+    /// Số tiền khách đang nợ shipper
+    var customerOwedAmount: Int {
+        guard isCustomerOwing else { return 0 }
+        return collectAmount > 0 ? collectAmount : totalAmount
     }
 }

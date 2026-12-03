@@ -12,6 +12,7 @@ struct DashboardView: View {
     @State private var quickSearchMode: QuickSearchMode = .all
     @State private var cashierCollageTarget: CashierBreakdownItem? = nil
     @State private var previewBatchCollage: (image: UIImage, title: String)? = nil
+    @State private var showUnpaidDebtSheet = false
 
     private var dayOrders: [Order] {
         store.orders(on: selectedDate)
@@ -60,6 +61,11 @@ struct DashboardView: View {
                     quickSearchRow
                     dateRow
                     heroCashCard
+
+                    if !store.unpaidCustomerOrders.isEmpty {
+                        unpaidCustomerDebtCard
+                    }
+
                     compactStatsStrip
 
                     if !dayBatches.isEmpty {
@@ -102,6 +108,9 @@ struct DashboardView: View {
             }
             .sheet(isPresented: $showQuickSearch) {
                 QuickSearchView(initialMode: quickSearchMode)
+            }
+            .sheet(isPresented: $showUnpaidDebtSheet) {
+                UnpaidCustomerOrdersSheet()
             }
             .sheet(isPresented: Binding(
                 get: { previewBatchCollage != nil },
@@ -276,6 +285,58 @@ struct DashboardView: View {
             )
         )
         .cornerRadius(16)
+    }
+
+    /// Cảnh báo gom toàn bộ đơn khách chưa trả tiền (cả hôm nay + những ngày hôm trước)
+    private var unpaidCustomerDebtCard: some View {
+        let count = store.unpaidCustomerOrders.count
+        let totalOwed = store.totalCustomerOwedAmount
+        let olderCount = store.olderUnpaidCustomerOrdersCount
+
+        return Button {
+            showUnpaidDebtSheet = true
+        } label: {
+            HStack(spacing: 10) {
+                ZStack {
+                    Color.red.opacity(0.14)
+                    Image(systemName: "bell.badge.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.red)
+                }
+                .frame(width: 38, height: 38)
+                .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text("Khách chưa trả (\(count))")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(.red)
+                        if olderCount > 0 {
+                            Text("• \(olderCount) cũ")
+                                .font(.caption2.weight(.bold))
+                                .foregroundColor(.orange)
+                        }
+                    }
+                    Text(totalOwed.vndFormatted)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.primary)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.secondary)
+            }
+            .padding(12)
+            .background(Color.red.opacity(0.08))
+            .overlay(
+                RoundedRectangle(cornerRadius: 13)
+                    .stroke(Color.red.opacity(0.32), lineWidth: 1)
+            )
+            .cornerRadius(13)
+        }
+        .buttonStyle(.plain)
     }
 
     private var compactStatsStrip: some View {
@@ -455,5 +516,135 @@ struct DashboardView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Danh sách toàn bộ đơn khách chưa trả (hôm trước + hôm nay) với nút 1 chạm Đã thu / Gọi / Zalo
+
+private struct UnpaidCustomerOrdersSheet: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                let unpaid = store.unpaidCustomerOrders
+                if unpaid.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 42))
+                            .foregroundColor(.green)
+                        Text("Đã thu đủ tiền khách!")
+                            .font(.headline)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List {
+                        Section {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(unpaid.count) đơn chưa thu")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                    Text(store.totalCustomerOwedAmount.vndFormatted)
+                                        .font(.title2.weight(.bold))
+                                        .foregroundColor(.red)
+                                }
+                                Spacer()
+                                if store.settings.debtReminderEnabled {
+                                    let hhmm = String(format: "%02d:%02d", store.settings.debtReminderHour, store.settings.debtReminderMinute)
+                                    Label(hhmm, systemImage: "bell.fill")
+                                        .font(.caption.weight(.bold))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(Color.red.opacity(0.12))
+                                        .foregroundColor(.red)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+
+                        Section("Danh sách (cũ → mới)") {
+                            ForEach(unpaid) { order in
+                                unpaidRow(order)
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                }
+            }
+            .navigationTitle("Khách chưa trả")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                }
+            }
+        }
+    }
+
+    private func unpaidRow(_ order: Order) -> some View {
+        let cust = store.customer(forOrder: order)
+        let title: String = {
+            if let n = cust?.name, !n.isEmpty { return n }
+            if !order.customerNameHint.isEmpty { return order.customerNameHint }
+            return order.invoiceCode.isEmpty ? "Đơn" : order.invoiceCode
+        }()
+        let phone = cust?.normalizedPhone.isEmpty == false ? cust!.normalizedPhone : order.customerPhoneHint
+        let dayTag: String = {
+            if Calendar.current.isDateInToday(order.deliveryTime) { return "Hôm nay" }
+            if Calendar.current.isDateInYesterday(order.deliveryTime) { return "Hôm qua" }
+            return order.deliveryTime.shortDateVN
+        }()
+        let isOlder = !Calendar.current.isDateInToday(order.deliveryTime)
+
+        return HStack(spacing: 10) {
+            NavigationLink {
+                OrderDetailView(orderId: order.id)
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(title)
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                        Text(dayTag)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(isOlder ? Color.red.opacity(0.14) : Color(.tertiarySystemFill))
+                            .foregroundColor(isOlder ? .red : .secondary)
+                            .clipShape(Capsule())
+                    }
+                    Text(order.customerOwedAmount.vndFormatted)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.red)
+                    if !phone.isEmpty {
+                        Text(phone)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 6) {
+                if !phone.isEmpty {
+                    CircleIconButton(systemName: "phone.fill", tint: .green, size: 30, accessibilityLabel: "Gọi") {
+                        ExternalAppsHelper.callPhone(phone)
+                    }
+                    if cust?.hasNoZalo != true {
+                        CircleIconButton(systemName: "message.fill", tint: .blue, size: 30, accessibilityLabel: "Zalo") {
+                            ExternalAppsHelper.openZalo(phone: phone, customLink: cust?.effectiveZaloURL)
+                            store.showToast("Đã copy & mở Zalo")
+                        }
+                    }
+                }
+                CircleIconButton(systemName: "checkmark.circle.fill", tint: .green, size: 32, accessibilityLabel: "Đã thu") {
+                    store.toggleOrderCustomerPaid(order)
+                }
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

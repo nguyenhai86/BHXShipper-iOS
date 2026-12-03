@@ -97,6 +97,11 @@ struct AppSettings: Codable, Equatable {
     var nightSyncMinute: Int = 0
     var lastSyncDate: Date? = nil
 
+    // Nhắc thu tiền khách chưa trả (Local Push Notification hằng ngày trên iPhone)
+    var debtReminderEnabled: Bool = true
+    var debtReminderHour: Int = 21
+    var debtReminderMinute: Int = 0
+
     // Danh sách tên thu ngân hay giao (để bấm chọn 1 chạm)
     var savedCashierNames: [String] = []
     // Danh sách nhãn khách hàng tự thêm
@@ -120,6 +125,9 @@ struct AppSettings: Codable, Equatable {
         nightSyncHour = (try? c.decodeIfPresent(Int.self, forKey: .nightSyncHour)) ?? 23
         nightSyncMinute = (try? c.decodeIfPresent(Int.self, forKey: .nightSyncMinute)) ?? 0
         lastSyncDate = try? c.decodeIfPresent(Date.self, forKey: .lastSyncDate)
+        debtReminderEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .debtReminderEnabled)) ?? true
+        debtReminderHour = (try? c.decodeIfPresent(Int.self, forKey: .debtReminderHour)) ?? 21
+        debtReminderMinute = (try? c.decodeIfPresent(Int.self, forKey: .debtReminderMinute)) ?? 0
         savedCashierNames = (try? c.decodeIfPresent([String].self, forKey: .savedCashierNames)) ?? []
         customCustomerTags = (try? c.decodeIfPresent([String].self, forKey: .customCustomerTags)) ?? []
 
