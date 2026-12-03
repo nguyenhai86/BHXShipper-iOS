@@ -49,6 +49,11 @@ jobs:
             echo "Error: BHXShipper.app not found!"
             exit 1
           fi
+          if [ ! -d "$APP_PATH/PlugIns/BHXShipperWidget.appex" ]; then
+            echo "Error: BHXShipperWidget.appex was not embedded inside PlugIns!"
+            exit 1
+          fi
+          echo "Verified embedded Widget Extension: $APP_PATH/PlugIns/BHXShipperWidget.appex"
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/BHXShipper.app
           cd build/ipa

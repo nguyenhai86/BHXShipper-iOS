@@ -5,6 +5,8 @@ struct MainTabView: View {
 
     @State private var selectedTab: Int = 0
     @State private var showCaptureSheet: Bool = false
+    @State private var showDeepLinkDebtsSheet: Bool = false
+    @State private var showDeepLinkPromisesSheet: Bool = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -76,6 +78,27 @@ struct MainTabView: View {
         }
         .sheet(isPresented: $showCaptureSheet) {
             CaptureOrderView()
+        }
+        .sheet(isPresented: $showDeepLinkDebtsSheet) {
+            UnpaidCustomerOrdersSheet()
+        }
+        .sheet(isPresented: $showDeepLinkPromisesSheet) {
+            CustomerPromisesSheet()
+        }
+        .onChange(of: store.activeDeepLink) { link in
+            guard let link = link else { return }
+            selectedTab = 0
+            switch link {
+            case .dashboard:
+                break
+            case .capture:
+                showCaptureSheet = true
+            case .debts:
+                showDeepLinkDebtsSheet = true
+            case .promises:
+                showDeepLinkPromisesSheet = true
+            }
+            store.activeDeepLink = nil
         }
     }
 }

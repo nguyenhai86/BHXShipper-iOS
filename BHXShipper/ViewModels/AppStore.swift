@@ -104,6 +104,7 @@ final class AppStore: ObservableObject {
     @Published var isSyncing: Bool = false
     @Published var lastSyncMessage: String? = nil
     @Published var toastMessage: String? = nil
+    @Published var activeDeepLink: WidgetDeepLink? = nil
 
     /// Bộ đệm 48h lưu thông tin từ ảnh App BHX khi người dùng gửi ảnh App TRƯỚC hóa đơn giấy (không tạo đơn)
     private var pendingAppInfos: [PendingAppDeliveryInfo] = []
@@ -145,6 +146,77 @@ final class AppStore: ObservableObject {
         customerPromises = DatabaseManager.shared.fetchAllCustomerPromises()
         pendingDeletionCount = DatabaseManager.shared.fetchPendingDeletions().count
         refreshDebtReminderNotification()
+        refreshWidgetSnapshot()
+    }
+
+    func handleDeepLink(_ url: URL) {
+        if let link = WidgetDeepLink(url: url) {
+            activeDeepLink = link
+        }
+    }
+
+    /// Đẩy bản chụp siêu nhẹ sang App Group để Widget Màn hình chính & Màn hình khóa cập nhật tức thì
+    func refreshWidgetSnapshot() {
+        let now = Date()
+        let cal = Calendar.current
+        let todayOrders = orders.filter { cal.isDate($0.deliveryTime, inSameDayAs: now) }
+        let pendingToday = todayOrders.filter { $0.needsCashHandover }
+        let allPending = orders.filter { $0.needsCashHandover }
+
+        let unpaid = unpaidCustomerOrders
+        let topDebts: [WidgetDebtItem] = unpaid.prefix(3).map { ord in
+            let linked = customer(forOrder: ord)
+            let rawName = (linked?.name.isEmpty == false ? linked!.name : ord.customerNameHint)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayName = rawName.isEmpty
+                ? (ord.invoiceCode.isEmpty ? "Khách lẻ" : String(ord.invoiceCode.suffix(6)))
+                : rawName
+            let isOlder = !cal.isDateInToday(ord.deliveryTime)
+            let df = DateFormatter()
+            df.dateFormat = "dd/MM"
+            return WidgetDebtItem(
+                id: ord.id,
+                customerName: displayName,
+                amount: ord.customerOwedAmount,
+                isOlder: isOlder,
+                dateLabel: isOlder ? df.string(from: ord.deliveryTime) : "Hôm nay"
+            )
+        }
+
+        let open = openPromises
+        let dfDue = DateFormatter()
+        dfDue.dateFormat = "dd/MM"
+        let topPromises: [WidgetPromiseItem] = open.prefix(3).map { p in
+            let linked = customer(forPromise: p)
+            let rawName = (linked?.name.isEmpty == false ? linked!.name : p.customerNameSnapshot)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return WidgetPromiseItem(
+                id: p.id,
+                customerName: rawName,
+                itemName: p.itemName,
+                isOwedItem: p.kind == .owedItem,
+                dueDateLabel: p.dueDate.map { dfDue.string(from: $0) }
+            )
+        }
+
+        let snapshot = BHXWidgetSnapshot(
+            updatedAt: now,
+            cashHoldingToday: pendingToday.reduce(0) { $0 + $1.collectAmount },
+            pendingDayOrderCount: pendingToday.count,
+            totalDayOrderCount: todayOrders.count,
+            handedOverToday: todayOrders.filter { $0.status == .handedOver }.reduce(0) { $0 + $1.collectAmount },
+            cashHoldingAll: allPending.reduce(0) { $0 + $1.collectAmount },
+            allPendingOrderCount: allPending.count,
+            unpaidDebtCount: unpaid.count,
+            olderDebtCount: olderUnpaidCustomerOrdersCount,
+            totalOwedAmount: totalCustomerOwedAmount,
+            topDebts: topDebts,
+            openPromiseCount: open.count,
+            owedItemCount: openOwedItemPromises.count,
+            restockAlertCount: openRestockPromises.count,
+            topPromises: topPromises
+        )
+        BHXWidgetDataStore.save(snapshot)
     }
 
     func updateSettings(_ newSettings: AppSettings) {
