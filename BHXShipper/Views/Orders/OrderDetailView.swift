@@ -11,7 +11,7 @@ struct OrderDetailView: View {
     @State private var zoomTitle: String = "Hóa đơn"
     @State private var showHandoverSheet = false
     @State private var showEditSheet = false
-    @State private var showCreateCustomerSheet = false
+    @State private var showCustomerPickerSheet = false
     @State private var showAddPromiseSheet = false
     @State private var editingPromise: CustomerPromise? = nil
     @State private var showCancelAlert = false
@@ -348,100 +348,108 @@ struct OrderDetailView: View {
                     .cornerRadius(12)
                 }
 
-                // 6. Thẻ Khách hàng & Liên hệ (Icon-First)
+                // 6. Thẻ Khách hàng & Liên hệ (Icon-First — luôn có nút Gán / Đổi khách từ danh bạ)
                 let displayName = linkedCustomer?.name.isEmpty == false ? linkedCustomer!.name : order.customerNameHint
                 let displayPhone = linkedCustomer?.normalizedPhone.isEmpty == false ? linkedCustomer!.normalizedPhone : order.customerPhoneHint
                 let displayAddress = !order.deliveryAddress.isEmpty ? order.deliveryAddress : (linkedCustomer?.address ?? "")
 
-                if !displayName.isEmpty || !displayPhone.isEmpty || !order.customerPhoneLast4.isEmpty || !displayAddress.isEmpty || !order.receiverPhone.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            HStack(spacing: 5) {
-                                Image(systemName: "person.fill")
-                                    .font(.caption)
-                                    .foregroundColor(.accentColor)
-                                Text(displayName.isEmpty ? "Khách hàng" : displayName)
-                                    .font(.subheadline.weight(.bold))
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                            if let cust = linkedCustomer {
-                                NavigationLink {
-                                    CustomerDetailView(customerId: cust.id)
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Text("Hồ sơ")
-                                        Image(systemName: "chevron.right")
-                                    }
-                                    .font(.caption.weight(.bold))
-                                }
-                            } else {
-                                Button {
-                                    showCreateCustomerSheet = true
-                                } label: {
-                                    Label("Lưu", systemImage: "person.badge.plus")
-                                        .font(.caption.weight(.bold))
-                                }
-                            }
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "person.fill")
+                                .font(.caption)
+                                .foregroundColor(.accentColor)
+                            Text(displayName.isEmpty ? "Chưa gắn khách" : displayName)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(displayName.isEmpty ? .secondary : .primary)
+                                .lineLimit(1)
                         }
-
-                        if !displayPhone.isEmpty {
-                            contactActionRow(
-                                label: "SĐT",
-                                phone: displayPhone,
-                                zaloLink: linkedCustomer?.effectiveZaloURL,
-                                hasNoZalo: linkedCustomer?.hasNoZalo ?? false
-                            )
-                        } else if !order.customerPhoneLast4.isEmpty {
-                            infoRow("SĐT", value: "•••\(order.customerPhoneLast4)")
-                        }
-
-                        if !order.receiverName.isEmpty || !order.receiverPhone.isEmpty {
-                            Divider()
-                            if !order.receiverName.isEmpty {
-                                infoRow("Người nhận", value: order.receiverName, bold: true)
+                        Spacer()
+                        if let cust = linkedCustomer {
+                            CircleIconButton(systemName: "arrow.triangle.2.circlepath", tint: .secondary, size: 28, accessibilityLabel: "Đổi khách hàng") {
+                                showCustomerPickerSheet = true
                             }
-                            if !order.receiverPhone.isEmpty {
-                                contactActionRow(label: "SĐT nhận", phone: order.receiverPhone, zaloLink: nil, hasNoZalo: false)
-                            }
-                        }
-
-                        if !displayAddress.isEmpty || linkedCustomer?.hasCoordinates == true {
-                            Divider()
-                            HStack(alignment: .center, spacing: 8) {
-                                Text(displayAddress.isEmpty ? (linkedCustomer?.coordinateDisplay ?? "GPS") : displayAddress)
-                                    .font(.caption)
-                                    .foregroundColor(.primary)
-                                Spacer()
-                                CircleIconButton(systemName: "map.fill", tint: .blue, size: 36, accessibilityLabel: "Google Maps") {
-                                    ExternalAppsHelper.openGoogleMaps(
-                                        latitude: linkedCustomer?.latitude,
-                                        longitude: linkedCustomer?.longitude,
-                                        address: displayAddress
-                                    )
-                                }
-                            }
-                        }
-
-                        if let cust = linkedCustomer, !cust.loyaltyBarcode.isEmpty,
-                           let barcodeImg = BarcodeService.shared.generateBarcodeImage(code: cust.loyaltyBarcode, format: cust.loyaltyBarcodeFormat) {
-                            Divider()
-                            Button {
-                                zoomTitle = "Mã tích điểm — \(cust.name)"
-                                showZoomImage = barcodeImg
+                            NavigationLink {
+                                CustomerDetailView(customerId: cust.id)
                             } label: {
-                                Label(cust.loyaltyBarcode, systemImage: "barcode.viewfinder")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 7)
+                                HStack(spacing: 3) {
+                                    Text("Hồ sơ")
+                                    Image(systemName: "chevron.right")
+                                }
+                                .font(.caption.weight(.bold))
                             }
-                            .buttonStyle(.bordered)
+                        } else {
+                            Button {
+                                showCustomerPickerSheet = true
+                            } label: {
+                                Label("Gán khách", systemImage: "person.text.rectangle")
+                                    .font(.caption.weight(.bold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.accentColor.opacity(0.14))
+                                    .foregroundColor(.accentColor)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                    .padding(14)
-                    .background(Color(.secondarySystemGroupedBackground))
-                    .cornerRadius(14)
+
+                    if !displayPhone.isEmpty {
+                        contactActionRow(
+                            label: "SĐT",
+                            phone: displayPhone,
+                            zaloLink: linkedCustomer?.effectiveZaloURL,
+                            hasNoZalo: linkedCustomer?.hasNoZalo ?? false
+                        )
+                    } else if !order.customerPhoneLast4.isEmpty {
+                        infoRow("SĐT", value: "•••\(order.customerPhoneLast4)")
+                    }
+
+                    if !order.receiverName.isEmpty || !order.receiverPhone.isEmpty {
+                        Divider()
+                        if !order.receiverName.isEmpty {
+                            infoRow("Người nhận", value: order.receiverName, bold: true)
+                        }
+                        if !order.receiverPhone.isEmpty {
+                            contactActionRow(label: "SĐT nhận", phone: order.receiverPhone, zaloLink: nil, hasNoZalo: false)
+                        }
+                    }
+
+                    if !displayAddress.isEmpty || linkedCustomer?.hasCoordinates == true {
+                        Divider()
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(displayAddress.isEmpty ? (linkedCustomer?.coordinateDisplay ?? "GPS") : displayAddress)
+                                .font(.caption)
+                                .foregroundColor(.primary)
+                            Spacer()
+                            CircleIconButton(systemName: "map.fill", tint: .blue, size: 36, accessibilityLabel: "Google Maps") {
+                                ExternalAppsHelper.openGoogleMaps(
+                                    latitude: linkedCustomer?.latitude,
+                                    longitude: linkedCustomer?.longitude,
+                                    address: displayAddress
+                                )
+                            }
+                        }
+                    }
+
+                    if let cust = linkedCustomer, !cust.loyaltyBarcode.isEmpty,
+                       let barcodeImg = BarcodeService.shared.generateBarcodeImage(code: cust.loyaltyBarcode, format: cust.loyaltyBarcodeFormat) {
+                        Divider()
+                        Button {
+                            zoomTitle = "Mã tích điểm — \(cust.name)"
+                            showZoomImage = barcodeImg
+                        } label: {
+                            Label(cust.loyaltyBarcode, systemImage: "barcode.viewfinder")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground))
+                .cornerRadius(14)
             }
             .padding(14)
         }
@@ -510,20 +518,17 @@ struct OrderDetailView: View {
         .sheet(item: $editingPromise) { promise in
             PromiseFormSheet(existingPromise: promise)
         }
-        .sheet(isPresented: $showCreateCustomerSheet) {
-            let prefill = Customer(
-                name: order.customerNameHint,
-                phone: order.customerPhoneHint,
-                address: order.deliveryAddress
+        .sheet(isPresented: $showCustomerPickerSheet) {
+            OrderCustomerPickerSheet(
+                order: order,
+                selectedCustomerId: linkedCustomer?.id,
+                onSelect: { selectedCust in
+                    store.assignCustomer(selectedCust, to: order)
+                },
+                onUnassign: linkedCustomer != nil ? {
+                    store.assignCustomer(nil, to: order)
+                } : nil
             )
-            CustomerFormView(existingCustomer: nil, prefillCustomer: prefill) { savedCustomer in
-                var updated = order
-                updated.customerId = savedCustomer.id
-                let p = savedCustomer.normalizedPhone
-                updated.customerPhone = p.isEmpty ? nil : p
-                if updated.customerPhoneHint.isEmpty { updated.customerPhoneHint = p }
-                store.saveOrder(updated)
-            }
         }
         .alert("Hủy đơn", isPresented: $showCancelAlert) {
             TextField("Lý do", text: $cancelReason)
@@ -721,6 +726,7 @@ private struct OrderEditSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State var order: Order
+    @State private var showCustomerPicker = false
 
     private var duplicateInvoiceOrder: Order? {
         store.findDuplicateInvoiceOrder(invoiceCode: order.invoiceCode, excludingId: order.id)
@@ -812,6 +818,30 @@ private struct OrderEditSheet: View {
                 }
 
                 Section("Khách hàng (Khóa ngoại SĐT)") {
+                    Button {
+                        showCustomerPicker = true
+                    } label: {
+                        HStack {
+                            Label(
+                                store.customer(forOrder: order)?.name.isEmpty == false
+                                    ? "Đổi khách hàng"
+                                    : "Tìm & gán khách hàng",
+                                systemImage: "person.text.rectangle"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if let linked = store.customer(forOrder: order) {
+                                Text(linked.normalizedPhone.isEmpty ? linked.name : "\(linked.name) • \(linked.normalizedPhone)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.bold))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
                     TextField("SĐT khách", text: $order.customerPhoneHint)
                         .keyboardType(.phonePad)
                         .onChange(of: order.customerPhoneHint) { newVal in
@@ -862,6 +892,35 @@ private struct OrderEditSheet: View {
                     .fontWeight(.bold)
                     .disabled(duplicateInvoiceOrder != nil || hasInvalidInvoiceFormat)
                 }
+            }
+            .sheet(isPresented: $showCustomerPicker) {
+                OrderCustomerPickerSheet(
+                    order: order,
+                    selectedCustomerId: store.customer(forOrder: order)?.id,
+                    onSelect: { selectedCust in
+                        let cleanPhone = selectedCust.normalizedPhone
+                        order.customerId = selectedCust.id
+                        order.customerPhone = cleanPhone.isEmpty ? nil : cleanPhone
+                        if !selectedCust.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            order.customerNameHint = selectedCust.name
+                        }
+                        if !cleanPhone.isEmpty {
+                            order.customerPhoneHint = cleanPhone
+                            if cleanPhone.phoneLast4.count == 4 {
+                                order.customerPhoneLast4 = cleanPhone.phoneLast4
+                            }
+                        }
+                        if order.deliveryAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                            !selectedCust.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            order.deliveryAddress = selectedCust.address
+                        }
+                    },
+                    onUnassign: order.customerId != nil || order.customerPhone != nil ? {
+                        order.customerId = nil
+                        order.customerPhone = nil
+                        order.customerPhoneHint = ""
+                    } : nil
+                )
             }
         }
     }

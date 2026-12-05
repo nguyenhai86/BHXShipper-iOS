@@ -706,7 +706,12 @@ final class AppStore: ObservableObject {
         return true
     }
 
-    private func findMatchingPendingAppInfo(invoiceCode: String, phoneLast4: String, nameHint: String) -> PendingAppDeliveryInfo? {
+    private func findMatchingPendingAppInfo(
+        invoiceCode: String,
+        deliveryCode: String = "",
+        phoneLast4: String,
+        nameHint: String
+    ) -> PendingAppDeliveryInfo? {
         let cutoff = Date().addingTimeInterval(-48 * 3600)
         let active = pendingAppInfos.filter { $0.createdAt >= cutoff }
         guard !active.isEmpty else { return nil }
@@ -716,18 +721,34 @@ final class AppStore: ObservableObject {
             return exact
         }
 
+        let cleanDelCode = deliveryCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanDelCode.isEmpty, let exactDel = active.first(where: { $0.deliveryCode == cleanDelCode }) {
+            return exactDel
+        }
+
         if phoneLast4.count == 4 {
-            let matches = active.filter { $0.customerPhoneLast4 == phoneLast4 }
-            if matches.count == 1 { return matches.first }
-            if matches.count > 1 && !nameHint.isEmpty {
-                let normHint = nameHint.vietnameseNormalized.replacingOccurrences(of: "a/c ", with: "")
-                if let best = matches.first(where: {
-                    $0.customerName.vietnameseNormalized.contains(normHint) || normHint.contains($0.customerName.vietnameseNormalized)
-                }) {
-                    return best
+            let matches = active.filter { info in
+                guard info.customerPhoneLast4 == phoneLast4 else { return false }
+                if !normInv.isEmpty && !info.invoiceCode.isEmpty && info.invoiceCode != normInv {
+                    return false
+                }
+                return true
+            }
+            if matches.isEmpty { return nil }
+
+            let nameMatched = matches.filter { customerNamesMatch($0.customerName, nameHint) }
+            if nameMatched.count == 1 {
+                return nameMatched.first
+            }
+            if matches.count == 1, let only = matches.first {
+                // Nếu chỉ có đúng 1 ảnh App cùng 4 số cuối trong kho đệm 48h: chỉ ghép khi không mâu thuẫn tên
+                let hasBothNames = !only.customerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                    !nameHint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if !hasBothNames || customerNamesMatch(only.customerName, nameHint) {
+                    return only
                 }
             }
-            return matches.first
+            return nil
         }
         return nil
     }
@@ -898,6 +919,43 @@ final class AppStore: ObservableObject {
         return customer(forId: order.customerId)
     }
 
+    /// Chuẩn hóa tên khách thành mảng từ nguyên không dấu, loại bỏ danh xưng đầu (`A/C`, `Anh`, `Chị`, `Cô`, `Chú`, `Bác`, `Em`, `Ông`, `Bà`)
+    func normalizedCustomerNameTokens(_ raw: String) -> [String] {
+        let normalized = raw.vietnameseNormalized
+        let rawTokens = normalized.components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        let leadingHonorifics: Set<String> = [
+            "a", "c", "ac", "anh", "chi", "co", "chu", "bac", "em", "ong", "ba", "mr", "ms", "mrs"
+        ]
+        var idx = 0
+        while idx < rawTokens.count && leadingHonorifics.contains(rawTokens[idx]) {
+            idx += 1
+        }
+        return Array(rawTokens[idx...])
+    }
+
+    /// So khớp tên chặt theo từ nguyên (VD: "A/C Diễm" khớp "Chị Huỳnh Thị Kiều Diễm", không khớp nhầm "An" với "Thành")
+    func customerNamesMatch(_ lhs: String, _ rhs: String) -> Bool {
+        let tokensA = normalizedCustomerNameTokens(lhs)
+        let tokensB = normalizedCustomerNameTokens(rhs)
+        guard !tokensA.isEmpty, !tokensB.isEmpty else { return false }
+
+        let shorter = tokensA.count <= tokensB.count ? tokensA : tokensB
+        let longer = tokensA.count <= tokensB.count ? tokensB : tokensA
+
+        // Tránh khớp nhầm khi 1 bên chỉ có mỗi chữ lót chung chung như "Thị" / "Văn" / "Khách"
+        let genericOnly: Set<String> = ["thi", "van", "khach", "le", "hang"]
+        if shorter.count == 1 && genericOnly.contains(shorter[0]) {
+            return false
+        }
+
+        let longerSet = Set(longer)
+        return shorter.allSatisfy { longerSet.contains($0) }
+    }
+
+    /// Tìm khách hàng khớp chặt:
+    /// 1) Ưu tiên SĐT đầy đủ (>= 9 số)
+    /// 2) Nếu chỉ có 4 số cuối (hóa đơn giấy không kèm ảnh App): BẮT BUỘC trùng 4 số cuối VÀ trùng tên (đúng 1 khách duy nhất)
     func findMatchingCustomer(phone: String, last4: String, nameHint: String) -> Customer? {
         let cleanPhone = phone.normalizedVNPhone
         if cleanPhone.count >= 9 {
@@ -909,22 +967,75 @@ final class AppStore: ObservableObject {
         let targetLast4 = last4.count == 4 ? last4 : cleanPhone.phoneLast4
         guard targetLast4.count == 4 else { return nil }
 
-        let candidates = customers.filter { $0.phoneLast4 == targetLast4 }
-        if candidates.count == 1 {
-            return candidates.first
+        let strictMatches = customers.filter { cust in
+            cust.phoneLast4 == targetLast4 && customerNamesMatch(cust.name, nameHint)
         }
-        if candidates.count > 1 && !nameHint.isEmpty {
-            let normHint = nameHint.vietnameseNormalized
-                .replacingOccurrences(of: "a/c ", with: "")
-                .replacingOccurrences(of: "anh ", with: "")
-                .replacingOccurrences(of: "chi ", with: "")
-            if let nameMatch = candidates.first(where: {
-                $0.name.vietnameseNormalized.contains(normHint) || normHint.contains($0.name.vietnameseNormalized)
-            }) {
-                return nameMatch
+        return strictMatches.count == 1 ? strictMatches.first : nil
+    }
+
+    /// Gợi ý khách hàng phù hợp nhất cho 1 đơn (đẩy lên đầu ListView khi người dùng bấm Gán khách)
+    func suggestedCustomers(for order: Order) -> [Customer] {
+        let targetLast4 = order.customerPhoneLast4.count == 4
+            ? order.customerPhoneLast4
+            : order.customerPhoneHint.phoneLast4
+        let hintName = order.customerNameHint
+
+        var scored: [(customer: Customer, score: Int)] = []
+        for cust in customers {
+            var score = 0
+            let sameLast4 = targetLast4.count == 4 && cust.phoneLast4 == targetLast4
+            let sameName = !hintName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && customerNamesMatch(cust.name, hintName)
+            if sameLast4 && sameName {
+                score = 3
+            } else if sameLast4 {
+                score = 2
+            } else if sameName {
+                score = 1
+            }
+            if score > 0 {
+                scored.append((cust, score))
             }
         }
-        return candidates.first
+        return scored
+            .sorted { a, b in
+                if a.score != b.score { return a.score > b.score }
+                return a.customer.name.localizedCompare(b.customer.name) == .orderedAscending
+            }
+            .map { $0.customer }
+    }
+
+    /// Gán (hoặc gỡ) 1 khách hàng từ danh bạ vào đơn hàng — bảo toàn FK4 (`customer_phone`) & FK5 (`customer_id`)
+    func assignCustomer(_ customer: Customer?, to order: Order) {
+        var updated = order
+        if let cust = customer {
+            let cleanPhone = cust.normalizedPhone
+            updated.customerId = cust.id
+            updated.customerPhone = cleanPhone.isEmpty ? nil : cleanPhone
+            if !cust.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                updated.customerNameHint = cust.name
+            }
+            if !cleanPhone.isEmpty {
+                updated.customerPhoneHint = cleanPhone
+                if cleanPhone.phoneLast4.count == 4 {
+                    updated.customerPhoneLast4 = cleanPhone.phoneLast4
+                }
+            }
+            if updated.deliveryAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                !cust.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                updated.deliveryAddress = cust.address
+            }
+            saveOrder(updated)
+            showToast("Đã gán: \(cust.name.isEmpty ? cleanPhone : cust.name)")
+        } else {
+            updated.customerId = nil
+            updated.customerPhone = nil
+            updated.customerPhoneHint = ""
+            updated.updatedAt = Date()
+            updated.syncStatus = .pending
+            DatabaseManager.shared.upsertOrder(updated)
+            reloadAll()
+            showToast("Đã gỡ liên kết khách")
+        }
     }
 
     /// Liên kết khách hàng hiện có theo SĐT — KHÔNG tạo mới / KHÔNG ghi thừa nếu dữ liệu đã đủ & không đổi!
@@ -1046,7 +1157,12 @@ final class AppStore: ObservableObject {
         for var order in orders where (order.customerId == nil || order.customerPhone == nil) {
             let phoneMatch = (!order.customerPhoneHint.isEmpty && order.customerPhoneHint.normalizedVNPhone == phone)
             let idMatch = (order.customerId == customer.id)
-            let last4Match = (order.customerId == nil && order.customerPhoneLast4 == last4 && last4.count == 4)
+            let last4Match = (
+                order.customerId == nil &&
+                order.customerPhoneLast4 == last4 &&
+                last4.count == 4 &&
+                customerNamesMatch(customer.name, order.customerNameHint)
+            )
             if phoneMatch || idMatch || last4Match {
                 order.customerId = customer.id
                 order.customerPhone = phone
@@ -1084,13 +1200,8 @@ final class AppStore: ObservableObject {
             if !cleanPhone.isEmpty && order.customerPhone?.normalizedVNPhone == cleanPhone { return true }
             if order.customerId == customer.id { return true }
             if !cleanPhone.isEmpty && order.customerPhoneHint.normalizedVNPhone == cleanPhone { return true }
-            if last4.count == 4 && order.customerPhoneLast4 == last4 && !order.customerNameHint.isEmpty {
-                let cName = customer.name.vietnameseNormalized
-                let oName = order.customerNameHint.vietnameseNormalized
-                    .replacingOccurrences(of: "a/c ", with: "")
-                if !oName.isEmpty && (cName.contains(oName) || oName.contains(cName)) {
-                    return true
-                }
+            if last4.count == 4 && order.customerPhoneLast4 == last4 && customerNamesMatch(customer.name, order.customerNameHint) {
+                return true
             }
             return false
         }
@@ -1324,7 +1435,12 @@ final class AppStore: ObservableObject {
             var exceptionNote: String? = isDupBlocked ? nil : matchException
 
             if analysis.sourceType == .receiptPhoto && !isDupBlocked && matchedOrder == nil,
-               let pendingInfo = findMatchingPendingAppInfo(invoiceCode: invCode, phoneLast4: last4, nameHint: custName) {
+               let pendingInfo = findMatchingPendingAppInfo(
+                invoiceCode: invCode,
+                deliveryCode: delCode,
+                phoneLast4: last4,
+                nameHint: custName
+               ) {
                 if !pendingInfo.invoiceCode.isEmpty && !invCode.isEmpty && pendingInfo.invoiceCode != invCode {
                     exceptionNote = "Trùng •••\(last4) nhưng khác Mã OV (\(pendingInfo.invoiceCode))"
                 } else {
@@ -1340,7 +1456,7 @@ final class AppStore: ObservableObject {
                     if !pendingInfo.note.isEmpty {
                         resolvedNote = resolvedNote.isEmpty ? pendingInfo.note : "\(resolvedNote)\n\(pendingInfo.note)"
                     }
-                    finalMatchReason = "Ghép từ ảnh App trước đó"
+                    finalMatchReason = "Ghép từ kho đệm App BHX"
                     if !invCode.isEmpty && pendingInfo.invoiceCode == invCode &&
                         last4.count == 4 && pendingInfo.customerPhoneLast4.count == 4 && last4 != pendingInfo.customerPhoneLast4 {
                         exceptionNote = "Trùng OV nhưng SĐT App khác •••\(last4)"
@@ -1348,16 +1464,37 @@ final class AppStore: ObservableObject {
                 }
             }
 
+            let hadFullPhoneBeforeCustomerMatch = resolvedPhone.count >= 9
             let matchedCustomer = findMatchingCustomer(phone: resolvedPhone, last4: resolvedLast4, nameHint: resolvedCustName)
-            if let existingCust = matchedCustomer,
-               !resolvedPhone.isEmpty,
-               existingCust.normalizedPhone == resolvedPhone,
-               !resolvedCustName.isEmpty,
-               !existingCust.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let nExist = existingCust.name.vietnameseNormalized
-                let nNew = resolvedCustName.vietnameseNormalized.replacingOccurrences(of: "a/c ", with: "")
-                if !nExist.contains(nNew) && !nNew.contains(nExist) {
-                    exceptionNote = exceptionNote ?? "SĐT đã lưu '\(existingCust.name)' ≠ '\(resolvedCustName)'"
+            if let existingCust = matchedCustomer {
+                if hadFullPhoneBeforeCustomerMatch {
+                    if existingCust.normalizedPhone == resolvedPhone,
+                       !resolvedCustName.isEmpty,
+                       !existingCust.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       !customerNamesMatch(existingCust.name, resolvedCustName) {
+                        exceptionNote = exceptionNote ?? "SĐT đã lưu '\(existingCust.name)' ≠ '\(resolvedCustName)'"
+                    }
+                } else if analysis.sourceType == .receiptPhoto && matchedPendingInfoId == nil {
+                    // Tầng 2: Không có ảnh App trong kho đệm → tự gán khi trùng 4 số cuối + trùng tên khách hàng!
+                    if !existingCust.normalizedPhone.isEmpty {
+                        resolvedPhone = existingCust.normalizedPhone
+                    }
+                    if !existingCust.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        resolvedCustName = existingCust.name
+                    }
+                    if resolvedAddress.isEmpty && !existingCust.address.isEmpty {
+                        resolvedAddress = existingCust.address
+                    }
+                    if finalMatchReason == nil {
+                        finalMatchReason = "Khớp •••\(resolvedLast4) + tên (\(existingCust.name))"
+                    }
+                }
+            } else if analysis.sourceType == .receiptPhoto && !hadFullPhoneBeforeCustomerMatch && resolvedLast4.count == 4 {
+                let multiSameLast4AndName = customers.filter {
+                    $0.phoneLast4 == resolvedLast4 && customerNamesMatch($0.name, resolvedCustName)
+                }
+                if multiSameLast4AndName.count > 1 {
+                    exceptionNote = exceptionNote ?? "Có \(multiSameLast4AndName.count) khách trùng •••\(resolvedLast4) & tên — chọn tay trong đơn"
                 }
             }
 
