@@ -140,7 +140,7 @@ final class SupabaseSyncService {
             do {
                 if let localPath = photo.localPath,
                    (photo.cloudUrl == nil || photo.cloudUrl?.isEmpty == true),
-                   let data = ImageStorageService.shared.loadJPEGData(relativePath: localPath) {
+                   let data = ImageStorageService.shared.prepareJPEGForCloudUpload(relativePath: localPath, folder: .housePhotos) {
                     let fileName = URL(fileURLWithPath: localPath).lastPathComponent
                     let remotePath = "\(photo.customerId)/\(fileName)"
                     photo.cloudUrl = try await uploadImage(
@@ -177,7 +177,7 @@ final class SupabaseSyncService {
             do {
                 if let localPath = batch.collageLocalPath,
                    (batch.collageCloudUrl == nil || batch.collageCloudUrl?.isEmpty == true),
-                   let data = ImageStorageService.shared.loadJPEGData(relativePath: localPath) {
+                   let data = ImageStorageService.shared.prepareJPEGForCloudUpload(relativePath: localPath, folder: .collages) {
                     let fileName = URL(fileURLWithPath: localPath).lastPathComponent
                     let remotePath = "\(batch.id)/\(fileName)"
                     if let uploaded = try? await uploadImage(
@@ -216,7 +216,7 @@ final class SupabaseSyncService {
             do {
                 if let localPath = order.localImagePath,
                    (order.cloudImageUrl == nil || order.cloudImageUrl?.isEmpty == true),
-                   let data = ImageStorageService.shared.loadJPEGData(relativePath: localPath) {
+                   let data = ImageStorageService.shared.prepareJPEGForCloudUpload(relativePath: localPath, folder: .receipts) {
                     let fileName = URL(fileURLWithPath: localPath).lastPathComponent
                     let remotePath = "\(order.id)/\(fileName)"
                     order.cloudImageUrl = try await uploadImage(

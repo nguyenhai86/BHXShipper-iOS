@@ -91,8 +91,9 @@ struct MultiImagePicker: UIViewControllerRepresentable {
                     group.enter()
                     provider.loadObject(ofClass: UIImage.self) { obj, _ in
                         if let img = obj as? UIImage {
+                            let ocrReady = ImageStorageService.shared.prepareForOCR(img, maxDimension: 2048)
                             lock.lock()
-                            loaded.append((idx, img))
+                            loaded.append((idx, ocrReady))
                             lock.unlock()
                         }
                         group.leave()

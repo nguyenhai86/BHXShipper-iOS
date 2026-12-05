@@ -29,8 +29,14 @@ final class ImageStorageService {
         return docs.appendingPathComponent(relativePath)
     }
 
-    /// Lưu ảnh nén sắc nét ngay lập tức vào bộ nhớ máy, trả về relative path
-    func saveImage(_ image: UIImage, folder: ImageFolder, fileName: String? = nil, maxDimension: CGFloat = 1800, quality: CGFloat = 0.80) -> String? {
+    /// Chuẩn hóa + hạ nhẹ ảnh gốc (VD 12MP -> 2048px) trước khi OCR: giữ 100% độ nét chữ in nhiệt BHX nhưng giảm 4 lần RAM!
+    func prepareForOCR(_ image: UIImage, maxDimension: CGFloat = 2048) -> UIImage {
+        let normalized = normalizeOrientation(image)
+        return resizeImage(normalized, maxDimension: maxDimension)
+    }
+
+    /// Lưu ảnh nén gọn vào bộ nhớ máy sau khi đã bóc tách OCR, trả về relative path
+    func saveImage(_ image: UIImage, folder: ImageFolder, fileName: String? = nil, maxDimension: CGFloat = 1280, quality: CGFloat = 0.68) -> String? {
         let normalized = normalizeOrientation(image)
         let resized = resizeImage(normalized, maxDimension: maxDimension)
         guard let data = resized.jpegData(compressionQuality: quality) else { return nil }
@@ -44,6 +50,40 @@ final class ImageStorageService {
             print("[ImageStorage] Failed to save image: \(error)")
             return nil
         }
+    }
+
+    /// Đảm bảo TẤT CẢ ảnh trước khi đưa lên Supabase Cloud đều được nén gọn theo đúng định mức từng loại bucket
+    /// (Nếu ảnh cũ trên máy còn nặng sẽ tự nén lại & cập nhật luôn bản gọn trên máy để tiết kiệm bộ nhớ!)
+    func prepareJPEGForCloudUpload(relativePath: String, folder: ImageFolder) -> Data? {
+        let url = fullURL(forRelativePath: relativePath)
+        guard let originalData = try? Data(contentsOf: url) else { return nil }
+        guard let image = UIImage(data: originalData) else { return originalData }
+
+        let targetMaxDim: CGFloat
+        let targetQuality: CGFloat
+        switch folder {
+        case .receipts:
+            targetMaxDim = 1280
+            targetQuality = 0.68
+        case .housePhotos:
+            targetMaxDim = 1200
+            targetQuality = 0.68
+        case .collages:
+            targetMaxDim = 1600
+            targetQuality = 0.72
+        }
+
+        let normalized = normalizeOrientation(image)
+        let resized = resizeImage(normalized, maxDimension: targetMaxDim)
+        guard let compressed = resized.jpegData(compressionQuality: targetQuality) else {
+            return originalData
+        }
+
+        if compressed.count < originalData.count {
+            try? compressed.write(to: url, options: .atomic)
+            return compressed
+        }
+        return originalData
     }
 
     func loadImage(relativePath: String?) -> UIImage? {

@@ -54,11 +54,10 @@ struct CaptureOrderView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showCamera) {
-                ImagePicker(sourceType: .camera) { image in
-                    handlePickedMultipleImages([image])
+            .fullScreenCover(isPresented: $showCamera) {
+                MultiCaptureCameraView(maxPhotos: 10) { images in
+                    handlePickedMultipleImages(images)
                 }
-                .ignoresSafeArea()
             }
             .sheet(isPresented: $showPhotoLibrary) {
                 MultiImagePicker(selectionLimit: 10) { images in
@@ -94,7 +93,7 @@ struct CaptureOrderView: View {
                 Button {
                     showCamera = true
                 } label: {
-                    Label("Chụp ảnh", systemImage: "camera.fill")
+                    Label("Chụp liên tiếp (1–10 ảnh)", systemImage: "camera.fill")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 16)

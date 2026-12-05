@@ -495,8 +495,8 @@ final class AppStore: ObservableObject {
             image,
             folder: .housePhotos,
             fileName: "house_\(customer.id.prefix(8))_\(UUID().uuidString.prefix(6))",
-            maxDimension: 1400,
-            quality: 0.78
+            maxDimension: 1200,
+            quality: 0.68
         ) else {
             return nil
         }
@@ -570,8 +570,8 @@ final class AppStore: ObservableObject {
                 img,
                 folder: .collages,
                 fileName: "collage_\(batchId.prefix(8))",
-                maxDimension: 2000,
-                quality: 0.82
+                maxDimension: 1600,
+                quality: 0.72
             )
         }
 
@@ -1733,18 +1733,18 @@ final class AppStore: ObservableObject {
         }
         guard !selected.isEmpty else { return (0, 0, 0) }
 
-        let receiptDraftsCount = selected.filter { $0.sourceType == .receiptPhoto }.count
+        let receiptDrafts = selected.filter { $0.sourceType == .receiptPhoto }
+        let receiptDraftsCount = receiptDrafts.count
         let batchId = receiptDraftsCount > 1 ? UUID().uuidString : nil
-        var originalBatchPath: String? = nil
-        if receiptDraftsCount > 1 {
-            originalBatchPath = ImageStorageService.shared.saveImage(
-                originalImage,
-                folder: .receipts,
-                fileName: "batch_\(batchId ?? UUID().uuidString)",
-                maxDimension: 2000,
-                quality: 0.78
-            )
+
+        // Chỉ lưu thêm ảnh chụp gốc (nén gọn 1400px/0.65) cho những ảnh chứa >= 2 hóa đơn đặt cạnh nhau;
+        // 1 ảnh chỉ có 1 hóa đơn -> KHÔNG lưu trùng bản gốc thứ 2 để tiết kiệm 50% dung lượng!
+        var sourceImageCounts: [ObjectIdentifier: Int] = [:]
+        for d in receiptDrafts {
+            let src = d.sourceOriginalImage ?? originalImage
+            sourceImageCounts[ObjectIdentifier(src), default: 0] += 1
         }
+        var savedBatchPathBySource: [ObjectIdentifier: String] = [:]
 
         var savedNew = 0
         var mergedCount = 0
@@ -1759,8 +1759,25 @@ final class AppStore: ObservableObject {
             }
 
             var savedReceiptPath: String? = nil
+            var originalBatchPath: String? = nil
             if draft.sourceType == .receiptPhoto {
                 let fallbackOrig = draft.sourceOriginalImage ?? originalImage
+                let srcId = ObjectIdentifier(fallbackOrig)
+                if (sourceImageCounts[srcId] ?? 0) > 1 {
+                    if let cachedPath = savedBatchPathBySource[srcId] {
+                        originalBatchPath = cachedPath
+                    } else if let createdBatchPath = ImageStorageService.shared.saveImage(
+                        fallbackOrig,
+                        folder: .receipts,
+                        fileName: "batch_\(UUID().uuidString.prefix(12))",
+                        maxDimension: 1400,
+                        quality: 0.65
+                    ) {
+                        savedBatchPathBySource[srcId] = createdBatchPath
+                        originalBatchPath = createdBatchPath
+                    }
+                }
+
                 let rawChosen = (draft.useCroppedImage ? draft.croppedImage : nil) ?? fallbackOrig
                 let trimmedImage = draft.useCroppedImage && draft.croppedImage != nil
                     ? rawChosen
@@ -1769,8 +1786,8 @@ final class AppStore: ObservableObject {
                     trimmedImage,
                     folder: .receipts,
                     fileName: "receipt_\(UUID().uuidString)",
-                    maxDimension: 1800,
-                    quality: 0.82
+                    maxDimension: 1280,
+                    quality: 0.68
                 )
             }
 

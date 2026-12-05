@@ -640,8 +640,8 @@ struct OrderDetailView: View {
             rotated,
             folder: .receipts,
             fileName: "receipt_\(UUID().uuidString)",
-            maxDimension: 1800,
-            quality: 0.82
+            maxDimension: 1280,
+            quality: 0.68
         ) {
             if let oldPath = order.localImagePath, oldPath != newPath {
                 ImageStorageService.shared.deleteImage(relativePath: oldPath)
