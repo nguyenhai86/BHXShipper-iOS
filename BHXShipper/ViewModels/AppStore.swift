@@ -799,6 +799,11 @@ final class AppStore: ObservableObject {
             let promiseText = summary.restoredPromises > 0 ? ", \(summary.restoredPromises) hẹn/nợ" : ""
             lastSyncMessage = "Tải về \(summary.restoredOrders) đơn, \(summary.restoredCustomers) khách, \(summary.restoredCustomerPhotos) ảnh, \(summary.restoredBatches) đợt nộp\(promiseText)."
             showToast("Đã tải \(summary.totalRestored) mục từ Cloud")
+            if settings.phoneContactsSyncEnabled && summary.restoredCustomers > 0 {
+                Task {
+                    _ = await PhoneContactsSyncService.shared.syncAllCustomers(customers)
+                }
+            }
         }
     }
 
@@ -1094,6 +1099,7 @@ final class AppStore: ObservableObject {
     /// Lưu khách hàng và trả về bản ghi chính thức sau khi áp dụng quy tắc UNIQUE `phone` (gộp nếu trùng SĐT)
     @discardableResult
     func saveCustomer(_ customer: Customer) -> Customer {
+        let previousPhone = customers.first(where: { $0.id == customer.id })?.normalizedPhone
         var updated = customer
         updated.phone = updated.phone.normalizedVNPhone
         if updated.zaloLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !updated.phone.isEmpty {
@@ -1136,8 +1142,14 @@ final class AppStore: ObservableObject {
             )
             reloadAll()
             linkUnlinkedOrders(for: existing)
+            let mergedResult = customers.first(where: { $0.id == existing.id }) ?? existing
+            PhoneContactsSyncService.shared.syncUpsertCustomer(
+                mergedResult,
+                previousPhone: previousPhone,
+                enabled: settings.phoneContactsSyncEnabled
+            )
             showToast("Đã gộp vào \(existing.name) (\(existing.phone))")
-            return customers.first(where: { $0.id == existing.id }) ?? existing
+            return mergedResult
         }
 
         updated.updatedAt = Date()
@@ -1145,7 +1157,13 @@ final class AppStore: ObservableObject {
         DatabaseManager.shared.upsertCustomer(updated)
         reloadAll()
         linkUnlinkedOrders(for: updated)
-        return customers.first(where: { $0.id == updated.id }) ?? updated
+        let savedResult = customers.first(where: { $0.id == updated.id }) ?? updated
+        PhoneContactsSyncService.shared.syncUpsertCustomer(
+            savedResult,
+            previousPhone: previousPhone,
+            enabled: settings.phoneContactsSyncEnabled
+        )
+        return savedResult
     }
 
     private func linkUnlinkedOrders(for customer: Customer) {
@@ -1190,7 +1208,20 @@ final class AppStore: ObservableObject {
         }
         // DatabaseManager tự ON DELETE CASCADE xóa customer_photos + SET NULL trên orders + enqueueDeletion!
         DatabaseManager.shared.deleteCustomer(id: customer.id)
+        PhoneContactsSyncService.shared.syncDeleteCustomer(customer, enabled: settings.phoneContactsSyncEnabled)
         reloadAll()
+    }
+
+    /// Đồng bộ toàn bộ khách hàng hiện có trong app sang Danh bạ iPhone (Thêm/Cập nhật, không xóa liên hệ cá nhân)
+    func syncAllCustomersToPhoneContacts() async {
+        let result = await PhoneContactsSyncService.shared.syncAllCustomers(customers)
+        if result.permissionDenied {
+            showToast("Hãy cấp quyền Danh bạ trong Cài đặt iPhone")
+        } else if result.failed > 0 {
+            showToast("Đã đồng bộ \(result.synced) khách (\(result.failed) lỗi)")
+        } else {
+            showToast("Đã đồng bộ \(result.synced) khách vào nhóm Bách Hóa Xanh")
+        }
     }
 
     func orders(for customer: Customer) -> [Order] {

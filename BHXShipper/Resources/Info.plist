@@ -48,6 +48,8 @@
 	<string>Ứng dụng cần quyền Lưu ảnh để tải ảnh ghép tổng hợp hóa đơn cuối ngày và nộp gộp về Thư viện ảnh iPhone chỉ với 1 chạm.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Ứng dụng cần quyền Vị trí để lưu tọa độ GPS nhà khách hàng không có địa chỉ cụ thể và mở chỉ đường Google Maps.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Ứng dụng cần quyền Danh bạ để tự động đồng bộ thêm, sửa, xóa khách hàng Bách Hóa Xanh vào Danh bạ iPhone giúp hiển thị tên khách khi có cuộc gọi đến.</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>zalo</string>

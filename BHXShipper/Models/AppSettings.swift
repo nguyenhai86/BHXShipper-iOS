@@ -102,6 +102,9 @@ struct AppSettings: Codable, Equatable {
     var debtReminderHour: Int = 21
     var debtReminderMinute: Int = 0
 
+    // Đồng bộ danh bạ khách hàng BHX sang Danh bạ iPhone (Thêm / Sửa / Xóa tự động)
+    var phoneContactsSyncEnabled: Bool = true
+
     // Danh sách tên thu ngân hay giao (để bấm chọn 1 chạm)
     var savedCashierNames: [String] = []
     // Danh sách nhãn khách hàng tự thêm
@@ -128,6 +131,7 @@ struct AppSettings: Codable, Equatable {
         debtReminderEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .debtReminderEnabled)) ?? true
         debtReminderHour = (try? c.decodeIfPresent(Int.self, forKey: .debtReminderHour)) ?? 21
         debtReminderMinute = (try? c.decodeIfPresent(Int.self, forKey: .debtReminderMinute)) ?? 0
+        phoneContactsSyncEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .phoneContactsSyncEnabled)) ?? true
         savedCashierNames = (try? c.decodeIfPresent([String].self, forKey: .savedCashierNames)) ?? []
         customCustomerTags = (try? c.decodeIfPresent([String].self, forKey: .customCustomerTags)) ?? []
 

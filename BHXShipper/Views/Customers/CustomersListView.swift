@@ -9,6 +9,8 @@ struct CustomersListView: View {
     @State private var onlyWithHousePhoto: Bool = false
     @State private var onlyWithGPS: Bool = false
     @State private var showAddCustomer = false
+    @State private var showSyncContactsConfirm = false
+    @State private var isSyncingContacts = false
 
     private var filteredCustomers: [Customer] {
         let normQuery = searchText.vietnameseNormalized
@@ -125,6 +127,20 @@ struct CustomersListView: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "Tên, SĐT...")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        showSyncContactsConfirm = true
+                    } label: {
+                        if isSyncingContacts {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "person.crop.circle.badge.checkmark")
+                        }
+                    }
+                    .disabled(isSyncingContacts || store.customers.isEmpty)
+                    .accessibilityLabel("Đồng bộ sang Danh bạ iPhone")
+                }
+
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         showAddCustomer = true
@@ -132,6 +148,20 @@ struct CustomersListView: View {
                         Image(systemName: "person.badge.plus")
                     }
                 }
+            }
+            .confirmationDialog(
+                "Đồng bộ \(store.customers.count) khách vào nhóm \"Bách Hóa Xanh\" trên Danh bạ iPhone?",
+                isPresented: $showSyncContactsConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Đồng bộ ngay") {
+                    isSyncingContacts = true
+                    Task {
+                        await store.syncAllCustomersToPhoneContacts()
+                        isSyncingContacts = false
+                    }
+                }
+                Button("Hủy", role: .cancel) {}
             }
             .sheet(isPresented: $showAddCustomer) {
                 CustomerFormView(existingCustomer: nil)

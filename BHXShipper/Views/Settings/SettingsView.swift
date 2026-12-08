@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var storageRefreshTick: Int = 0
     @State private var exportFileURL: URL? = nil
     @State private var isSendingTestNotif = false
+    @State private var isSyncingPhoneContacts = false
 
     private var reminderTimeBinding: Binding<Date> {
         Binding(
@@ -219,6 +220,37 @@ struct SettingsView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(.secondary)
                         }
+                    }
+
+                    Toggle(isOn: $draftSettings.phoneContactsSyncEnabled) {
+                        Label("Đồng bộ Danh bạ iPhone", systemImage: "person.crop.circle.badge.checkmark")
+                    }
+                    .onChange(of: draftSettings.phoneContactsSyncEnabled) { enabled in
+                        if enabled {
+                            Task {
+                                let ok = await PhoneContactsSyncService.shared.requestAccessIfNeeded()
+                                if !ok {
+                                    store.showToast("Hãy bật quyền Danh bạ trong Cài đặt iPhone")
+                                }
+                            }
+                        }
+                    }
+
+                    if draftSettings.phoneContactsSyncEnabled {
+                        Button {
+                            isSyncingPhoneContacts = true
+                            Task {
+                                await store.syncAllCustomersToPhoneContacts()
+                                isSyncingPhoneContacts = false
+                            }
+                        } label: {
+                            HStack {
+                                if isSyncingPhoneContacts { ProgressView().scaleEffect(0.8) }
+                                Label("Đồng bộ ngay (\(store.customers.count) khách)", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                        }
+                        .disabled(isSyncingPhoneContacts || store.customers.isEmpty)
                     }
 
                     Button {
