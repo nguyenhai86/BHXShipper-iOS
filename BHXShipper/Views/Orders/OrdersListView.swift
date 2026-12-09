@@ -117,8 +117,13 @@ struct OrdersListView: View {
         }
     }
 
+    private var preferredQuickCashier: Cashier? {
+        store.cashiers.first { $0.name.vietnameseNormalized.contains("qr") }
+            ?? store.cashiers.first { !$0.isSafeDeposit }
+    }
+
     private var batchEligibleOrders: [Order] {
-        filteredOrders.filter { $0.needsCashHandover }
+        filteredOrders
     }
 
     private var hasExtraFilters: Bool {
@@ -220,13 +225,26 @@ struct OrdersListView: View {
                                 } label: {
                                     OrderRowCard(order: order, linkedCustomer: store.customer(forOrder: order))
                                 }
-                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                     if order.needsCashHandover {
+                                        if let quickCashier = preferredQuickCashier {
+                                            Button {
+                                                store.handoverOrders(
+                                                    orderIds: [order.id],
+                                                    cashier: quickCashier,
+                                                    collageImage: nil
+                                                )
+                                            } label: {
+                                                Label(quickCashier.name, systemImage: "checkmark.seal.fill")
+                                            }
+                                            .tint(.green)
+                                        }
+
                                         Button {
                                             quickHandoverOrder = order
                                         } label: {
                                             Label(
-                                                order.paymentMethod == .bankTransferShipper ? "Đưa két" : "Nộp",
+                                                order.paymentMethod == .bankTransferShipper ? "Đưa két" : "Chọn thu ngân",
                                                 systemImage: "banknote.fill"
                                             )
                                         }
@@ -317,9 +335,10 @@ struct OrdersListView: View {
 
                 if isBatchMode {
                     let chosenOrders = batchEligibleOrders.filter { selectedIdsForHandover.contains($0.id) }
-                    let totalCash = chosenOrders.reduce(0) { $0 + $1.collectAmount }
+                    let chosenCashOrders = chosenOrders.filter { $0.needsCashHandover }
+                    let totalCash = chosenCashOrders.reduce(0) { $0 + $1.collectAmount }
 
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Button(selectedIdsForHandover.count == batchEligibleOrders.count ? "Bỏ hết" : "Chọn hết") {
                             if selectedIdsForHandover.count == batchEligibleOrders.count {
                                 selectedIdsForHandover.removeAll()
@@ -341,6 +360,16 @@ struct OrdersListView: View {
                         Spacer()
 
                         Button {
+                            openMultiStopRoute(for: chosenOrders)
+                        } label: {
+                            Image(systemName: "map.fill")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.blue)
+                        .disabled(chosenOrders.isEmpty)
+                        .accessibilityLabel("Lộ trình Google Maps")
+
+                        Button {
                             showBatchCollageSheet = true
                         } label: {
                             Image(systemName: "photo.stack")
@@ -356,7 +385,7 @@ struct OrdersListView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.orange)
-                        .disabled(chosenOrders.isEmpty)
+                        .disabled(chosenCashOrders.isEmpty)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -377,7 +406,7 @@ struct OrdersListView: View {
                         if isBatchMode {
                             Text("Xong").fontWeight(.bold)
                         } else {
-                            Label("Nộp gộp", systemImage: "checklist")
+                            Label("Chọn", systemImage: "checklist")
                         }
                     }
                 }
@@ -403,7 +432,7 @@ struct OrdersListView: View {
                 )
             }
             .sheet(isPresented: $showBatchHandoverSheet) {
-                let chosen = batchEligibleOrders.filter { selectedIdsForHandover.contains($0.id) }
+                let chosen = batchEligibleOrders.filter { selectedIdsForHandover.contains($0.id) && $0.needsCashHandover }
                 CashierHandoverSheet(ordersToHandover: chosen) {
                     isBatchMode = false
                     selectedIdsForHandover.removeAll()
@@ -428,6 +457,22 @@ struct OrdersListView: View {
             selectedIdsForHandover.remove(id)
         } else {
             selectedIdsForHandover.insert(id)
+        }
+    }
+
+    private func openMultiStopRoute(for selectedOrders: [Order]) {
+        let stops: [(latitude: Double?, longitude: Double?, address: String)] = selectedOrders.map { order in
+            let cust = store.customer(forOrder: order)
+            let addr = !order.deliveryAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? order.deliveryAddress
+                : (cust?.address ?? "")
+            return (cust?.latitude, cust?.longitude, addr)
+        }
+        let count = ExternalAppsHelper.openGoogleMapsMultiStopRoute(stops: stops)
+        if count == 0 {
+            store.showToast("Các đơn đã chọn chưa có địa chỉ / GPS")
+        } else {
+            store.showToast("Mở lộ trình \(count) điểm trên Google Maps")
         }
     }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Photos
 
 /// Màn hình Chụp / Nhập đơn siêu gọn:
 /// - Chụp 1 ảnh nhiều hóa đơn (tự cắt & xoay thẳng) HOẶC chọn 1–10 ảnh từ Thư viện (tự ghép chéo bill + màn hình App BHX)
@@ -10,6 +11,7 @@ struct CaptureOrderView: View {
 
     @State private var showCamera = false
     @State private var showPhotoLibrary = false
+    @State private var isLoadingRecentScreenshots = false
 
     @State private var capturedImage: UIImage? = nil
     @State private var batchTotalImages: Int = 1
@@ -113,6 +115,26 @@ struct CaptureOrderView: View {
                         .foregroundColor(.primary)
                         .cornerRadius(14)
                 }
+
+                Button {
+                    importRecentScreenshots()
+                } label: {
+                    HStack(spacing: 8) {
+                        if isLoadingRecentScreenshots {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "iphone")
+                        }
+                        Text("Ảnh chụp màn hình gần nhất")
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(Color.blue.opacity(0.12))
+                    .foregroundColor(.blue)
+                    .cornerRadius(14)
+                }
+                .disabled(isLoadingRecentScreenshots)
             }
 
             if !store.settings.isGeminiConfigured {
@@ -709,6 +731,68 @@ struct CaptureOrderView: View {
                 useCroppedImage: true
             )
         ]
+    }
+
+    private func importRecentScreenshots() {
+        isLoadingRecentScreenshots = true
+        Task {
+            let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            guard status == .authorized || status == .limited else {
+                isLoadingRecentScreenshots = false
+                store.showToast("Hãy cấp quyền Thư viện ảnh trong Cài đặt")
+                return
+            }
+
+            let loadedImages: [UIImage] = await Task.detached(priority: .userInitiated) { () -> [UIImage] in
+                let opts = PHFetchOptions()
+                opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+                opts.predicate = NSPredicate(format: "(mediaSubtype & %lu) != 0", PHAssetMediaSubtype.photoScreenshot.rawValue)
+                opts.fetchLimit = 10
+
+                let fetched = PHAsset.fetchAssets(with: .image, options: opts)
+                guard fetched.count > 0 else { return [] }
+
+                // Lấy tất cả ảnh chụp màn hình trong 10 phút gần nhất (tối đa 5 ảnh); nếu không có thì lấy 1 ảnh chụp màn hình mới nhất!
+                let cutoff = Date().addingTimeInterval(-10 * 60)
+                var chosenAssets: [PHAsset] = []
+                fetched.enumerateObjects { asset, _, stop in
+                    if let created = asset.creationDate, created >= cutoff {
+                        chosenAssets.append(asset)
+                        if chosenAssets.count >= 5 { stop.pointee = true }
+                    } else if chosenAssets.isEmpty {
+                        chosenAssets.append(asset)
+                        stop.pointee = true
+                    } else {
+                        stop.pointee = true
+                    }
+                }
+
+                let manager = PHImageManager.default()
+                let reqOpts = PHImageRequestOptions()
+                reqOpts.isSynchronous = true
+                reqOpts.deliveryMode = .highQualityFormat
+                reqOpts.isNetworkAccessAllowed = true
+
+                var out: [UIImage] = []
+                for asset in chosenAssets.reversed() {
+                    manager.requestImageDataAndOrientation(for: asset, options: reqOpts) { data, _, _, _ in
+                        if let data = data, let img = UIImage(data: data) {
+                            let ready = ImageStorageService.shared.prepareForOCR(img, maxDimension: 2400)
+                            out.append(ready)
+                        }
+                    }
+                }
+                return out
+            }.value
+
+            isLoadingRecentScreenshots = false
+            if loadedImages.isEmpty {
+                store.showToast("Không tìm thấy ảnh chụp màn hình")
+            } else {
+                store.showToast("Đã lấy \(loadedImages.count) ảnh chụp màn hình mới nhất")
+                handlePickedMultipleImages(loadedImages)
+            }
+        }
     }
 
     private func savePendingOfflineOrder(image: UIImage) {

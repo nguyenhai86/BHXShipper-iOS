@@ -1058,8 +1058,8 @@ final class AppStore: ObservableObject {
         let cleanPhone = phone.normalizedVNPhone
         guard cleanPhone.count >= 9 else { return nil }
 
-        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanAddr = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = name.cleanedBHXCustomerName
+        let cleanAddr = address.cleanedBHXAddress
 
         if var existing = customers.first(where: { $0.normalizedPhone == cleanPhone }) {
             var changed = false
@@ -1106,6 +1106,8 @@ final class AppStore: ObservableObject {
     func saveCustomer(_ customer: Customer) -> Customer {
         let previousPhone = customers.first(where: { $0.id == customer.id })?.normalizedPhone
         var updated = customer
+        updated.name = updated.name.cleanedBHXCustomerName
+        updated.address = updated.address.cleanedBHXAddress
         updated.phone = updated.phone.normalizedVNPhone
         if updated.zaloLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !updated.phone.isEmpty {
             updated.zaloLink = "https://zalo.me/\(updated.phone)"
@@ -1227,6 +1229,81 @@ final class AppStore: ObservableObject {
         } else {
             showToast("Đã đồng bộ \(result.synced) khách vào nhóm Bách Hóa Xanh")
         }
+    }
+
+    /// Dọn sạch dữ liệu rác cũ (tên lặp "Anh Anh / Chị Chị", địa chỉ lặp đôi phường/tỉnh, "Tính" -> "Tỉnh", ghi chú nút "Chọn Bắt đầu giao", năm OCR sai)
+    @discardableResult
+    func cleanLegacyDirtyData() -> (customersFixed: Int, ordersFixed: Int) {
+        var customersFixed = 0
+        var ordersFixed = 0
+        let now = Date()
+        let cal = Calendar.current
+        let twoDaysAhead = cal.date(byAdding: .day, value: 2, to: now) ?? now
+        let currentYear = cal.component(.year, from: now)
+
+        for var cust in customers {
+            let newName = cust.name.cleanedBHXCustomerName
+            let newAddr = cust.address.cleanedBHXAddress
+            let newNote = cust.note.cleanedBHXNote
+            if newName != cust.name || newAddr != cust.address || newNote != cust.note {
+                cust.name = newName
+                cust.address = newAddr
+                cust.note = newNote
+                cust.updatedAt = now
+                cust.syncStatus = .pending
+                DatabaseManager.shared.upsertCustomer(cust)
+                customersFixed += 1
+            }
+        }
+
+        for var ord in orders {
+            var changed = false
+            let newCustName = ord.customerNameHint.cleanedBHXCustomerName
+            let newRecvName = ord.receiverName.cleanedBHXCustomerName
+            let newAddr = ord.deliveryAddress.cleanedBHXAddress
+            let newNote = ord.note.cleanedBHXNote
+            if newCustName != ord.customerNameHint { ord.customerNameHint = newCustName; changed = true }
+            if newRecvName != ord.receiverName { ord.receiverName = newRecvName; changed = true }
+            if newAddr != ord.deliveryAddress { ord.deliveryAddress = newAddr; changed = true }
+            if newNote != ord.note { ord.note = newNote; changed = true }
+
+            // Tự sửa ngày giao bị OCR đọc nhầm năm tương lai (VD 2028 -> 2026)
+            if ord.deliveryTime > twoDaysAhead {
+                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: ord.deliveryTime)
+                comps.year = currentYear
+                if let fixed = cal.date(from: comps) {
+                    ord.deliveryTime = fixed
+                    changed = true
+                }
+            }
+            // Tự sửa điểm sử dụng vô lý từ lỗi Offline OCR cũ (pointsUsed >= totalAmount khi vẫn thu tiền)
+            if ord.totalAmount > 0 && ord.collectAmount > 0 && ord.pointsUsed > 0 {
+                if ord.pointsUsed >= ord.totalAmount ||
+                    (ord.pointsUsed == ord.collectAmount && abs(ord.totalAmount - ord.collectAmount) < ord.pointsUsed / 2) {
+                    ord.pointsUsed = 0
+                    changed = true
+                }
+            }
+            if ord.totalAmount == 0 && ord.collectAmount > 0 {
+                ord.totalAmount = ord.collectAmount
+                changed = true
+            }
+
+            if changed {
+                ord.updatedAt = now
+                ord.syncStatus = .pending
+                DatabaseManager.shared.upsertOrder(ord)
+                ordersFixed += 1
+            }
+        }
+
+        if customersFixed > 0 || ordersFixed > 0 {
+            reloadAll()
+            showToast("Đã làm sạch \(customersFixed) khách & \(ordersFixed) đơn")
+        } else {
+            showToast("Dữ liệu đã sạch sẵn rồi!")
+        }
+        return (customersFixed, ordersFixed)
     }
 
     func orders(for customer: Customer) -> [Order] {
@@ -1417,7 +1494,7 @@ final class AppStore: ObservableObject {
             let cleanPhone = (item.customerPhone ?? "").normalizedVNPhone
             let last4 = (item.customerPhoneLast4?.filter({ $0.isNumber })).flatMap({ $0.count == 4 ? $0 : nil })
                 ?? (cleanPhone.count >= 4 ? cleanPhone.phoneLast4 : "")
-            let custName = (item.customerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let custName = (item.customerName ?? "").cleanedBHXCustomerName
 
             let cropped: UIImage?
             if analysis.sourceType == .receiptPhoto {
@@ -1462,10 +1539,10 @@ final class AppStore: ObservableObject {
             var resolvedCustName = custName
             var resolvedPhone = cleanPhone
             var resolvedLast4 = last4
-            var resolvedReceiverName = item.receiverName ?? ""
+            var resolvedReceiverName = (item.receiverName ?? "").cleanedBHXCustomerName
             var resolvedReceiverPhone = (item.receiverPhone ?? "").normalizedVNPhone
-            var resolvedAddress = item.deliveryAddress ?? ""
-            var resolvedNote = item.note ?? ""
+            var resolvedAddress = (item.deliveryAddress ?? "").cleanedBHXAddress
+            var resolvedNote = (item.note ?? "").cleanedBHXNote
             var matchedPendingInfoId: String? = nil
             var finalMatchReason = isDupBlocked ? nil : reason
             var exceptionNote: String? = isDupBlocked ? nil : matchException

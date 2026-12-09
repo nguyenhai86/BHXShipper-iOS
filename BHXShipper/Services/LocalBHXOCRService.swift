@@ -628,11 +628,11 @@ final class LocalBHXOCRService {
             }
         }
 
-        // Nối TRỌN VẸN các trường nhiều dòng bằng khoảng trắng chuẩn!
-        let customerName = sanitizeMultilineText(buffers[.customerName] ?? [])
-        let receiverName = sanitizeMultilineText(buffers[.receiverName] ?? [])
-        let address = sanitizeMultilineText(buffers[.address] ?? [])
-        let note = sanitizeMultilineText(buffers[.note] ?? [])
+        // Nối TRỌN VẸN các trường nhiều dòng bằng khoảng trắng chuẩn + làm sạch tên lặp/địa chỉ lặp/rác nút App BHX!
+        let customerName = sanitizeMultilineText(buffers[.customerName] ?? []).cleanedBHXCustomerName
+        let receiverName = sanitizeMultilineText(buffers[.receiverName] ?? []).cleanedBHXCustomerName
+        let address = sanitizeMultilineText(buffers[.address] ?? []).cleanedBHXAddress
+        let note = sanitizeMultilineText(buffers[.note] ?? []).cleanedBHXNote
         let slotRaw = sanitizeMultilineText(buffers[.deliverySlot] ?? [])
         let deliverySlot = slotRaw.isEmpty ? headerSlot : slotRaw
 

@@ -14,6 +14,7 @@ struct DashboardView: View {
     @State private var previewBatchCollage: (image: UIImage, title: String)? = nil
     @State private var showUnpaidDebtSheet = false
     @State private var showPromisesSheet = false
+    @State private var expandedCashierGroupIds: Set<String> = []
 
     private var dayOrders: [Order] {
         store.orders(on: selectedDate)
@@ -478,60 +479,139 @@ struct DashboardView: View {
         return "\(amount)đ"
     }
 
-    /// Đợt nộp tiền trong ngày (`handover_batches` — FK1 `cashier_id` & ảnh ghép đợt nộp)
+    private struct GroupedDayHandover: Identifiable {
+        let id: String
+        let cashierId: String
+        let cashierName: String
+        let isSafeDeposit: Bool
+        let batches: [HandoverBatch]
+        var totalAmount: Int { batches.reduce(0) { $0 + $1.totalAmount } }
+        var totalOrders: Int { batches.reduce(0) { $0 + $1.orderCount } }
+        var latestTime: Date { batches.map { $0.handoverTime }.max() ?? Date() }
+    }
+
+    private var groupedDayBatches: [GroupedDayHandover] {
+        let grouped = Dictionary(grouping: dayBatches, by: { $0.cashierId })
+        return grouped.compactMap { cid, list -> GroupedDayHandover? in
+            guard let first = list.first else { return nil }
+            let resolvedCashier = store.cashier(forId: cid)
+            let name = resolvedCashier?.name ?? first.cashierName
+            let isSafe = resolvedCashier?.isSafeDeposit ?? (cid == Cashier.safeDepositId)
+            return GroupedDayHandover(
+                id: cid,
+                cashierId: cid,
+                cashierName: name,
+                isSafeDeposit: isSafe,
+                batches: list.sorted { $0.handoverTime > $1.handoverTime }
+            )
+        }.sorted { $0.totalAmount > $1.totalAmount }
+    }
+
+    /// Đợt nộp tiền trong ngày — gom gọn theo từng thu ngân (VD: 6 đợt QR BHX gộp thành 1 dòng, chạm để mở chi tiết từng đợt)
     private var handoverBatchesSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let groups = groupedDayBatches
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Image(systemName: "checkmark.seal.fill")
                     .font(.caption)
                     .foregroundColor(.green)
-                Text("Đợt nộp (\(dayBatches.count))")
+                Text("Đã nộp (\(dayBatches.count) đợt)")
                     .font(.caption.weight(.bold))
                     .foregroundColor(.secondary)
             }
 
             VStack(spacing: 0) {
-                ForEach(dayBatches) { batch in
-                    let resolvedCashier = store.cashier(forId: batch.cashierId)
-                    let displayName = resolvedCashier?.name ?? batch.cashierName
-                    let isSafe = resolvedCashier?.isSafeDeposit ?? (batch.cashierId == Cashier.safeDepositId)
+                ForEach(groups) { group in
+                    let isMulti = group.batches.count > 1
+                    let isExpanded = expandedCashierGroupIds.contains(group.id)
 
-                    HStack(spacing: 8) {
-                        Image(systemName: isSafe ? "lock.shield.fill" : "person.crop.circle.fill")
-                            .foregroundColor(isSafe ? .orange : .green)
-                            .font(.subheadline)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 8) {
+                            Image(systemName: group.isSafeDeposit ? "lock.shield.fill" : "person.crop.circle.fill")
+                                .foregroundColor(group.isSafeDeposit ? .orange : .green)
+                                .font(.subheadline)
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(displayName)
-                                .font(.subheadline.weight(.semibold))
-                            Text("\(batch.orderCount) đơn • \(batch.handoverTime.shortTimeVN)")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 4) {
+                                    Text(group.cashierName)
+                                        .font(.subheadline.weight(.semibold))
+                                    if isMulti {
+                                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                                let subText = isMulti
+                                    ? "\(group.totalOrders) đơn • \(group.batches.count) đợt • \(group.latestTime.shortTimeVN)"
+                                    : "\(group.totalOrders) đơn • \(group.latestTime.shortTimeVN)"
+                                Text(subText)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                guard isMulti else { return }
+                                if isExpanded {
+                                    expandedCashierGroupIds.remove(group.id)
+                                } else {
+                                    expandedCashierGroupIds.insert(group.id)
+                                }
+                            }
+
+                            Spacer()
+
+                            Text(group.totalAmount.vndFormatted)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(.green)
+
+                            CircleIconButton(systemName: "photo.stack", tint: .accentColor, size: 30, accessibilityLabel: "Xem ảnh ghép") {
+                                if !isMulti,
+                                   let single = group.batches.first,
+                                   let local = ImageStorageService.shared.loadImage(relativePath: single.collageLocalPath) {
+                                    previewBatchCollage = (local, "\(group.cashierName) • \(single.handoverTime.shortTimeVN)")
+                                } else {
+                                    cashierCollageTarget = CashierBreakdownItem(
+                                        cashierId: group.cashierId,
+                                        cashierName: group.cashierName,
+                                        orderCount: group.totalOrders,
+                                        totalAmount: group.totalAmount
+                                    )
+                                }
+                            }
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
 
-                        Spacer()
-
-                        Text(batch.totalAmount.vndFormatted)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundColor(.green)
-
-                        CircleIconButton(systemName: "photo.stack", tint: .accentColor, size: 30, accessibilityLabel: "Xem ảnh ghép") {
-                            if let local = ImageStorageService.shared.loadImage(relativePath: batch.collageLocalPath) {
-                                previewBatchCollage = (local, "\(displayName) • \(batch.handoverTime.shortTimeVN)")
-                            } else {
-                                cashierCollageTarget = CashierBreakdownItem(
-                                    cashierId: batch.cashierId,
-                                    cashierName: displayName,
-                                    orderCount: batch.orderCount,
-                                    totalAmount: batch.totalAmount
-                                )
+                        if isMulti && isExpanded {
+                            ForEach(group.batches) { batch in
+                                Divider().padding(.leading, 36)
+                                HStack(spacing: 8) {
+                                    Text(batch.handoverTime.shortTimeVN)
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundColor(.secondary)
+                                    Text("• \(batch.orderCount) đơn")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                    if !batch.note.isEmpty {
+                                        Text("(\(batch.note))")
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Text(batch.totalAmount.vndFormatted)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.primary)
+                                }
+                                .padding(.leading, 36)
+                                .padding(.trailing, 14)
+                                .padding(.vertical, 6)
+                                .background(Color(.tertiarySystemGroupedBackground).opacity(0.6))
                             }
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
 
-                    if batch.id != dayBatches.last?.id {
+                    if group.id != groups.last?.id {
                         Divider().padding(.leading, 12)
                     }
                 }
@@ -600,8 +680,8 @@ struct DashboardView: View {
                 .background(Color(.secondarySystemGroupedBackground))
                 .cornerRadius(12)
             } else {
-                VStack(spacing: 8) {
-                    ForEach(dayOrders.prefix(15)) { order in
+                LazyVStack(spacing: 8) {
+                    ForEach(dayOrders) { order in
                         NavigationLink {
                             OrderDetailView(orderId: order.id)
                         } label: {

@@ -254,6 +254,12 @@ struct SettingsView: View {
                     }
 
                     Button {
+                        _ = store.cleanLegacyDirtyData()
+                    } label: {
+                        Label("Dọn dữ liệu rác (tên / địa chỉ lặp)", systemImage: "sparkles")
+                    }
+
+                    Button {
                         exportLocalBackup()
                     } label: {
                         HStack {

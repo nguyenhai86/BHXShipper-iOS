@@ -59,4 +59,52 @@ enum ExternalAppsHelper {
             UIApplication.shared.open(webURL)
         }
     }
+
+    /// Mở tuyến đường Google Maps nhiều điểm dừng (tối đa 10 điểm — ưu tiên GPS từng khách, fallback địa chỉ văn bản)
+    @discardableResult
+    static func openGoogleMapsMultiStopRoute(stops: [(latitude: Double?, longitude: Double?, address: String)]) -> Int {
+        var resolved: [String] = []
+        var seen: Set<String> = []
+
+        for stop in stops {
+            let token: String
+            if let lat = stop.latitude, let lng = stop.longitude {
+                token = "\(lat),\(lng)"
+            } else {
+                let trimmed = stop.address.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                token = trimmed
+            }
+            let dedupeKey = token.lowercased()
+            if !seen.contains(dedupeKey) {
+                seen.insert(dedupeKey)
+                resolved.append(token)
+            }
+            if resolved.count >= 10 { break }
+        }
+
+        guard !resolved.isEmpty else { return 0 }
+        if resolved.count == 1, let first = stops.first(where: { ($0.latitude != nil && $0.longitude != nil) || !$0.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            openGoogleMaps(latitude: first.latitude, longitude: first.longitude, address: first.address)
+            return 1
+        }
+
+        var components = URLComponents(string: "https://www.google.com/maps/dir/")
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "api", value: "1"),
+            URLQueryItem(name: "destination", value: resolved.last),
+            URLQueryItem(name: "travelmode", value: "driving")
+        ]
+        let waypoints = resolved.dropLast()
+        if !waypoints.isEmpty {
+            queryItems.append(URLQueryItem(name: "waypoints", value: waypoints.joined(separator: "|")))
+        }
+        components?.queryItems = queryItems
+
+        if let url = components?.url {
+            UIApplication.shared.open(url)
+            return resolved.count
+        }
+        return 0
+    }
 }

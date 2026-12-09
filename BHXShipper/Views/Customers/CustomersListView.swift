@@ -8,9 +8,11 @@ struct CustomersListView: View {
     @State private var selectedSeverity: CustomerSeverity? = nil
     @State private var onlyWithHousePhoto: Bool = false
     @State private var onlyWithGPS: Bool = false
+    @State private var onlyWithBarcode: Bool = false
     @State private var showAddCustomer = false
     @State private var showSyncContactsConfirm = false
     @State private var isSyncingContacts = false
+    @State private var quickBarcodePreview: (image: UIImage, title: String)? = nil
 
     private var filteredCustomers: [Customer] {
         let normQuery = searchText.vietnameseNormalized
@@ -20,6 +22,7 @@ struct CustomersListView: View {
             if let sev = selectedSeverity, customer.severity != sev { return false }
             if onlyWithHousePhoto && store.photos(for: customer).isEmpty { return false }
             if onlyWithGPS && !customer.hasCoordinates { return false }
+            if onlyWithBarcode && customer.loyaltyBarcode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
 
             if !normQuery.isEmpty {
                 if !digitsOnly.isEmpty && customer.normalizedPhone.contains(digitsOnly) {
@@ -53,10 +56,15 @@ struct CustomersListView: View {
                 // 5 compact icon-first filter chips
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        filterChip("Tất cả (\(store.customers.count))", icon: nil, color: .accentColor, isSelected: selectedSeverity == nil && !onlyWithHousePhoto && !onlyWithGPS) {
+                        filterChip("Tất cả (\(store.customers.count))", icon: nil, color: .accentColor, isSelected: selectedSeverity == nil && !onlyWithHousePhoto && !onlyWithGPS && !onlyWithBarcode) {
                             selectedSeverity = nil
                             onlyWithHousePhoto = false
                             onlyWithGPS = false
+                            onlyWithBarcode = false
+                        }
+                        let barcodeCount = store.customers.filter { !$0.loyaltyBarcode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+                        filterChip(barcodeCount > 0 ? "Tích điểm (\(barcodeCount))" : "Tích điểm", icon: "barcode", color: .purple, isSelected: onlyWithBarcode) {
+                            onlyWithBarcode.toggle()
                         }
                         ForEach([CustomerSeverity.red, .amber], id: \.self) { sev in
                             filterChip(sev.shortName, icon: sev.iconName, color: sev.color, isSelected: selectedSeverity == sev) {
@@ -112,6 +120,14 @@ struct CustomersListView: View {
                                             longitude: customer.longitude,
                                             address: customer.address
                                         )
+                                    },
+                                    onBarcodeTap: {
+                                        if let img = BarcodeService.shared.generateBarcodeImage(
+                                            code: customer.loyaltyBarcode,
+                                            format: customer.loyaltyBarcodeFormat
+                                        ) {
+                                            quickBarcodePreview = (img, "\(customer.name) • \(customer.loyaltyBarcode)")
+                                        }
                                     }
                                 )
                             }
@@ -166,6 +182,14 @@ struct CustomersListView: View {
             .sheet(isPresented: $showAddCustomer) {
                 CustomerFormView(existingCustomer: nil)
             }
+            .sheet(isPresented: Binding(
+                get: { quickBarcodePreview != nil },
+                set: { if !$0 { quickBarcodePreview = nil } }
+            )) {
+                if let item = quickBarcodePreview {
+                    ZoomableImageView(image: item.image, title: item.title)
+                }
+            }
         }
     }
 
@@ -197,6 +221,7 @@ private struct CustomerRowCard: View {
     let onZaloTap: () -> Void
     let onNoZaloTap: () -> Void
     let onMapTap: () -> Void
+    let onBarcodeTap: () -> Void
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
@@ -264,6 +289,9 @@ private struct CustomerRowCard: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 6) {
+                if !customer.loyaltyBarcode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    CircleIconButton(systemName: "barcode", tint: .purple, size: 30, accessibilityLabel: "Mã tích điểm", action: onBarcodeTap)
+                }
                 if !customer.normalizedPhone.isEmpty {
                     CircleIconButton(systemName: "doc.on.doc", tint: .secondary, size: 30, accessibilityLabel: "Copy SĐT", action: onCopyPhoneTap)
                     if customer.hasNoZalo {

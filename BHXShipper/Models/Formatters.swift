@@ -47,6 +47,90 @@ extension String {
         guard suffix.count >= 15 && suffix.count <= 17 else { return false }
         return suffix.allSatisfy { $0.isNumber }
     }
+
+    /// Chuẩn hóa tên khách BHX: gộp khoảng trắng thừa + xóa lặp danh xưng ("Anh Anh Cường" -> "Anh Cường", "Chị Chị Xuân" -> "Chị Xuân")
+    var cleanedBHXCustomerName: String {
+        let collapsed = self
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !collapsed.isEmpty else { return "" }
+
+        var words = collapsed.components(separatedBy: " ")
+        let honorifics: Set<String> = ["anh", "chi", "co", "chu", "bac", "em", "ong", "ba"]
+        while words.count >= 2 {
+            let w0 = words[0].vietnameseNormalized
+            let w1 = words[1].vietnameseNormalized
+            if honorifics.contains(w0) && w0 == w1 {
+                words.removeFirst()
+            } else {
+                break
+            }
+        }
+        return words.joined(separator: " ")
+    }
+
+    /// Chuẩn hóa địa chỉ BHX: sửa "Tính " -> "Tỉnh ", xóa lặp đôi cụm cuối ("Phường Quy Nhơn Tây, Tỉnh Gia Lai, Phường Quy Nhơn Tây, Tỉnh Gia Lai")
+    var cleanedBHXAddress: String {
+        var text = self
+            .replacingOccurrences(of: "Tính Gia Lai", with: "Tỉnh Gia Lai")
+            .replacingOccurrences(of: "Tính Bình Định", with: "Tỉnh Bình Định")
+            .replacingOccurrences(of: #"\bTính\s+"#, with: "Tỉnh ", options: .regularExpression)
+            .replacingOccurrences(of: #",\s*,+"#, with: ", ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",")))
+        guard !text.isEmpty else { return "" }
+
+        var parts = text
+            .components(separatedBy: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        // 1. Xóa cụm lặp đôi liên tiếp ở cuối (VD: [..., "Phường Quy Nhơn Tây", "Tỉnh Gia Lai", "Phường Quy Nhơn Tây", "Tỉnh Gia Lai"])
+        var changed = true
+        while changed && parts.count >= 2 {
+            changed = false
+            let maxBlock = min(3, parts.count / 2)
+            for blockLen in stride(from: maxBlock, through: 1, by: -1) {
+                let tailA = parts[(parts.count - 2 * blockLen)..<(parts.count - blockLen)].map { $0.vietnameseNormalized }
+                let tailB = parts[(parts.count - blockLen)..<parts.count].map { $0.vietnameseNormalized }
+                if tailA == tailB {
+                    parts.removeLast(blockLen)
+                    changed = true
+                    break
+                }
+            }
+        }
+
+        // 2. Xóa từng mảnh trùng hệt nhau liền kề
+        var deduped: [String] = []
+        for p in parts {
+            if let last = deduped.last, last.vietnameseNormalized == p.vietnameseNormalized {
+                continue
+            }
+            deduped.append(p)
+        }
+        text = deduped.joined(separator: ", ")
+        return text
+    }
+
+    /// Lọc sạch chữ nút giao diện App BHX bị OCR dính vào ghi chú ("Chọn Bắt đầu giao • Chat với khách")
+    var cleanedBHXNote: String {
+        let lines = self.components(separatedBy: .newlines).compactMap { rawLine -> String? in
+            let s = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty else { return nil }
+            let n = s.vietnameseNormalized
+            if n.contains("bat dau giao") || n.contains("chat voi khach") || n == "chon" || n.hasPrefix("chon ") {
+                let stripped = s
+                    .replacingOccurrences(of: #"(?i)chọn\s*"#, with: "", options: .regularExpression)
+                    .replacingOccurrences(of: #"(?i)b[ắă]t\s*đầu\s*giao\s*"#, with: "", options: .regularExpression)
+                    .replacingOccurrences(of: #"(?i)chat\s*với\s*khách\s*"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "•.()*-")))
+                return stripped.isEmpty ? nil : stripped
+            }
+            return s
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 
 extension Int {

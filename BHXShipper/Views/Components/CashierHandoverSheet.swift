@@ -217,16 +217,21 @@ struct CashierHandoverSheet: View {
         let batchNote = note
 
         Task {
-            let collage = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-                // Tự tạo ảnh ghép tổng hợp cho đợt nộp (nếu các đơn có ảnh cục bộ) để lưu vào bảng `handover_batches`
-                return ReceiptCollageService.shared.generateCollage(
-                    orders: targetOrders,
-                    title: targetCashier.name,
-                    subtitle: nil,
-                    cashierName: targetCashier.name,
-                    prefetchedCloudImages: [:]
-                )
-            }.value
+            // Chỉ tạo ảnh ghép tổng hợp khi nộp >= 2 đơn (nộp lẻ 1 đơn đã có sẵn ảnh hóa đơn gốc -> không tạo ảnh trùng tốn dung lượng!)
+            let collage: UIImage?
+            if targetOrders.count > 1 {
+                collage = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                    return ReceiptCollageService.shared.generateCollage(
+                        orders: targetOrders,
+                        title: targetCashier.name,
+                        subtitle: nil,
+                        cashierName: targetCashier.name,
+                        prefetchedCloudImages: [:]
+                    )
+                }.value
+            } else {
+                collage = nil
+            }
 
             store.handoverOrders(
                 orderIds: targetOrders.map { $0.id },
