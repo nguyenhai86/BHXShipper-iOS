@@ -408,7 +408,9 @@ struct CaptureOrderView: View {
                 let result: GeminiImageAnalysisResult?
                 let originalImage: UIImage
                 let preCroppedImage: UIImage?
+                let visionRawText: String
                 let usedOffline: Bool
+                let fallbackReason: String?
                 let errorMessage: String?
             }
             var outcomes: [JobOutcome] = []
@@ -427,26 +429,75 @@ struct CaptureOrderView: View {
                 await withTaskGroup(of: JobOutcome.self) { group in
                     var nextIdx = 0
 
+                    func shortAIReason(_ error: Error) -> String {
+                        let msg = error.localizedDescription
+                        if msg.contains("429") { return "AI hết lượt (429)" }
+                        if msg.contains("404") { return "Model 404 — đổi Model trong Cài đặt" }
+                        if msg.contains("403") || msg.contains("400") || msg.contains("API_KEY") { return "Lỗi API Key" }
+                        if msg.contains("503") || msg.contains("500") { return "Server AI bận" }
+                        return "Mạng yếu / AI timeout"
+                    }
+
                     func enqueue(_ jobIdx: Int) {
                         let job = jobs[jobIdx]
                         group.addTask(priority: .userInitiated) {
                             switch job {
                             case .preCropped(let unit):
+                                var reason: String? = nil
                                 do {
-                                    if let aiItem = try await GeminiService.shared.analyzePreCroppedReceipt(unit.croppedImage, settings: settings),
-                                       (aiItem.invoiceCode?.isValidBHXInvoiceCode == true) {
-                                        return JobOutcome(
-                                            index: jobIdx,
-                                            sourceType: .receiptPhoto,
-                                            result: GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: [aiItem]),
-                                            originalImage: unit.originalImage,
-                                            preCroppedImage: unit.croppedImage,
-                                            usedOffline: false,
-                                            errorMessage: nil
-                                        )
+                                    if let aiItem = try await GeminiService.shared.analyzePreCroppedReceipt(
+                                        unit.croppedImage,
+                                        visionHintText: unit.visionRawText,
+                                        settings: settings
+                                    ) {
+                                        // Nếu AI đọc tốt tiền/mặt hàng nhưng thiếu 1 ký tự mã OV, ghép bù mã OV hợp lệ từ Vision thay vì vứt kết quả AI!
+                                        let resolvedOV = (aiItem.invoiceCode?.isValidBHXInvoiceCode == true)
+                                            ? aiItem.invoiceCode
+                                            : unit.offlineFallbackItem.invoiceCode
+                                        if resolvedOV?.isValidBHXInvoiceCode == true {
+                                            let mergedItem = GeminiExtractedItem(
+                                                invoiceCode: resolvedOV,
+                                                deliveryCode: aiItem.deliveryCode,
+                                                deliverySlot: (aiItem.deliverySlot?.isEmpty == false) ? aiItem.deliverySlot : unit.offlineFallbackItem.deliverySlot,
+                                                deliveryTimeText: (aiItem.deliveryTimeText?.isEmpty == false) ? aiItem.deliveryTimeText : unit.offlineFallbackItem.deliveryTimeText,
+                                                summary: aiItem.summary,
+                                                hasShippingFeeLine: aiItem.hasShippingFeeLine,
+                                                hasBankTransferLine: aiItem.hasBankTransferLine,
+                                                isStorePickup: aiItem.isStorePickup,
+                                                totalAmount: aiItem.totalAmount,
+                                                collectAmount: aiItem.collectAmount,
+                                                transferAmount: aiItem.transferAmount,
+                                                pointsUsed: aiItem.pointsUsed,
+                                                paymentMethod: aiItem.paymentMethod,
+                                                customerName: (aiItem.customerName?.isEmpty == false) ? aiItem.customerName : unit.offlineFallbackItem.customerName,
+                                                customerPhone: aiItem.customerPhone,
+                                                customerPhoneLast4: (aiItem.customerPhoneLast4?.count == 4) ? aiItem.customerPhoneLast4 : unit.offlineFallbackItem.customerPhoneLast4,
+                                                receiverName: aiItem.receiverName,
+                                                receiverPhone: aiItem.receiverPhone,
+                                                deliveryAddress: aiItem.deliveryAddress,
+                                                note: aiItem.note,
+                                                staffCode: (aiItem.staffCode?.isEmpty == false) ? aiItem.staffCode : unit.offlineFallbackItem.staffCode,
+                                                boundingBox: aiItem.boundingBox,
+                                                rotationDegrees: aiItem.rotationDegrees
+                                            )
+                                            return JobOutcome(
+                                                index: jobIdx,
+                                                sourceType: .receiptPhoto,
+                                                result: GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: [mergedItem]),
+                                                originalImage: unit.originalImage,
+                                                preCroppedImage: unit.croppedImage,
+                                                visionRawText: unit.visionRawText,
+                                                usedOffline: false,
+                                                fallbackReason: nil,
+                                                errorMessage: nil
+                                            )
+                                        }
+                                        reason = "AI không đọc được mã OV"
+                                    } else {
+                                        reason = "AI không trả về dữ liệu"
                                     }
                                 } catch {
-                                    // Hết lượt 429 / mất mạng -> dùng ngay kết quả Apple Vision đã đọc sẵn trên tờ bill đứng thẳng!
+                                    reason = shortAIReason(error)
                                 }
                                 return JobOutcome(
                                     index: jobIdx,
@@ -454,7 +505,9 @@ struct CaptureOrderView: View {
                                     result: GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: [unit.offlineFallbackItem]),
                                     originalImage: unit.originalImage,
                                     preCroppedImage: unit.croppedImage,
+                                    visionRawText: unit.visionRawText,
                                     usedOffline: true,
+                                    fallbackReason: reason,
                                     errorMessage: nil
                                 )
 
@@ -467,10 +520,13 @@ struct CaptureOrderView: View {
                                         result: res,
                                         originalImage: img,
                                         preCroppedImage: nil,
+                                        visionRawText: "",
                                         usedOffline: false,
+                                        fallbackReason: nil,
                                         errorMessage: nil
                                     )
                                 } catch {
+                                    let reason = shortAIReason(error)
                                     if let localRes = await LocalBHXOCRService.shared.analyzeImage(img) {
                                         return JobOutcome(
                                             index: jobIdx,
@@ -478,7 +534,9 @@ struct CaptureOrderView: View {
                                             result: localRes,
                                             originalImage: img,
                                             preCroppedImage: nil,
+                                            visionRawText: "",
                                             usedOffline: true,
+                                            fallbackReason: reason,
                                             errorMessage: nil
                                         )
                                     }
@@ -488,7 +546,9 @@ struct CaptureOrderView: View {
                                         result: nil,
                                         originalImage: img,
                                         preCroppedImage: nil,
+                                        visionRawText: "",
                                         usedOffline: false,
+                                        fallbackReason: nil,
                                         errorMessage: "Hóa đơn \(jobIdx + 1): \(error.localizedDescription)"
                                     )
                                 }
@@ -526,11 +586,16 @@ struct CaptureOrderView: View {
             for out in ordered {
                 if let res = out.result {
                     lastSource = out.sourceType
-                    let generated = store.buildReviewDrafts(
+                    var generated = store.buildReviewDrafts(
                         from: res,
                         originalImage: out.originalImage,
                         preCroppedImage: out.preCroppedImage
                     )
+                    for idx in generated.indices where generated[idx].sourceType == .receiptPhoto {
+                        generated[idx].ocrEngineLabel = out.usedOffline ? "Offline" : "AI"
+                        generated[idx].aiFallbackReason = out.fallbackReason
+                        generated[idx].visionRawText = out.visionRawText
+                    }
                     collectedDrafts.append(contentsOf: generated)
                     if out.usedOffline { usedOfflineCount += 1 }
                 } else if let err = out.errorMessage {
@@ -668,12 +733,15 @@ struct CaptureOrderView: View {
 // MARK: - Compact Draft Card (5 core items visible, secondary fields collapsed cleanly)
 
 private struct CompactDraftOrderCard: View {
+    @EnvironmentObject private var store: AppStore
+
     @Binding var draft: DraftScannedOrder
     let originalImage: UIImage
     let linkedCustomer: Customer?
     let onPreviewImage: (UIImage, String) -> Void
 
     @State private var showExtraFields: Bool = false
+    @State private var isRescanningAI: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -744,6 +812,19 @@ private struct CompactDraftOrderCard: View {
 
                         HStack(spacing: 6) {
                             OrderStatusBadge(status: draft.status)
+                            if draft.sourceType == .receiptPhoto && !draft.ocrEngineLabel.isEmpty {
+                                let isAI = draft.ocrEngineLabel == "AI"
+                                HStack(spacing: 2.5) {
+                                    Image(systemName: isAI ? "sparkles" : "iphone")
+                                    Text(draft.ocrEngineLabel)
+                                }
+                                .font(.system(size: 10, weight: .bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
+                                .background(isAI ? Color.accentColor.opacity(0.14) : Color.orange.opacity(0.16))
+                                .foregroundColor(isAI ? .accentColor : .orange)
+                                .clipShape(Capsule())
+                            }
                             if draft.sourceType == .receiptPhoto {
                                 Button {
                                     draft.customerPaid.toggle()
@@ -771,6 +852,37 @@ private struct CompactDraftOrderCard: View {
             }
 
             // Alerts ngắn gọn
+            if draft.sourceType == .receiptPhoto && draft.ocrEngineLabel == "Offline" {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                    Text(draft.aiFallbackReason ?? "Đọc Offline — kiểm tra lại số tiền")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.orange)
+                        .lineLimit(2)
+                    Spacer()
+                    if store.settings.isGeminiConfigured {
+                        Button {
+                            rescanCardWithAI()
+                        } label: {
+                            HStack(spacing: 3) {
+                                if isRescanningAI { ProgressView().scaleEffect(0.7) }
+                                Image(systemName: "sparkles")
+                                Text("Quét lại AI")
+                            }
+                            .font(.caption2.weight(.bold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(isRescanningAI)
+                    }
+                }
+                .padding(7)
+                .background(Color.orange.opacity(0.1))
+                .cornerRadius(8)
+            }
+
             if draft.sourceType == .receiptPhoto && !draft.invoiceCode.isValidBHXInvoiceCode {
                 Label("Mã OV cần đủ 17 ký tự", systemImage: "exclamationmark.octagon.fill")
                     .font(.caption.weight(.semibold))
@@ -976,6 +1088,64 @@ private struct CompactDraftOrderCard: View {
         .background(Color(.secondarySystemGroupedBackground))
         .cornerRadius(14)
         .opacity(draft.isSelected ? 1.0 : 0.52)
+    }
+
+    private func rescanCardWithAI() {
+        let targetImage = draft.croppedImage ?? originalImage
+        isRescanningAI = true
+        Task {
+            defer { isRescanningAI = false }
+            do {
+                if let aiItem = try await GeminiService.shared.analyzePreCroppedReceipt(
+                    targetImage,
+                    visionHintText: draft.visionRawText.isEmpty ? nil : draft.visionRawText,
+                    settings: store.settings
+                ) {
+                    if let ov = aiItem.invoiceCode?.normalizedOVCode, ov.isValidBHXInvoiceCode {
+                        draft.invoiceCode = ov
+                    }
+                    if let dt = Date.fromBHXString(aiItem.deliveryTimeText) {
+                        draft.deliveryTime = dt
+                    }
+                    if let sum = aiItem.summary, !sum.isEmpty {
+                        draft.summary = sum
+                    }
+                    if let staff = aiItem.staffCode, !staff.isEmpty {
+                        draft.staffCode = staff
+                    }
+                    let hasAppDelivery = !draft.deliveryCode.isEmpty || !draft.deliveryAddress.isEmpty || !draft.deliverySlot.isEmpty
+                    if !hasAppDelivery, let pickup = aiItem.isStorePickup {
+                        draft.orderType = pickup ? .storePickup : .delivery
+                    }
+                    let transfer = aiItem.transferAmount ?? 0
+                    let total = aiItem.totalAmount ?? (transfer > 0 ? transfer : (aiItem.collectAmount ?? draft.totalAmount))
+                    let collect = aiItem.collectAmount ?? (aiItem.hasBankTransferLine == true ? 0 : total)
+                    draft.totalAmount = total
+                    draft.collectAmount = collect
+                    draft.transferAmount = transfer
+                    draft.pointsUsed = aiItem.pointsUsed ?? 0
+                    let isCK = (aiItem.hasBankTransferLine == true || (transfer > 0 && collect == 0))
+                    draft.paymentMethod = isCK ? .bankTransferStore : .cash
+                    draft.status = Order.defaultStatus(
+                        orderType: draft.orderType,
+                        paymentMethod: draft.paymentMethod,
+                        collectAmount: draft.collectAmount
+                    )
+                    if draft.customerNameHint.isEmpty, let name = aiItem.customerName, !name.isEmpty {
+                        draft.customerNameHint = name
+                    }
+                    if draft.customerPhoneLast4.isEmpty, let last4 = aiItem.customerPhoneLast4, last4.count == 4 {
+                        draft.customerPhoneLast4 = last4
+                    }
+                    draft.ocrEngineLabel = "AI"
+                    draft.aiFallbackReason = nil
+                    store.showToast("Đã quét lại bằng AI!")
+                }
+            } catch {
+                draft.aiFallbackReason = "Lỗi AI: \(error.localizedDescription.prefix(50))"
+                store.showToast("Quét lại AI thất bại")
+            }
+        }
     }
 
     private func miniField(_ label: String, text: Binding<String>, keyboard: UIKeyboardType = .default, multiline: Bool = false) -> some View {

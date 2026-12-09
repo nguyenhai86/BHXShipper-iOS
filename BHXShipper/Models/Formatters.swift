@@ -103,9 +103,32 @@ extension Date {
         for fmt in formats {
             formatter.dateFormat = fmt
             if let date = formatter.date(from: raw) {
-                return date
+                return sanitizeOCRReceiptDate(date)
             }
         }
         return nil
+    }
+
+    /// Tự động sửa lỗi OCR đọc nhầm năm trên hóa đơn nhiệt (VD: `09/12/2028` thay vì `09/12/2026` do số 6 bị mờ thành 8)
+    private static func sanitizeOCRReceiptDate(_ parsed: Date, now: Date = Date()) -> Date {
+        let cal = Calendar.current
+        let twoDaysAhead = cal.date(byAdding: .day, value: 2, to: now) ?? now
+        let oneYearAgo = cal.date(byAdding: .year, value: -1, to: now) ?? now
+        guard parsed > twoDaysAhead || parsed < oneYearAgo else {
+            return parsed
+        }
+        var comps = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: parsed)
+        let currentYear = cal.component(.year, from: now)
+        comps.year = currentYear
+        if let fixed = cal.date(from: comps) {
+            if fixed > twoDaysAhead {
+                comps.year = currentYear - 1
+                if let prevYearFixed = cal.date(from: comps) {
+                    return prevYearFixed
+                }
+            }
+            return fixed
+        }
+        return now
     }
 }

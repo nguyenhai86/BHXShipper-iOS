@@ -8,6 +8,7 @@ struct PreCroppedReceiptUnit {
     let croppedImage: UIImage
     let originalImage: UIImage
     let offlineFallbackItem: GeminiExtractedItem
+    let visionRawText: String
 }
 
 enum VisionPreSplitOutput {
@@ -90,11 +91,12 @@ final class LocalBHXOCRService {
                             rotationDegrees: item.rotationDegrees ?? 0,
                             siblingBoxes: allBoxes
                         )
-                        let refinedOffline = await self.parseSingleUprightReceipt(cropped) ?? item
+                        let (refinedOffline, rawVisionText) = await self.parseSingleUprightReceiptWithText(cropped)
                         return (idx, PreCroppedReceiptUnit(
                             croppedImage: cropped,
                             originalImage: normalized,
-                            offlineFallbackItem: refinedOffline
+                            offlineFallbackItem: refinedOffline ?? item,
+                            visionRawText: rawVisionText
                         ))
                     }
                 }
@@ -136,12 +138,17 @@ final class LocalBHXOCRService {
     }
 
     func parseSingleUprightReceipt(_ uprightCroppedImage: UIImage) async -> GeminiExtractedItem? {
-        guard let cgImage = uprightCroppedImage.cgImage else { return nil }
+        await parseSingleUprightReceiptWithText(uprightCroppedImage).0
+    }
+
+    func parseSingleUprightReceiptWithText(_ uprightCroppedImage: UIImage) async -> (GeminiExtractedItem?, String) {
+        guard let cgImage = uprightCroppedImage.cgImage else { return (nil, "") }
         let enhancedCG = enhanceThermalReceiptForOCR(cgImage) ?? cgImage
         let obsLines = await recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
-        guard !obsLines.isEmpty else { return nil }
+        guard !obsLines.isEmpty else { return (nil, "") }
         let logicalRows = mergeObservationsIntoLogicalRows(obsLines)
-        return parsePaperReceiptLines(logicalRows, boundingBox: nil)
+        let rawText = logicalRows.joined(separator: "\n")
+        return (parsePaperReceiptLines(logicalRows, boundingBox: nil), rawText)
     }
 
     private func detectIsBHXAppScreenshot(normFull: String) -> Bool {
@@ -319,7 +326,11 @@ final class LocalBHXOCRService {
         }
 
         let timeText = firstMatch(pattern: #"\d{2}/\d{2}/\d{4}\s+\d{1,2}:\d{2}"#, in: fullText) ?? ""
-        let staffCode = firstMatch(pattern: #"NV[:\s]*(\d{4,8})"#, in: fullText.uppercased(), group: 1) ?? ""
+        var staffCode = firstMatch(pattern: #"NV\s*[:\-]?\s*(\d{5,7})"#, in: fullText.uppercased(), group: 1) ?? ""
+        if staffCode.count == 7 && staffCode.hasPrefix("1") {
+            // Sửa lỗi Vision đọc dấu ':' trong "NV:277830" thành số '1' -> "1277830"
+            staffCode = String(staffCode.dropFirst())
+        }
 
         let hasShippingFeeLine = normFull.contains("phi giao hang")
         let isStorePickup = !hasShippingFeeLine
@@ -346,7 +357,8 @@ final class LocalBHXOCRService {
             } else if norm.hasPrefix("tong tien") && !norm.contains("thu khach") {
                 totalAmount = extractAmountFromLine(line, fallbackNext: nextLine)
             } else if norm.contains("diem su dung") {
-                pointsUsed = extractAmountFromLine(line, fallbackNext: nextLine) ?? 0
+                // CHỈ lấy số tiền trên CHÍNH DÒNG "Điểm sử dụng" (không fallback sang dòng kế tiếp kẻo bốc nhầm Tổng tiền / Thu khách!)
+                pointsUsed = extractAmountFromLine(line, fallbackNext: "") ?? 0
             } else if norm.contains("chuyen khoan") {
                 hasBankTransferLine = true
                 transferAmount = extractAmountFromLine(line, fallbackNext: nextLine) ?? 0
@@ -356,6 +368,14 @@ final class LocalBHXOCRService {
         }
 
         let resolvedTotal = totalAmount ?? (transferAmount > 0 ? transferAmount : (collectAmount ?? roundedCashAmount ?? 0))
+        // Tự kiểm toán học cho Điểm sử dụng: không thể >= Tổng tiền khi vẫn còn tiền thu khách!
+        if resolvedTotal > 0 && pointsUsed > 0 {
+            let explicitCollectVal = collectAmount ?? roundedCashAmount ?? 0
+            if (explicitCollectVal > 0 && pointsUsed >= resolvedTotal) ||
+                (explicitCollectVal > 0 && pointsUsed == explicitCollectVal && abs(resolvedTotal - explicitCollectVal) < pointsUsed / 2) {
+                pointsUsed = 0
+            }
+        }
         let computedExpectedCollect = max(0, resolvedTotal - pointsUsed - transferAmount)
 
         let resolvedCollect: Int
@@ -384,16 +404,22 @@ final class LocalBHXOCRService {
         }
 
         let itemNames = lines.filter { line in
-            let n = line.vietnameseNormalized
-            guard line.count >= 6 else { return false }
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            let n = trimmed.vietnameseNormalized
+            guard trimmed.count >= 6 else { return false }
             let skipWords = [
-                "phieu thanh toan", "so ct", "gia ban", "thanh tien", "tong tien",
-                "diem su dung", "chuyen khoan", "tien mat", "phai thanh toan",
-                "quy khach", "cam on", "mua sam", "hoa don tich diem", "vat",
-                "phi giao hang", "qua tang", "khi mua tai sieu thi", "bach hoa xanh"
+                "phieu thanh toan", "so ct", "gia ban", "thanh tien", "tong tien", "tong tian",
+                "diem su dung", "chuyen khoan", "tien mat", "phai thanh toan", "thu khach",
+                "quy khach", "cam on", "mua sam", "hoa don", "tich diem", "tich gien", "vat",
+                "phi giao hang", "qua tang", "khi mua tai sieu thi", "bach hoa xanh",
+                "www.", "bachhoaxanh", "chinh sach", "du lieu", "ma tra cuu", "gop y", "1900"
             ]
             if skipWords.contains(where: { n.contains($0) }) { return false }
-            if line.first?.isNumber == true { return false }
+            if trimmed.uppercased().contains("OV") && trimmed.filter({ $0.isNumber }).count >= 10 { return false }
+            if trimmed.first?.isNumber == true { return false }
+            // Lọc bỏ các dòng gạch ngang / nhiễu ký tự lạ (VD: "---.-.", "вé ст: OV...")
+            let letterCount = trimmed.filter { $0.isLetter }.count
+            if letterCount < 4 { return false }
             return true
         }
         let summary = Array(itemNames.prefix(3))
@@ -533,8 +559,13 @@ final class LocalBHXOCRService {
                 continue
             }
 
-            // Kiểm tra nút / nhãn dừng
-            if stopPrefixes.contains(where: { normRow.hasPrefix($0) }) || normRow == "chon" || normRow == "giao hang" {
+            // Kiểm tra nút / nhãn dừng (kể cả khi "Chọn" dính cùng dòng với "Bắt đầu giao" / "Chat với khách")
+            if stopPrefixes.contains(where: { normRow.hasPrefix($0) }) ||
+                normRow == "chon" ||
+                normRow == "giao hang" ||
+                normRow.hasPrefix("chon ") ||
+                normRow.contains("bat dau giao") ||
+                normRow.contains("chat voi khach") {
                 activeField = nil
                 continue
             }

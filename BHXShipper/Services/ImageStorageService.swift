@@ -168,18 +168,19 @@ final class ImageStorageService {
         }
     }
 
-    /// Chuẩn bị ảnh nén gọn (~150-300KB, vẫn đọc rõ chữ trên 3-4 hóa đơn cùng lúc) để gửi lên Gemini Vision
+    /// Chuẩn bị ảnh sắc nét (~220-350KB) để gửi lên Gemini Vision khi chưa tách từng tờ
     func prepareJPEGForGemini(_ image: UIImage) -> Data? {
         let normalized = normalizeOrientation(image)
-        let resized = resizeImage(normalized, maxDimension: 1600)
-        return resized.jpegData(compressionQuality: 0.78)
+        let resized = resizeImage(normalized, maxDimension: 2048)
+        return resized.jpegData(compressionQuality: 0.85)
     }
 
-    /// Chuẩn bị ảnh siêu gọn (~80-130KB) cho 1 tờ hóa đơn ĐÃ được Apple Vision cắt riêng & xoay thẳng đứng -> upload 4G/5G cực nhanh!
+    /// Chuẩn bị ảnh ĐÃ CẮT NỀN & XOAY THẲNG ĐỨNG giữ độ nét cao (~180-260KB, ngang ~900-1200px) để Gemini AI đọc cực chuẩn chữ số in nhiệt!
+    /// (Sau khi AI đọc xong mới nén về 1280px / 0.68 khi lưu máy & lên Supabase Cloud)
     func prepareCompactJPEGForSingleReceipt(_ image: UIImage) -> Data? {
         let normalized = normalizeOrientation(image)
-        let resized = resizeImage(normalized, maxDimension: 1280)
-        return resized.jpegData(compressionQuality: 0.76)
+        let resized = resizeImage(normalized, maxDimension: 2048)
+        return resized.jpegData(compressionQuality: 0.85)
     }
 
     /// Cắt riêng từng hóa đơn từ ảnh gốc độ phân giải cao theo bounding_box [ymin, xmin, ymax, xmax] (0...1000):

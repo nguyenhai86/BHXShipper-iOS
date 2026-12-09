@@ -56,6 +56,11 @@ struct DraftScannedOrder: Identifiable {
 
     /// ID bộ đệm thông tin App BHX gửi trước đó
     var matchedPendingAppInfoId: String? = nil
+
+    /// Nguồn bóc tách ("AI" hoặc "Offline") + lý do nếu bị rơi về Offline + text Vision thô để quét lại AI 1 chạm
+    var ocrEngineLabel: String = ""
+    var aiFallbackReason: String? = nil
+    var visionRawText: String = ""
 }
 
 enum CustomerLinkOutcome {
@@ -1465,6 +1470,9 @@ final class AppStore: ObservableObject {
             var finalMatchReason = isDupBlocked ? nil : reason
             var exceptionNote: String? = isDupBlocked ? nil : matchException
 
+            var resolvedOrderType = orderType
+            var resolvedStatus = autoStatus
+
             if analysis.sourceType == .receiptPhoto && !isDupBlocked && matchedOrder == nil,
                let pendingInfo = findMatchingPendingAppInfo(
                 invoiceCode: invCode,
@@ -1486,6 +1494,15 @@ final class AppStore: ObservableObject {
                     if resolvedAddress.isEmpty { resolvedAddress = pendingInfo.deliveryAddress }
                     if !pendingInfo.note.isEmpty {
                         resolvedNote = resolvedNote.isEmpty ? pendingInfo.note : "\(resolvedNote)\n\(pendingInfo.note)"
+                    }
+                    // Nếu ghép được ảnh App giao hàng (có Mã ĐGH / Địa chỉ / Mốc giao) -> chắc chắn là GIAO_HANG!
+                    if !pendingInfo.deliveryCode.isEmpty || !pendingInfo.deliveryAddress.isEmpty || !pendingInfo.deliverySlot.isEmpty {
+                        resolvedOrderType = .delivery
+                        resolvedStatus = Order.defaultStatus(
+                            orderType: .delivery,
+                            paymentMethod: paymentMethod,
+                            collectAmount: collectAmt
+                        )
                     }
                     finalMatchReason = "Ghép từ kho đệm App BHX"
                     if !invCode.isEmpty && pendingInfo.invoiceCode == invCode &&
@@ -1537,9 +1554,9 @@ final class AppStore: ObservableObject {
                 deliverySlot: resolvedSlot,
                 summary: item.summary ?? "",
                 deliveryTime: parsedDate,
-                orderType: orderType,
+                orderType: resolvedOrderType,
                 paymentMethod: paymentMethod,
-                status: autoStatus,
+                status: resolvedStatus,
                 totalAmount: totalAmt,
                 collectAmount: collectAmt,
                 transferAmount: transferAmt,
@@ -1630,9 +1647,18 @@ final class AppStore: ObservableObject {
                 merged.deliverySlot = !appPart.deliverySlot.isEmpty ? appPart.deliverySlot : receiptPart.deliverySlot
                 merged.summary = !receiptPart.summary.isEmpty ? receiptPart.summary : appPart.summary
                 merged.deliveryTime = receiptPart.deliveryTime
-                merged.orderType = receiptPart.orderType
+                let appHasDeliveryEvidence = appPart.orderType == .delivery &&
+                    (!appPart.deliveryCode.isEmpty || !appPart.deliveryAddress.isEmpty || !appPart.deliverySlot.isEmpty)
+                merged.orderType = appHasDeliveryEvidence ? .delivery : receiptPart.orderType
                 merged.paymentMethod = receiptPart.paymentMethod
-                merged.status = receiptPart.status
+                merged.status = Order.defaultStatus(
+                    orderType: merged.orderType,
+                    paymentMethod: merged.paymentMethod,
+                    collectAmount: receiptPart.collectAmount
+                )
+                merged.ocrEngineLabel = receiptPart.ocrEngineLabel
+                merged.aiFallbackReason = receiptPart.aiFallbackReason
+                merged.visionRawText = receiptPart.visionRawText
                 merged.totalAmount = receiptPart.totalAmount
                 merged.collectAmount = receiptPart.collectAmount
                 merged.transferAmount = receiptPart.transferAmount

@@ -395,7 +395,9 @@ final class GeminiService {
             throw GeminiError.decodingFailed("UTF-8 conversion error")
         }
         do {
-            return try JSONDecoder().decode(GeminiImageAnalysisResult.self, from: data)
+            let decoded = try JSONDecoder().decode(GeminiImageAnalysisResult.self, from: data)
+            let sanitized = decoded.items.map { sanitizeExtractedItem($0) }
+            return GeminiImageAnalysisResult(sourceType: decoded.sourceType, items: sanitized)
         } catch {
             throw GeminiError.decodingFailed("\(error.localizedDescription)\nRaw: \(cleaned.prefix(300))")
         }
@@ -425,8 +427,12 @@ final class GeminiService {
     }
 
     /// Phân tích 1 tờ hóa đơn ĐÃ được Apple Vision trên iPhone cắt riêng & xoay thẳng đứng:
-    /// - Ảnh chỉ ~90KB (upload 4G/5G nhanh gấp 3x), prompt gọn tập trung 100% vào độ chính xác SỐ TIỀN & MÃ OV!
-    func analyzePreCroppedReceipt(_ croppedImage: UIImage, settings: AppSettings) async throws -> GeminiExtractedItem? {
+    /// - Gửi ảnh ĐÃ CẮT NỀN SẮC NÉT (`2048px / 0.85`) + text Apple Vision thô để Gemini đối chiếu 2 nguồn -> độ chính xác tối đa!
+    func analyzePreCroppedReceipt(
+        _ croppedImage: UIImage,
+        visionHintText: String? = nil,
+        settings: AppSettings
+    ) async throws -> GeminiExtractedItem? {
         let keys = settings.geminiApiKeys
         guard !keys.isEmpty else { throw GeminiError.missingApiKey }
         guard let jpegData = ImageStorageService.shared.prepareCompactJPEGForSingleReceipt(croppedImage) else {
@@ -434,25 +440,40 @@ final class GeminiService {
         }
 
         let base64Image = jpegData.base64EncodedString()
+        let currentYear = Calendar.current.component(.year, from: Date())
+        let hintSection: String
+        if let rawHint = visionHintText?.trimmingCharacters(in: .whitespacesAndNewlines), !rawHint.isEmpty {
+            hintSection = """
+
+            Dưới đây là text OCR thô từ Apple Vision trên iPhone (CHỈ dùng tham khảo đối chiếu, luôn lấy ẢNH THẬT làm chuẩn tuyệt đối nếu khác nhau):
+            ---
+            \(String(rawHint.prefix(2400)))
+            ---
+            """
+        } else {
+            hintSection = ""
+        }
+
         let prompt = """
-        Ảnh này là 1 TỜ HÓA ĐƠN BÁCH HÓA XANH ĐÃ CẮT SẴN VÀ XOAY THẲNG ĐỨNG.
-        Hãy đọc CHÍNH XÁC TUYỆT ĐỐI các con số tiền và mã chứng từ trên hóa đơn này:
-        - invoice_code: Số CT bắt đầu bằng "OV" và đủ 17 ký tự (OV + 15 số). Sửa "0V" -> "OV". Nếu không thấy mã OV đủ ký tự -> trả "".
-        - delivery_time_text: Ngày giờ "dd/MM/yyyy HH:mm" ngay dưới Số CT.
-        - staff_code: Mã NV sau "NV:".
-        - summary: Tóm tắt ngắn 3-5 mặt hàng chính.
+        Ảnh này là 1 TỜ HÓA ĐƠN BÁCH HÓA XANH ĐÃ CẮT SẠCH NỀN VÀ XOAY THẲNG ĐỨNG.
+        Hãy đọc CHÍNH XÁC TUYỆT ĐỐI từng chữ số trên ảnh hóa đơn này:
+        - invoice_code: Số CT bắt đầu bằng "OV" và đủ 17 ký tự (OV + 15 chữ số). Sửa "0V" -> "OV". Kiểm tra kỹ từng số (chú ý 1/4, 6/8/0). Nếu không đủ 17 ký tự -> trả "".
+        - delivery_time_text: Ngày giờ "dd/MM/yyyy HH:mm" ngay dưới Số CT. Lưu ý năm hiện tại là \(currentYear) (cẩn thận không đọc nhầm số 6 thành 8 như 2028!).
+        - staff_code: Mã NV gồm 6 chữ số sau "NV:" (VD "277830", KHÔNG gộp dấu ":" thành số 1).
+        - summary: Tóm tắt ngắn gọn, sạch tiếng Việt 3-5 mặt hàng chính (KHÔNG chép mã OV, đường kẻ, lời cảm ơn hay dòng tích điểm).
         - has_shipping_fee_line: true nếu có BẤT KỲ dòng nào chứa "phí giao hàng" (kể cả quà tặng 0đ); ngược lại false.
         - is_store_pickup: !has_shipping_fee_line.
         - delivery_slot: Khung giao nếu có ("Siêu tốc", "Khung dài 4h", "Khung ngắn 30 phút", "Tiết kiệm 24h").
         - total_amount: Số nguyên VNĐ ở dòng "Tổng tiền:".
-        - points_used: Số nguyên VNĐ ở dòng "Điểm sử dụng:" (mặc định 0).
+        - points_used: CHỈ lấy số nguyên VNĐ ở đúng dòng "Điểm sử dụng:" (nếu KHÔNG có dòng "Điểm sử dụng:" -> BẮT BUỘC trả 0! Tuyệt đối KHÔNG lấy nhầm Tổng tiền hay Tiền thu khách).
         - has_bank_transfer_line: true nếu có chữ "Chuyển khoản"; ngược lại false.
         - transfer_amount: Số nguyên VNĐ ở dòng "Chuyển khoản" (mặc định 0).
         - collect_amount: Số nguyên VNĐ ở dòng "Tổng tiền thu khách hàng:" (nếu ghi 0 -> BẮT BUỘC trả 0! Nếu không có dòng này thì lấy "Tiền mặt làm tròn" hoặc total_amount).
+        - KIỂM TRA TOÁN HỌC BẮT BUỘC: total_amount - points_used - transfer_amount phải xấp xỉ collect_amount (làm tròn đến 1.000đ).
         - payment_method: "CHUYEN_KHOAN_ST" nếu has_bank_transfer_line == true hoặc (transfer_amount > 0 && collect_amount == 0); ngược lại "TIEN_MAT".
-        - customer_name: Tên khách từ dòng cuối "A/C <Tên> ***<4 số>".
-        - customer_phone_last4: 4 số cuối sau dấu ***.
-
+        - customer_name: Tên khách từ dòng cuối "Hóa đơn tích điểm cho A/C <Tên> ***<4 số>".
+        - customer_phone_last4: Đúng 4 chữ số cuối sau dấu ***.
+        \(hintSection)
         Trả về DUY NHẤT 1 JSON object hợp lệ.
         """
 
@@ -515,7 +536,60 @@ final class GeminiService {
         guard let jsonData = cleanedJSON.data(using: .utf8) else {
             throw GeminiError.decodingFailed("Không tạo được UTF-8 data")
         }
-        return try JSONDecoder().decode(GeminiExtractedItem.self, from: jsonData)
+        let decoded = try JSONDecoder().decode(GeminiExtractedItem.self, from: jsonData)
+        return sanitizeExtractedItem(decoded)
+    }
+
+    /// Bộ tự kiểm toán học & chuẩn hóa sau khi AI/OCR trả về:
+    /// - Chặn `points_used` vô lý (VD bằng đúng Tổng tiền / Tiền thu khách khi khách vẫn trả tiền)
+    /// - Tự bù `total_amount` nếu bị 0 nhưng `collect_amount` > 0
+    /// - Chuẩn hóa mã NV 6 số (bỏ số 1 thừa do đọc nhầm dấu ':')
+    private func sanitizeExtractedItem(_ item: GeminiExtractedItem) -> GeminiExtractedItem {
+        let collect = max(0, item.collectAmount ?? 0)
+        let transfer = max(0, item.transferAmount ?? 0)
+        var total = max(0, item.totalAmount ?? 0)
+        var points = max(0, item.pointsUsed ?? 0)
+
+        if total == 0 && (collect > 0 || transfer > 0) {
+            total = collect + transfer
+        }
+        if total > 0 && points > 0 {
+            if (collect > 0 && points >= total) ||
+                (collect > 0 && points == collect && abs(total - collect) < points / 2) {
+                points = 0
+            }
+        }
+
+        var staff = (item.staffCode ?? "").filter { $0.isNumber }
+        if staff.count == 7 && staff.hasPrefix("1") {
+            staff = String(staff.dropFirst())
+        }
+
+        return GeminiExtractedItem(
+            invoiceCode: item.invoiceCode,
+            deliveryCode: item.deliveryCode,
+            deliverySlot: item.deliverySlot,
+            deliveryTimeText: item.deliveryTimeText,
+            summary: item.summary,
+            hasShippingFeeLine: item.hasShippingFeeLine,
+            hasBankTransferLine: item.hasBankTransferLine,
+            isStorePickup: item.isStorePickup,
+            totalAmount: total,
+            collectAmount: item.collectAmount ?? collect,
+            transferAmount: transfer,
+            pointsUsed: points,
+            paymentMethod: item.paymentMethod,
+            customerName: item.customerName,
+            customerPhone: item.customerPhone,
+            customerPhoneLast4: item.customerPhoneLast4,
+            receiverName: item.receiverName,
+            receiverPhone: item.receiverPhone,
+            deliveryAddress: item.deliveryAddress,
+            note: item.note,
+            staffCode: staff.isEmpty ? item.staffCode : staff,
+            boundingBox: item.boundingBox,
+            rotationDegrees: item.rotationDegrees
+        )
     }
 
     // MARK: - 2. Auto Classify Customer Note (Local iPhone AI + Optional Gemini Semantic)

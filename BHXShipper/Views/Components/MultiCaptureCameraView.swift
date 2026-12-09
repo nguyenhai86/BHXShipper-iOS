@@ -173,9 +173,9 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
             return
         }
 
-        // Tầng 1: Hạ nhẹ từ 12MP xuống 2048px chuẩn hướng dọc (nhẹ RAM 4 lần, giữ 100% độ nét OCR chữ nhỏ BHX)
+        // Tầng 1: Hạ nhẹ từ 12MP xuống 2400px chuẩn hướng dọc (nhẹ RAM nhưng giữ độ nét tối đa khi cắt từng hóa đơn gửi AI!)
         DispatchQueue.global(qos: .userInitiated).async {
-            let ocrReady = ImageStorageService.shared.prepareForOCR(rawImage, maxDimension: 2048)
+            let ocrReady = ImageStorageService.shared.prepareForOCR(rawImage, maxDimension: 2400)
             DispatchQueue.main.async {
                 if self.capturedImages.count < self.maxPhotos {
                     self.capturedImages.append(ocrReady)
