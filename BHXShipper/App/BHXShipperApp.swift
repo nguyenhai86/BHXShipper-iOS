@@ -17,17 +17,12 @@ struct BHXShipperApp: App {
             MainTabView()
                 .environmentObject(store)
                 .environment(\.locale, Locale(identifier: "vi_VN"))
-                .onOpenURL { url in
-                    store.handleDeepLink(url)
-                }
                 .onChange(of: scenePhase) { newPhase in
                     switch newPhase {
                     case .active:
                         store.refreshDebtReminderNotification()
-                        store.refreshWidgetSnapshot()
                         store.triggerIdleWiFiSyncIfEligible()
                     case .background:
-                        store.refreshWidgetSnapshot()
                         BackgroundSyncManager.shared.scheduleNightSync(settings: store.settings)
                     default:
                         break
