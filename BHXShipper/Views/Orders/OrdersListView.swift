@@ -557,6 +557,8 @@ struct OrderRowCard: View {
                     return !order.invoiceCode.isEmpty ? order.invoiceCode : "Đơn mới"
                 }()
 
+                let isZeroCKStore = order.status == .paidOnline || (order.paymentMethod == .bankTransferStore && order.collectAmount == 0)
+
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     if let cust = linkedCustomer, cust.severity == .red || cust.severity == .amber {
                         Circle()
@@ -567,25 +569,35 @@ struct OrderRowCard: View {
                         .font(.subheadline.weight(.bold))
                         .lineLimit(1)
                     Spacer()
-                    Text(order.status == .paidOnline ? "CK 0đ" : order.collectAmount.vndFormatted)
+                    Text(isZeroCKStore ? "CK 0đ" : order.collectAmount.vndFormatted)
                         .font(.subheadline.weight(.bold))
-                        .foregroundColor(order.needsCashHandover ? (order.paymentMethod == .bankTransferShipper ? .purple : .orange) : (order.status == .paidOnline ? .blue : .primary))
+                        .monospacedDigit()
+                        .foregroundColor(order.needsCashHandover ? (order.paymentMethod == .bankTransferShipper ? .purple : .orange) : (isZeroCKStore ? .blue : .primary))
                 }
 
-                // Dòng 2: Mã OV + Giờ giao
-                let codeDisplay = !order.invoiceCode.isEmpty
-                    ? order.invoiceCode
-                    : (!order.deliveryCode.isEmpty ? "ĐGH \(order.deliveryCode)" : order.summary)
+                // Dòng 2: Rút gọn Mã OV (•••6 số cuối) thoáng mắt + Giờ giao monospaced
+                let compactOV: String = {
+                    if !order.invoiceCode.isEmpty {
+                        if order.invoiceCode.count >= 10 {
+                            return "•••\(order.invoiceCode.suffix(6))"
+                        }
+                        return order.invoiceCode
+                    }
+                    if !order.deliveryCode.isEmpty {
+                        return "ĐGH •••\(order.deliveryCode.suffix(6))"
+                    }
+                    return order.summary
+                }()
                 HStack(spacing: 5) {
-                    if !codeDisplay.isEmpty && codeDisplay != customerTitle {
-                        Text(codeDisplay)
-                            .font(.caption2)
+                    if !compactOV.isEmpty && compactOV != customerTitle {
+                        Text(compactOV)
+                            .font(.caption2.monospacedDigit())
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
                     Spacer()
                     Text(order.deliveryTime.shortTimeVN)
-                        .font(.caption2)
+                        .font(.caption2.monospacedDigit())
                         .foregroundColor(.secondary)
                 }
 
@@ -628,7 +640,7 @@ struct OrderRowCard: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(Color(.secondarySystemGroupedBackground))
-        .cornerRadius(12)
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 }
 

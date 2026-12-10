@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Màn hình Cài đặt V4.0 tối giản (3 khối: AI, Cloud Supabase, Dữ liệu)
 struct SettingsView: View {
@@ -12,6 +13,7 @@ struct SettingsView: View {
     @State private var showCleanupConfirm = false
     @State private var storageRefreshTick: Int = 0
     @State private var exportFileURL: URL? = nil
+    @State private var showImportJSONPicker = false
     @State private var isSendingTestNotif = false
     @State private var isSyncingPhoneContacts = false
 
@@ -266,9 +268,15 @@ struct SettingsView: View {
                             Label("Sao lưu JSON", systemImage: "square.and.arrow.up")
                             Spacer()
                             Text("\(store.orders.count) đơn • \(store.customers.count) khách")
-                                .font(.caption2)
+                                .font(.caption2.monospacedDigit())
                                 .foregroundColor(.secondary)
                         }
+                    }
+
+                    Button {
+                        showImportJSONPicker = true
+                    } label: {
+                        Label("Nhập từ JSON", systemImage: "square.and.arrow.down")
                     }
                 }
             }
@@ -282,6 +290,21 @@ struct SettingsView: View {
             )) {
                 if let url = exportFileURL {
                     ShareSheet(items: [url])
+                }
+            }
+            .fileImporter(
+                isPresented: $showImportJSONPicker,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    if let first = urls.first {
+                        _ = store.importBackupJSON(from: first)
+                        storageRefreshTick += 1
+                    }
+                case .failure:
+                    store.showToast("Không thể mở file JSON")
                 }
             }
             .confirmationDialog(

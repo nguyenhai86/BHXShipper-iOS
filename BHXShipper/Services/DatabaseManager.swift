@@ -1586,7 +1586,7 @@ final class DatabaseManager {
         enqueueDeletion(table: "customer_promises", recordId: id)
     }
 
-    // MARK: - Full 6-Table Backup Export
+    // MARK: - Full 6-Table Backup Export & Safe Import
 
     struct BackupPayload: Codable {
         let exportedAt: Date
@@ -1596,6 +1596,52 @@ final class DatabaseManager {
         let handoverBatches: [HandoverBatch]
         let orders: [Order]
         let customerPromises: [CustomerPromise]
+
+        init(
+            exportedAt: Date,
+            cashiers: [Cashier],
+            customers: [Customer],
+            customerPhotos: [CustomerPhoto],
+            handoverBatches: [HandoverBatch],
+            orders: [Order],
+            customerPromises: [CustomerPromise]
+        ) {
+            self.exportedAt = exportedAt
+            self.cashiers = cashiers
+            self.customers = customers
+            self.customerPhotos = customerPhotos
+            self.handoverBatches = handoverBatches
+            self.orders = orders
+            self.customerPromises = customerPromises
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case exportedAt, cashiers, customers, customerPhotos, handoverBatches, orders, customerPromises
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            exportedAt = (try? c.decode(Date.self, forKey: .exportedAt)) ?? Date()
+            cashiers = (try? c.decodeIfPresent([Cashier].self, forKey: .cashiers)) ?? []
+            customers = (try? c.decodeIfPresent([Customer].self, forKey: .customers)) ?? []
+            customerPhotos = (try? c.decodeIfPresent([CustomerPhoto].self, forKey: .customerPhotos)) ?? []
+            handoverBatches = (try? c.decodeIfPresent([HandoverBatch].self, forKey: .handoverBatches)) ?? []
+            orders = (try? c.decodeIfPresent([Order].self, forKey: .orders)) ?? []
+            customerPromises = (try? c.decodeIfPresent([CustomerPromise].self, forKey: .customerPromises)) ?? []
+        }
+    }
+
+    struct ImportBackupSummary {
+        var cashiersImported: Int = 0
+        var customersImported: Int = 0
+        var photosImported: Int = 0
+        var batchesImported: Int = 0
+        var ordersImported: Int = 0
+        var promisesImported: Int = 0
+
+        var totalImported: Int {
+            cashiersImported + customersImported + photosImported + batchesImported + ordersImported + promisesImported
+        }
     }
 
     func exportBackupJSON() -> Data? {
@@ -1612,5 +1658,182 @@ final class DatabaseManager {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         return try? encoder.encode(payload)
+    }
+
+    /// Khôi phục an toàn từ file sao lưu JSON (theo đúng thứ tự Cha -> Con bảo toàn toàn bộ 10 Khóa ngoại, không ghi đè mất dữ liệu mới hơn)
+    func importBackupJSON(data: Data) throws -> ImportBackupSummary {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let payload = try decoder.decode(BackupPayload.self, from: data)
+
+        var summary = ImportBackupSummary()
+
+        // 1. Cashiers (xử lý trùng UNIQUE name bằng bản đồ ánh xạ ID)
+        let existingCashiers = fetchAllCashiers()
+        var cashierIdByName: [String: String] = [:]
+        var validCashierIds = Set<String>()
+        for c in existingCashiers {
+            cashierIdByName[c.name.lowercased()] = c.id
+            validCashierIds.insert(c.id)
+        }
+        var cashierIdRemap: [String: String] = [:]
+
+        for var c in payload.cashiers {
+            let trimmedName = c.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else { continue }
+            let nameKey = trimmedName.lowercased()
+            if let existingId = cashierIdByName[nameKey], existingId != c.id {
+                cashierIdRemap[c.id] = existingId
+                continue
+            }
+            c.name = trimmedName
+            c.syncStatus = .pending
+            upsertCashier(c)
+            cashierIdByName[nameKey] = c.id
+            validCashierIds.insert(c.id)
+            summary.cashiersImported += 1
+        }
+
+        // 2. Customers (xử lý trùng UNIQUE phone bằng bản đồ ánh xạ ID)
+        let existingCustomers = fetchAllCustomers()
+        var customerById: [String: Customer] = [:]
+        var customerIdByPhone: [String: String] = [:]
+        for cust in existingCustomers {
+            customerById[cust.id] = cust
+            if !cust.normalizedPhone.isEmpty {
+                customerIdByPhone[cust.normalizedPhone] = cust.id
+            }
+        }
+        var customerIdRemap: [String: String] = [:]
+
+        for var cust in payload.customers {
+            let cleanPhone = cust.phone.normalizedVNPhone
+            if !cleanPhone.isEmpty, let existingId = customerIdByPhone[cleanPhone], existingId != cust.id {
+                customerIdRemap[cust.id] = existingId
+                continue
+            }
+            if let existing = customerById[cust.id], existing.updatedAt > cust.updatedAt {
+                continue
+            }
+            cust.phone = cleanPhone
+            cust.syncStatus = .pending
+            upsertCustomer(cust)
+            customerById[cust.id] = cust
+            if !cleanPhone.isEmpty {
+                customerIdByPhone[cleanPhone] = cust.id
+            }
+            summary.customersImported += 1
+        }
+
+        // 3. Customer Photos (FK2 customer_id, FK3 customer_phone)
+        let existingPhotoIds = Set(fetchAllCustomerPhotos().map { $0.id })
+        for var photo in payload.customerPhotos {
+            let mappedCustId = customerIdRemap[photo.customerId] ?? photo.customerId
+            guard let parent = customerById[mappedCustId] else { continue }
+            if existingPhotoIds.contains(photo.id) { continue }
+            photo.customerId = parent.id
+            photo.customerPhone = parent.normalizedPhone.isEmpty ? nil : parent.normalizedPhone
+            photo.syncStatus = .pending
+            upsertCustomerPhoto(photo)
+            summary.photosImported += 1
+        }
+
+        // 4. Handover Batches (FK1 cashier_id)
+        let existingBatchesById = Dictionary(uniqueKeysWithValues: fetchAllHandoverBatches().map { ($0.id, $0) })
+        var validBatchIds = Set(existingBatchesById.keys)
+        for var batch in payload.handoverBatches {
+            let mappedCashierId = cashierIdRemap[batch.cashierId] ?? batch.cashierId
+            guard validCashierIds.contains(mappedCashierId) else { continue }
+            if let existing = existingBatchesById[batch.id], existing.updatedAt > batch.updatedAt {
+                continue
+            }
+            batch.cashierId = mappedCashierId
+            batch.syncStatus = .pending
+            upsertHandoverBatch(batch)
+            validBatchIds.insert(batch.id)
+            summary.batchesImported += 1
+        }
+
+        // 5. Orders (FK4 customer_phone, FK5 customer_id, FK6 handover_batch_id, FK7 cashier_id, UNIQUE invoice_code)
+        let existingOrders = fetchAllOrders()
+        var existingOrderById = Dictionary(uniqueKeysWithValues: existingOrders.map { ($0.id, $0) })
+        var existingOrderByOV: [String: Order] = [:]
+        for o in existingOrders {
+            let norm = o.invoiceCode.normalizedOVCode
+            if !norm.isEmpty { existingOrderByOV[norm] = o }
+        }
+        var orderIdRemap: [String: String] = [:]
+
+        for var ord in payload.orders {
+            let normOV = ord.invoiceCode.normalizedOVCode
+            if !normOV.isEmpty, let byOV = existingOrderByOV[normOV], byOV.id != ord.id {
+                orderIdRemap[ord.id] = byOV.id
+                if byOV.updatedAt >= ord.updatedAt { continue }
+                ord.id = byOV.id
+            } else if let byId = existingOrderById[ord.id], byId.updatedAt > ord.updatedAt {
+                continue
+            }
+
+            if let cid = ord.customerId {
+                let mappedCid = customerIdRemap[cid] ?? cid
+                if let parentCust = customerById[mappedCid] {
+                    ord.customerId = parentCust.id
+                    ord.customerPhone = parentCust.normalizedPhone.isEmpty ? nil : parentCust.normalizedPhone
+                } else {
+                    ord.customerId = nil
+                    ord.customerPhone = nil
+                }
+            } else if let cPhone = ord.customerPhone?.normalizedVNPhone, !cPhone.isEmpty,
+                      let mappedCid = customerIdByPhone[cPhone] {
+                ord.customerId = mappedCid
+                ord.customerPhone = cPhone
+            } else {
+                ord.customerPhone = nil
+            }
+
+            if let bId = ord.handoverBatchId, !validBatchIds.contains(bId) {
+                ord.handoverBatchId = nil
+            }
+            if let cashId = ord.cashierId {
+                let mappedCash = cashierIdRemap[cashId] ?? cashId
+                ord.cashierId = validCashierIds.contains(mappedCash) ? mappedCash : nil
+            }
+
+            ord.invoiceCode = normOV
+            ord.syncStatus = .pending
+            upsertOrder(ord)
+            existingOrderById[ord.id] = ord
+            if !normOV.isEmpty { existingOrderByOV[normOV] = ord }
+            summary.ordersImported += 1
+        }
+
+        // 6. Customer Promises (FK8 customer_id, FK9 customer_phone, FK10 order_id)
+        let existingPromiseById = Dictionary(uniqueKeysWithValues: fetchAllCustomerPromises().map { ($0.id, $0) })
+        for var pr in payload.customerPromises {
+            if let existing = existingPromiseById[pr.id], existing.updatedAt > pr.updatedAt {
+                continue
+            }
+            if let cid = pr.customerId {
+                let mappedCid = customerIdRemap[cid] ?? cid
+                if let parentCust = customerById[mappedCid] {
+                    pr.customerId = parentCust.id
+                    pr.customerPhone = parentCust.normalizedPhone.isEmpty ? nil : parentCust.normalizedPhone
+                } else {
+                    pr.customerId = nil
+                    pr.customerPhone = nil
+                }
+            } else {
+                pr.customerPhone = nil
+            }
+            if let oid = pr.orderId {
+                let mappedOid = orderIdRemap[oid] ?? oid
+                pr.orderId = existingOrderById[mappedOid] != nil ? mappedOid : nil
+            }
+            pr.syncStatus = .pending
+            upsertCustomerPromise(pr)
+            summary.promisesImported += 1
+        }
+
+        return summary
     }
 }

@@ -93,6 +93,53 @@ struct CashierBreakdownItem: Identifiable {
     let totalAmount: Int
 }
 
+/// Đối soát túi tiền thực tế so với số tiền phải nộp shop (khớp tuyệt đối từng đồng!)
+struct ShiftCashReconciliation {
+    /// Tổng tiền phải nộp shop (mọi đơn đang Chờ nộp)
+    let totalPendingToShop: Int
+    let pendingOrderCount: Int
+    /// Tiền mặt đang cầm trong túi (đơn chờ nộp Tiền mặt & khách ĐÃ trả)
+    let cashInPocketExpected: Int
+    let cashInPocketOrderCount: Int
+    /// Tiền đang nằm trong TK cá nhân shipper (đơn chờ nộp CK cá nhân & khách ĐÃ trả)
+    let personalBankExpected: Int
+    let personalBankOrderCount: Int
+    /// Khách chưa trả thuộc nhóm đang Chờ nộp (nằm trong Tổng phải nộp shop)
+    let unpaidInsidePending: Int
+    let unpaidInsidePendingCount: Int
+    /// Tiền shipper đã tự ứng nộp trước cho shop, giờ đang chờ khách trả lại
+    let advancedForHandedOverDebts: Int
+    let advancedDebtsCount: Int
+
+    var totalCustomerDebtAll: Int { unpaidInsidePending + advancedForHandedOverDebts }
+    var isBalanced: Bool {
+        (cashInPocketExpected + personalBankExpected + unpaidInsidePending) == totalPendingToShop
+    }
+}
+
+enum AnalyticsPeriod: String, CaseIterable, Identifiable {
+    case thisWeek = "Tuần này"
+    case thisMonth = "Tháng này"
+    case lastMonth = "Tháng trước"
+    var id: String { rawValue }
+}
+
+struct PeriodAnalyticsSummary {
+    let period: AnalyticsPeriod
+    let dateRangeText: String
+    let totalOrders: Int
+    let deliveryCount: Int
+    let storePickupCount: Int
+    let bankTransferStoreCount: Int
+    let cancelledCount: Int
+    let activeDaysCount: Int
+    let totalOrderValue: Int
+    let totalHandedOverAmount: Int
+    let totalPendingAmount: Int
+    let totalOwedAmount: Int
+    let cashierBreakdowns: [CashierBreakdownItem]
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     // 6 bảng chuẩn hóa V4.0
@@ -607,9 +654,92 @@ final class AppStore: ObservableObject {
             DatabaseManager.shared.upsertOrder(order)
         }
 
+        // Đối soát lại các đợt cũ phòng trường hợp có đơn được chuyển từ đợt khác sang -> không bao giờ cộng đúp!
+        reconcileHandoverBatches()
         reloadAll()
         showToast("Đã nộp \(persistedCashier.name) • \(totalAmount.vndFormatted) (\(now.shortTimeVN))")
         return batch
+    }
+
+    /// Tự động đối soát lại tổng tiền & số đơn của toàn bộ `HandoverBatch` theo đơn thực tế:
+    /// - Chặn tuyệt đối lỗi cộng đúp khi sửa tiền, đổi thu ngân, hủy đơn hoặc xóa đơn đã nộp!
+    /// - Tự xóa các đợt nộp rỗng (0 đơn) và dọn ảnh ghép thừa.
+    @discardableResult
+    func reconcileHandoverBatches() -> Int {
+        let liveBatches = DatabaseManager.shared.fetchAllHandoverBatches()
+        let liveOrders = DatabaseManager.shared.fetchAllOrders()
+        let now = Date()
+        var fixedCount = 0
+
+        for var batch in liveBatches {
+            let linked = liveOrders.filter { $0.handoverBatchId == batch.id && $0.status == .handedOver }
+            if linked.isEmpty {
+                if let collage = batch.collageLocalPath {
+                    ImageStorageService.shared.deleteImage(relativePath: collage)
+                }
+                DatabaseManager.shared.deleteHandoverBatch(id: batch.id)
+                fixedCount += 1
+            } else {
+                let realTotal = linked.reduce(0) { $0 + $1.collectAmount }
+                let realCount = linked.count
+                if batch.totalAmount != realTotal || batch.orderCount != realCount {
+                    batch.totalAmount = realTotal
+                    batch.orderCount = realCount
+                    batch.updatedAt = now
+                    batch.syncStatus = .pending
+                    DatabaseManager.shared.upsertHandoverBatch(batch)
+                    fixedCount += 1
+                }
+            }
+        }
+        return fixedCount
+    }
+
+    /// Tính bảng Đối soát túi tiền thực tế (Tiền mặt trong túi + Tiền TK cá nhân + Khách nợ chờ nộp == Tổng phải nộp shop)
+    var shiftCashReconciliation: ShiftCashReconciliation {
+        let pending = orders.filter { $0.needsCashHandover }
+        let totalPending = pending.reduce(0) { $0 + $1.collectAmount }
+
+        let paidCashPending = pending.filter { $0.customerPaid && $0.paymentMethod != .bankTransferShipper }
+        let paidBankPending = pending.filter { $0.customerPaid && $0.paymentMethod == .bankTransferShipper }
+        let unpaidPending = pending.filter { !$0.customerPaid }
+        let advancedHandedOver = unpaidCustomerOrders.filter { $0.status == .handedOver }
+
+        return ShiftCashReconciliation(
+            totalPendingToShop: totalPending,
+            pendingOrderCount: pending.count,
+            cashInPocketExpected: paidCashPending.reduce(0) { $0 + $1.collectAmount },
+            cashInPocketOrderCount: paidCashPending.count,
+            personalBankExpected: paidBankPending.reduce(0) { $0 + $1.collectAmount },
+            personalBankOrderCount: paidBankPending.count,
+            unpaidInsidePending: unpaidPending.reduce(0) { $0 + $1.collectAmount },
+            unpaidInsidePendingCount: unpaidPending.count,
+            advancedForHandedOverDebts: advancedHandedOver.reduce(0) { $0 + $1.customerOwedAmount },
+            advancedDebtsCount: advancedHandedOver.count
+        )
+    }
+
+    /// Khôi phục dữ liệu từ file JSON đã sao lưu (hỗ trợ mở trực tiếp qua fileImporter của iOS)
+    func importBackupJSON(from url: URL) -> Result<DatabaseManager.ImportBackupSummary, Error> {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess { url.stopAccessingSecurityScopedResource() }
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            let summary = try DatabaseManager.shared.importBackupJSON(data: data)
+            reconcileHandoverBatches()
+            reloadAll()
+            if summary.totalImported > 0 {
+                showToast("Đã nhập \(summary.ordersImported) đơn, \(summary.customersImported) khách, \(summary.batchesImported) đợt nộp")
+            } else {
+                showToast("Dữ liệu trên máy đã mới nhất (không có mục mới hơn)")
+            }
+            return .success(summary)
+        } catch {
+            showToast("Không đọc được file JSON")
+            return .failure(error)
+        }
     }
 
     /// Overload tiện lợi theo tên thu ngân (tự tìm hoặc tạo mới trong bảng `cashiers`)
@@ -944,8 +1074,28 @@ final class AppStore: ObservableObject {
         return Array(rawTokens[idx...])
     }
 
+    /// Khoảng cách chỉnh sửa Levenshtein (chỉ dùng cho tầng 3 khi OCR sai đúng 1 ký tự ở tên >= 4 chữ cái)
+    private func levenshteinDistance(_ lhs: String, _ rhs: String) -> Int {
+        let a = Array(lhs)
+        let b = Array(rhs)
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var prev = Array(0...b.count)
+        var curr = Array(repeating: 0, count: b.count + 1)
+        for i in 1...a.count {
+            curr[0] = i
+            for j in 1...b.count {
+                let cost = (a[i - 1] == b[j - 1]) ? 0 : 1
+                curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            }
+            swap(&prev, &curr)
+        }
+        return prev[b.count]
+    }
+
     /// So khớp tên chặt theo từ nguyên (VD: "A/C Diễm" khớp "Chị Huỳnh Thị Kiều Diễm", không khớp nhầm "An" với "Thành")
-    func customerNamesMatch(_ lhs: String, _ rhs: String) -> Bool {
+    /// Khi `allowOneCharTypo == true` (tầng 3 kèm điều kiện trùng khớp chính xác 4 số cuối): cho phép sai 1 ký tự OCR trên từ >= 4 chữ cái (VD "Duyem" ~ "Duyen")
+    func customerNamesMatch(_ lhs: String, _ rhs: String, allowOneCharTypo: Bool = false) -> Bool {
         let tokensA = normalizedCustomerNameTokens(lhs)
         let tokensB = normalizedCustomerNameTokens(rhs)
         guard !tokensA.isEmpty, !tokensB.isEmpty else { return false }
@@ -960,12 +1110,23 @@ final class AppStore: ObservableObject {
         }
 
         let longerSet = Set(longer)
-        return shorter.allSatisfy { longerSet.contains($0) }
+        if shorter.allSatisfy({ longerSet.contains($0) }) {
+            return true
+        }
+        guard allowOneCharTypo else { return false }
+
+        return shorter.allSatisfy { token in
+            if longerSet.contains(token) { return true }
+            guard token.count >= 4 else { return false }
+            return longer.contains { candidate in
+                candidate.count >= 4 && abs(candidate.count - token.count) <= 1 && levenshteinDistance(token, candidate) == 1
+            }
+        }
     }
 
-    /// Tìm khách hàng khớp chặt:
-    /// 1) Ưu tiên SĐT đầy đủ (>= 9 số)
-    /// 2) Nếu chỉ có 4 số cuối (hóa đơn giấy không kèm ảnh App): BẮT BUỘC trùng 4 số cuối VÀ trùng tên (đúng 1 khách duy nhất)
+    /// Tìm khách hàng khớp chặt theo 4 tầng:
+    /// - Tầng 1: SĐT đầy đủ (>= 9 số)
+    /// - Tầng 3: Trùng chính xác 4 số cuối + trùng tên (ưu tiên khớp tuyệt đối; dự phòng cho phép sai 1 ký tự OCR nếu duy nhất 1 khách khớp!)
     func findMatchingCustomer(phone: String, last4: String, nameHint: String) -> Customer? {
         let cleanPhone = phone.normalizedVNPhone
         if cleanPhone.count >= 9 {
@@ -978,9 +1139,99 @@ final class AppStore: ObservableObject {
         guard targetLast4.count == 4 else { return nil }
 
         let strictMatches = customers.filter { cust in
-            cust.phoneLast4 == targetLast4 && customerNamesMatch(cust.name, nameHint)
+            cust.phoneLast4 == targetLast4 && customerNamesMatch(cust.name, nameHint, allowOneCharTypo: false)
         }
-        return strictMatches.count == 1 ? strictMatches.first : nil
+        if strictMatches.count == 1 {
+            return strictMatches.first
+        }
+        if !strictMatches.isEmpty {
+            return nil // Có >= 2 khách trùng tên & 4 số cuối -> không tự đoán!
+        }
+
+        // Dự phòng sai 1 ký tự OCR (VD "Duyem" vs "Duyen") — CHỈ nhận khi trùng đúng 4 số cuối & DUY NHẤT 1 khách!
+        let fuzzyMatches = customers.filter { cust in
+            cust.phoneLast4 == targetLast4 && customerNamesMatch(cust.name, nameHint, allowOneCharTypo: true)
+        }
+        return fuzzyMatches.count == 1 ? fuzzyMatches.first : nil
+    }
+
+    /// Tầng 2 (MỚI): Nhận diện khách tự động cho ảnh App BHX bị che SĐT (icon con mắt gạch chéo)
+    /// Khớp theo Họ tên đầy đủ (>= 2 từ) HOẶC Tên + Địa chỉ trùng số nhà/đường -> CHỈ nhận khi khớp DUY NHẤT 1 khách có SĐT!
+    func findCustomerForHiddenPhoneAppCard(name: String, address: String) -> Customer? {
+        let nameTokens = normalizedCustomerNameTokens(name)
+        guard !nameTokens.isEmpty else { return nil }
+
+        let addressStopWords: Set<String> = [
+            "phuong", "xa", "quan", "huyen", "tinh", "thanh", "pho", "tp", "duong", "hem", "to", "khu", "ap", "thon", "so", "viet", "nam"
+        ]
+        func meaningfulAddressTokens(_ raw: String) -> Set<String> {
+            let parts = raw.vietnameseNormalized
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { $0.count >= 2 && !addressStopWords.contains($0) }
+            return Set(parts)
+        }
+
+        let targetAddrTokens = meaningfulAddressTokens(address)
+        let eligible = customers.filter { $0.normalizedPhone.count >= 9 }
+
+        // Nhánh A: Họ tên đầy đủ (>= 2 từ không phải danh xưng)
+        if nameTokens.count >= 2 {
+            let fullMatches = eligible.filter { cust in
+                let custTokens = normalizedCustomerNameTokens(cust.name)
+                return custTokens.count >= 2 && customerNamesMatch(cust.name, name, allowOneCharTypo: false)
+            }
+            if fullMatches.count == 1 {
+                return fullMatches.first
+            }
+            if fullMatches.count > 1 && targetAddrTokens.count >= 2 {
+                let narrowed = fullMatches.filter { cust in
+                    meaningfulAddressTokens(cust.address).intersection(targetAddrTokens).count >= 2
+                }
+                if narrowed.count == 1 {
+                    return narrowed.first
+                }
+            }
+        }
+
+        // Nhánh B: Tên ngắn + Địa chỉ khớp rõ (>= 2 từ địa chỉ khác từ chung như số nhà + tên đường)
+        if targetAddrTokens.count >= 2 {
+            let addrMatches = eligible.filter { cust in
+                customerNamesMatch(cust.name, name, allowOneCharTypo: false) &&
+                meaningfulAddressTokens(cust.address).intersection(targetAddrTokens).count >= 2
+            }
+            if addrMatches.count == 1 {
+                return addrMatches.first
+            }
+        }
+        return nil
+    }
+
+    /// Gợi ý khách hàng phù hợp nhất cho nháp trước khi bấm Lưu (dùng cho nút Gán khách ngay tại CaptureOrderView)
+    func suggestedCustomers(phoneLast4: String, phoneHint: String, nameHint: String) -> [Customer] {
+        let targetLast4 = phoneLast4.count == 4 ? phoneLast4 : phoneHint.phoneLast4
+        var scored: [(customer: Customer, score: Int)] = []
+        for cust in customers {
+            var score = 0
+            let sameLast4 = targetLast4.count == 4 && cust.phoneLast4 == targetLast4
+            let sameName = !nameHint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                customerNamesMatch(cust.name, nameHint, allowOneCharTypo: true)
+            if sameLast4 && sameName {
+                score = 3
+            } else if sameLast4 {
+                score = 2
+            } else if sameName {
+                score = 1
+            }
+            if score > 0 {
+                scored.append((cust, score))
+            }
+        }
+        return scored
+            .sorted { a, b in
+                if a.score != b.score { return a.score > b.score }
+                return a.customer.name.localizedCompare(b.customer.name) == .orderedAscending
+            }
+            .map { $0.customer }
     }
 
     /// Gợi ý khách hàng phù hợp nhất cho 1 đơn (đẩy lên đầu ListView khi người dùng bấm Gán khách)
@@ -1297,9 +1548,11 @@ final class AppStore: ObservableObject {
             }
         }
 
-        if customersFixed > 0 || ordersFixed > 0 {
+        let batchesFixed = reconcileHandoverBatches()
+        if customersFixed > 0 || ordersFixed > 0 || batchesFixed > 0 {
             reloadAll()
-            showToast("Đã làm sạch \(customersFixed) khách & \(ordersFixed) đơn")
+            let batchPart = batchesFixed > 0 ? ", \(batchesFixed) đợt nộp" : ""
+            showToast("Đã làm sạch \(customersFixed) khách, \(ordersFixed) đơn\(batchPart)")
         } else {
             showToast("Dữ liệu đã sạch sẵn rồi!")
         }
@@ -1344,6 +1597,14 @@ final class AppStore: ObservableObject {
         updated.updatedAt = Date()
         updated.syncStatus = .pending
 
+        // Nếu đơn không còn ở trạng thái Đã nộp (VD đổi về Chờ nộp / Đã CK / Lưu vết / Đã hủy) -> gỡ khỏi đợt nộp cũ
+        if updated.status != .handedOver {
+            updated.handoverBatchId = nil
+            updated.cashierId = nil
+            updated.cashierName = ""
+            updated.handoverTime = nil
+        }
+
         // FK7: Đảm bảo cashierId hợp lệ nếu có cashierName
         let trimmedCashier = updated.cashierName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedCashier.isEmpty {
@@ -1351,6 +1612,12 @@ final class AppStore: ObservableObject {
                 let c = findOrCreateCashier(named: trimmedCashier)
                 updated.cashierId = c.id
                 updated.cashierName = c.name
+            }
+            // Nếu đơn đang gắn đợt nộp cũ của thu ngân KHÁC -> gỡ handoverBatchId cũ để đợt cũ đối soát lại chính xác!
+            if let oldBatchId = updated.handoverBatchId,
+               let oldBatch = batch(forId: oldBatchId),
+               oldBatch.cashierId != updated.cashierId {
+                updated.handoverBatchId = nil
             }
         } else {
             updated.cashierId = nil
@@ -1399,24 +1666,32 @@ final class AppStore: ObservableObject {
         }
 
         DatabaseManager.shared.upsertOrder(updated)
+        reconcileHandoverBatches()
         reloadAll()
     }
 
     func deleteOrder(_ order: Order) {
         ImageStorageService.shared.deleteImage(relativePath: order.localImagePath)
         DatabaseManager.shared.deleteOrder(id: order.id)
+        reconcileHandoverBatches()
         reloadAll()
     }
 
     func cancelOrder(_ order: Order, reason: String = "") {
         var updated = order
         updated.status = .cancelled
+        updated.handoverBatchId = nil
+        updated.cashierId = nil
+        updated.cashierName = ""
+        updated.handoverTime = nil
+        updated.customerPaid = true
         if !reason.isEmpty {
             updated.note = updated.note.isEmpty ? "Hủy: \(reason)" : "\(updated.note)\nHủy: \(reason)"
         }
         updated.updatedAt = Date()
         updated.syncStatus = .pending
         DatabaseManager.shared.upsertOrder(updated)
+        reconcileHandoverBatches()
         reloadAll()
     }
 
@@ -1491,10 +1766,23 @@ final class AppStore: ObservableObject {
             )
 
             let parsedDate = Date.fromBHXString(item.deliveryTimeText) ?? Date()
-            let cleanPhone = (item.customerPhone ?? "").normalizedVNPhone
-            let last4 = (item.customerPhoneLast4?.filter({ $0.isNumber })).flatMap({ $0.count == 4 ? $0 : nil })
+            var cleanPhone = (item.customerPhone ?? "").normalizedVNPhone
+            var last4 = (item.customerPhoneLast4?.filter({ $0.isNumber })).flatMap({ $0.count == 4 ? $0 : nil })
                 ?? (cleanPhone.count >= 4 ? cleanPhone.phoneLast4 : "")
             let custName = (item.customerName ?? "").cleanedBHXCustomerName
+            let cleanAddr = (item.deliveryAddress ?? "").cleanedBHXAddress
+
+            // Tầng 2 (MỚI): Nếu ảnh App BHX bị che SĐT (icon con mắt gạch) -> tự tra danh bạ theo Tên đầy đủ / Tên + Địa chỉ trước khi ghép đơn!
+            var hiddenPhoneMatchedCustomer: Customer? = nil
+            if analysis.sourceType == .appScreenshot && cleanPhone.count < 9 {
+                if let byNameAddr = findCustomerForHiddenPhoneAppCard(name: custName, address: cleanAddr) {
+                    hiddenPhoneMatchedCustomer = byNameAddr
+                    cleanPhone = byNameAddr.normalizedPhone
+                    if last4.count != 4 && cleanPhone.count >= 4 {
+                        last4 = cleanPhone.phoneLast4
+                    }
+                }
+            }
 
             let cropped: UIImage?
             if analysis.sourceType == .receiptPhoto {
@@ -1589,10 +1877,20 @@ final class AppStore: ObservableObject {
                 }
             }
 
-            let hadFullPhoneBeforeCustomerMatch = resolvedPhone.count >= 9
-            let matchedCustomer = findMatchingCustomer(phone: resolvedPhone, last4: resolvedLast4, nameHint: resolvedCustName)
+            let hadFullPhoneBeforeCustomerMatch = resolvedPhone.count >= 9 && hiddenPhoneMatchedCustomer == nil
+            let matchedCustomer = hiddenPhoneMatchedCustomer ?? findMatchingCustomer(phone: resolvedPhone, last4: resolvedLast4, nameHint: resolvedCustName)
             if let existingCust = matchedCustomer {
-                if hadFullPhoneBeforeCustomerMatch {
+                if hiddenPhoneMatchedCustomer != nil {
+                    if !existingCust.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && resolvedCustName.isEmpty {
+                        resolvedCustName = existingCust.name
+                    }
+                    if resolvedAddress.isEmpty && !existingCust.address.isEmpty {
+                        resolvedAddress = existingCust.address
+                    }
+                    if finalMatchReason == nil {
+                        finalMatchReason = "Tự tìm SĐT từ danh bạ (\(existingCust.name))"
+                    }
+                } else if hadFullPhoneBeforeCustomerMatch {
                     if existingCust.normalizedPhone == resolvedPhone,
                        !resolvedCustName.isEmpty,
                        !existingCust.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -1849,7 +2147,7 @@ final class AppStore: ObservableObject {
                 return (best, "Khớp •••\(phoneLast4)", exc)
             }
 
-            if conflictingOV {
+            if conflictingOV && sourceType == .appScreenshot {
                 return (nil, nil, "Trùng •••\(phoneLast4) nhưng khác Mã OV")
             }
         }
@@ -2071,6 +2369,65 @@ final class AppStore: ObservableObject {
                 totalAmount: list.reduce(0) { $0 + $1.collectAmount }
             )
         }.sorted { $0.totalAmount > $1.totalAmount }
+    }
+
+    /// Tổng hợp thống kê Tuần này / Tháng này / Tháng trước
+    func periodAnalytics(for period: AnalyticsPeriod, referenceDate: Date = Date()) -> PeriodAnalyticsSummary {
+        var cal = Calendar.current
+        cal.firstWeekday = 2 // Tuần bắt đầu từ Thứ 2 (chuẩn Việt Nam)
+
+        let startDate: Date
+        let endDate: Date
+        switch period {
+        case .thisWeek:
+            let comps = cal.dateComponents([.yearForWeekOfYear, .weekOfYear], from: referenceDate)
+            startDate = cal.date(from: comps) ?? cal.startOfDay(for: referenceDate)
+            endDate = cal.date(byAdding: .day, value: 7, to: startDate) ?? referenceDate
+        case .thisMonth:
+            let comps = cal.dateComponents([.year, .month], from: referenceDate)
+            startDate = cal.date(from: comps) ?? cal.startOfDay(for: referenceDate)
+            endDate = cal.date(byAdding: .month, value: 1, to: startDate) ?? referenceDate
+        case .lastMonth:
+            let thisComps = cal.dateComponents([.year, .month], from: referenceDate)
+            let startOfThisMonth = cal.date(from: thisComps) ?? cal.startOfDay(for: referenceDate)
+            startDate = cal.date(byAdding: .month, value: -1, to: startOfThisMonth) ?? startOfThisMonth
+            endDate = startOfThisMonth
+        }
+
+        let df = DateFormatter()
+        df.dateFormat = "dd/MM"
+        let displayEnd = cal.date(byAdding: .day, value: -1, to: endDate) ?? endDate
+        let rangeText = "\(df.string(from: startDate)) – \(df.string(from: displayEnd))"
+
+        let periodOrders = orders.filter { $0.deliveryTime >= startDate && $0.deliveryTime < endDate }
+        let activeOrders = periodOrders.filter { $0.status != .cancelled }
+        let uniqueDays = Set(activeOrders.map { cal.startOfDay(for: $0.deliveryTime) })
+
+        let deliveryCount = activeOrders.filter { $0.orderType == .delivery }.count
+        let storePickupCount = activeOrders.filter { $0.orderType == .storePickup }.count
+        let ckStoreCount = activeOrders.filter { $0.paymentMethod == .bankTransferStore && $0.collectAmount == 0 }.count
+        let cancelledCount = periodOrders.filter { $0.status == .cancelled }.count
+
+        let totalValue = activeOrders.reduce(0) { $0 + ($1.totalAmount > 0 ? $1.totalAmount : $1.collectAmount) }
+        let handedOverAmt = activeOrders.filter { $0.status == .handedOver }.reduce(0) { $0 + $1.collectAmount }
+        let pendingAmt = activeOrders.filter { $0.needsCashHandover }.reduce(0) { $0 + $1.collectAmount }
+        let owedAmt = activeOrders.filter { $0.isCustomerOwing }.reduce(0) { $0 + $1.customerOwedAmount }
+
+        return PeriodAnalyticsSummary(
+            period: period,
+            dateRangeText: rangeText,
+            totalOrders: activeOrders.count,
+            deliveryCount: deliveryCount,
+            storePickupCount: storePickupCount,
+            bankTransferStoreCount: ckStoreCount,
+            cancelledCount: cancelledCount,
+            activeDaysCount: uniqueDays.count,
+            totalOrderValue: totalValue,
+            totalHandedOverAmount: handedOverAmt,
+            totalPendingAmount: pendingAmt,
+            totalOwedAmount: owedAmt,
+            cashierBreakdowns: cashierBreakdown(for: activeOrders)
+        )
     }
 
     // MARK: - Sync Orchestration (6 bảng, 2 chiều)

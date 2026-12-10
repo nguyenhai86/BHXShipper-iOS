@@ -826,11 +826,23 @@ private struct CompactDraftOrderCard: View {
 
     @State private var showExtraFields: Bool = false
     @State private var isRescanningAI: Bool = false
+    @State private var showCustomerPicker: Bool = false
+
+    /// Tính số tiền thu khách lý thuyết từ hóa đơn giấy để kiểm tra chéo toán học
+    private var expectedCollectAmount: Int {
+        max(0, draft.totalAmount - draft.pointsUsed - draft.transferAmount)
+    }
+
+    private var hasMoneyMismatch: Bool {
+        draft.sourceType == .receiptPhoto &&
+        draft.totalAmount > 0 &&
+        abs(expectedCollectAmount - draft.collectAmount) > 1000
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // 1. Header: Checkbox + Cropped Thumb + Số CT + Auto Status Badge
-            HStack(alignment: .center, spacing: 10) {
+            // 1. Header: Checkbox + Thumbnail riêng biệt + Thông tin khách / Mã OV + Badge gọn thoáng
+            HStack(alignment: .top, spacing: 10) {
                 Button {
                     if !draft.isDuplicateBlocked {
                         draft.isSelected.toggle()
@@ -842,97 +854,191 @@ private struct CompactDraftOrderCard: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(draft.isDuplicateBlocked)
+                .padding(.top, 2)
 
                 if draft.sourceType == .receiptPhoto, let cropped = draft.croppedImage {
                     let shown = draft.useCroppedImage ? cropped : originalImage
-                    VStack(spacing: 4) {
+                    VStack(spacing: 5) {
                         Button {
                             onPreviewImage(shown, draft.invoiceCode.isEmpty ? "Hóa đơn" : draft.invoiceCode)
                         } label: {
                             Image(uiImage: shown)
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
-                                .frame(width: 50, height: 66)
+                                .frame(width: 52, height: 68)
                                 .clipped()
-                                .cornerRadius(8)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .buttonStyle(.plain)
 
-                        // Nút 1 chạm xoay 90° nếu người dùng muốn chỉnh chiều thủ công
+                        // Nút 1 chạm xoay 90° nằm gọn bên dưới ảnh, không chạm sang cụm badge
                         Button {
                             draft.croppedImage = ImageStorageService.shared.rotateImage(cropped, clockwiseDegrees: 90)
                             draft.useCroppedImage = true
                         } label: {
                             Label("Xoay", systemImage: "rotate.right")
                                 .font(.system(size: 10, weight: .semibold))
-                                .padding(.horizontal, 6)
+                                .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
-                                .background(Color.accentColor.opacity(0.14))
+                                .background(Color.accentColor.opacity(0.12))
                                 .foregroundColor(.accentColor)
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
+                    .frame(width: 56)
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    // Ưu tiên hiển thị Tên khách hàng nổi bật lên trên Mã đơn!
-                    let custName = linkedCustomer?.name.isEmpty == false ? linkedCustomer!.name : draft.customerNameHint
-                    let phoneText = !draft.customerPhoneHint.isEmpty
-                        ? draft.customerPhoneHint
-                        : (draft.customerPhoneLast4.isEmpty ? "" : "•••\(draft.customerPhoneLast4)")
-                    let custHeader = [custName, phoneText].filter { !$0.isEmpty }.joined(separator: " • ")
+                VStack(alignment: .leading, spacing: 5) {
+                    // Dòng 1: Tên khách nổi bật + nút 1 chạm Gán/Đổi khách ngay trước khi Lưu
+                    HStack(spacing: 6) {
+                        let custName = linkedCustomer?.name.isEmpty == false ? linkedCustomer!.name : draft.customerNameHint
+                        let phoneText = !draft.customerPhoneHint.isEmpty
+                            ? draft.customerPhoneHint
+                            : (draft.customerPhoneLast4.isEmpty ? "" : "•••\(draft.customerPhoneLast4)")
+                        let custHeader = [custName, phoneText].filter { !$0.isEmpty }.joined(separator: " • ")
 
-                    if !custHeader.isEmpty {
-                        Text(custHeader)
-                            .font(.subheadline.weight(.bold))
-                            .lineLimit(1)
+                        if !custHeader.isEmpty {
+                            Text(custHeader)
+                                .font(.subheadline.weight(.bold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        } else {
+                            Text("Chưa gắn khách")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.secondary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button {
+                            showCustomerPicker = true
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: linkedCustomer == nil ? "person.badge.plus" : "person.crop.circle.badge.checkmark")
+                                Text(linkedCustomer == nil ? "Gán khách" : "Đổi")
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(linkedCustomer == nil ? Color.blue.opacity(0.12) : Color.accentColor.opacity(0.12))
+                            .foregroundColor(linkedCustomer == nil ? .blue : .accentColor)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
 
+                    // Dòng 2: Mã OV chuẩn monospaced
                     TextField("Mã OV", text: $draft.invoiceCode)
-                        .font(custHeader.isEmpty ? .subheadline.weight(.bold) : .caption.weight(.semibold))
-                        .foregroundColor(custHeader.isEmpty ? .primary : .secondary)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundColor(.secondary)
                         .textInputAutocapitalization(.characters)
 
-                        HStack(spacing: 6) {
-                            OrderStatusBadge(status: draft.status)
-                            if draft.sourceType == .receiptPhoto && !draft.ocrEngineLabel.isEmpty {
-                                let isAI = draft.ocrEngineLabel == "AI"
-                                HStack(spacing: 2.5) {
-                                    Image(systemName: isAI ? "sparkles" : "iphone")
-                                    Text(draft.ocrEngineLabel)
+                    // Dòng 3: Trạng thái + Nguồn OCR + Trả tiền gọn gàng, không chồng chéo
+                    HStack(spacing: 5) {
+                        OrderStatusBadge(status: draft.status)
+                        if draft.sourceType == .receiptPhoto && !draft.ocrEngineLabel.isEmpty {
+                            let isAI = draft.ocrEngineLabel == "AI"
+                            HStack(spacing: 2.5) {
+                                Image(systemName: isAI ? "sparkles" : "iphone")
+                                Text(draft.ocrEngineLabel)
+                            }
+                            .font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(isAI ? Color.accentColor.opacity(0.14) : Color.orange.opacity(0.16))
+                            .foregroundColor(isAI ? .accentColor : .orange)
+                            .clipShape(Capsule())
+                        }
+                        if draft.sourceType == .receiptPhoto {
+                            Button {
+                                draft.customerPaid.toggle()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: draft.customerPaid ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                    Text(draft.customerPaid ? "Đã trả" : "Khách nợ")
                                 }
-                                .font(.system(size: 10, weight: .bold))
-                                .padding(.horizontal, 6)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
                                 .padding(.vertical, 2.5)
-                                .background(isAI ? Color.accentColor.opacity(0.14) : Color.orange.opacity(0.16))
-                                .foregroundColor(isAI ? .accentColor : .orange)
+                                .background(draft.customerPaid ? Color.green.opacity(0.14) : Color.red.opacity(0.16))
+                                .foregroundColor(draft.customerPaid ? .green : .red)
                                 .clipShape(Capsule())
                             }
-                            if draft.sourceType == .receiptPhoto {
-                                Button {
-                                    draft.customerPaid.toggle()
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: draft.customerPaid ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                                        Text(draft.customerPaid ? "Đã trả" : "Khách nợ")
-                                    }
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(draft.customerPaid ? Color.green.opacity(0.14) : Color.red.opacity(0.16))
-                                    .foregroundColor(draft.customerPaid ? .green : .red)
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            if draft.totalAmount > 0 && draft.totalAmount != draft.collectAmount {
-                                Text("Tổng \(draft.totalAmount.vndFormatted)")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
+                            .buttonStyle(.plain)
                         }
+                    }
+
+                    if draft.totalAmount > 0 && draft.totalAmount != draft.collectAmount {
+                        Text("Tổng bill \(draft.totalAmount.vndFormatted)\(draft.pointsUsed > 0 ? " • Điểm -\(draft.pointsUsed.vndFormatted)" : "")\(draft.transferAmount > 0 ? " • CK -\(draft.transferAmount.vndFormatted)" : "")")
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
                 }
+            }
+
+            // Kiểm tra chéo toán học: Tổng - Điểm - CK != Tiền thu khách (> 1.000đ) -> báo đỏ + nút 1 chạm Khớp lại!
+            if hasMoneyMismatch {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundColor(.red)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Lệch phép tính hóa đơn")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(.red)
+                        Text("Dự kiến thu \(expectedCollectAmount.vndFormatted) ≠ đang ghi \(draft.collectAmount.vndFormatted)")
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundColor(.red.opacity(0.9))
+                    }
+                    Spacer()
+                    Button("Khớp lại") {
+                        draft.collectAmount = expectedCollectAmount
+                        draft.status = Order.defaultStatus(
+                            orderType: draft.orderType,
+                            paymentMethod: draft.paymentMethod,
+                            collectAmount: expectedCollectAmount
+                        )
+                    }
+                    .font(.caption2.weight(.bold))
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.mini)
+                }
+                .padding(8)
+                .background(Color.red.opacity(0.1))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            // Gợi ý nhanh khi đơn Tại ST nhưng có thu tiền (phân biệt Lưu vết vs Giao hàng)
+            if draft.sourceType == .receiptPhoto && draft.orderType == .storePickup && draft.collectAmount > 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: "storefront")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Text("Đơn Tại ST có thu tiền (Lưu vết)")
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button("Chuyển Giao hàng") {
+                        draft.orderType = .delivery
+                        draft.status = Order.defaultStatus(
+                            orderType: .delivery,
+                            paymentMethod: draft.paymentMethod,
+                            collectAmount: draft.collectAmount
+                        )
+                    }
+                    .font(.caption2.weight(.bold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color(.tertiarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
             // Alerts ngắn gọn
@@ -998,20 +1104,25 @@ private struct CompactDraftOrderCard: View {
             }
 
             if let reason = draft.matchReason {
+                let isMergingExistingOrder = draft.matchedExistingOrderId != nil
                 HStack(spacing: 8) {
-                    Image(systemName: "link.circle.fill").foregroundColor(.blue)
+                    Image(systemName: isMergingExistingOrder ? "link.circle.fill" : "checkmark.seal.fill")
+                        .foregroundColor(isMergingExistingOrder ? .blue : .accentColor)
                     Text(reason)
                         .font(.caption.weight(.semibold))
-                        .foregroundColor(.blue)
+                        .foregroundColor(isMergingExistingOrder ? .blue : .accentColor)
                         .lineLimit(1)
                     Spacer()
-                    Toggle("", isOn: $draft.mergeWithExisting)
-                        .labelsHidden()
+                    // CHỈ hiển thị công tắc gộp khi thực sự khớp với 1 đơn đã tồn tại trong DB (tránh công tắc OFF gây hiểu nhầm khi chỉ khớp danh bạ!)
+                    if isMergingExistingOrder {
+                        Toggle("", isOn: $draft.mergeWithExisting)
+                            .labelsHidden()
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Color.blue.opacity(0.09))
-                .cornerRadius(8)
+                .background((isMergingExistingOrder ? Color.blue : Color.accentColor).opacity(0.09))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
             // Banner gọn cho Ảnh App BHX (chỉ lấy thông tin, không tạo đơn)
@@ -1101,6 +1212,7 @@ private struct CompactDraftOrderCard: View {
                         TextField("0", value: $draft.collectAmount, format: .number)
                             .keyboardType(.numberPad)
                             .font(.title3.weight(.bold))
+                            .monospacedDigit()
                             .foregroundColor(draft.status == .paidOnline ? .blue : (draft.paymentMethod == .bankTransferShipper ? .purple : .orange))
                             .onChange(of: draft.collectAmount) { newAmt in
                                 draft.status = Order.defaultStatus(
@@ -1170,8 +1282,45 @@ private struct CompactDraftOrderCard: View {
         }
         .padding(12)
         .background(Color(.secondarySystemGroupedBackground))
-        .cornerRadius(14)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .opacity(draft.isSelected ? 1.0 : 0.52)
+        .sheet(isPresented: $showCustomerPicker) {
+            let syntheticOrder = Order(
+                customerNameHint: draft.customerNameHint,
+                customerPhoneHint: draft.customerPhoneHint,
+                customerPhoneLast4: draft.customerPhoneLast4,
+                deliveryAddress: draft.deliveryAddress
+            )
+            OrderCustomerPickerSheet(
+                order: syntheticOrder,
+                selectedCustomerId: draft.matchedCustomerId,
+                onSelect: { cust in
+                    draft.matchedCustomerId = cust.id
+                    if !cust.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        draft.customerNameHint = cust.name
+                    }
+                    let cleanPhone = cust.normalizedPhone
+                    if !cleanPhone.isEmpty {
+                        draft.customerPhoneHint = cleanPhone
+                        if cleanPhone.phoneLast4.count == 4 {
+                            draft.customerPhoneLast4 = cleanPhone.phoneLast4
+                        }
+                    }
+                    if draft.deliveryAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !cust.address.isEmpty {
+                        draft.deliveryAddress = cust.address
+                    }
+                    if draft.matchedExistingOrderId == nil {
+                        draft.matchReason = "Đã gán: \(cust.name.isEmpty ? cleanPhone : cust.name)"
+                    }
+                },
+                onUnassign: {
+                    draft.matchedCustomerId = nil
+                    if draft.matchedExistingOrderId == nil {
+                        draft.matchReason = nil
+                    }
+                }
+            )
+        }
     }
 
     private func rescanCardWithAI() {

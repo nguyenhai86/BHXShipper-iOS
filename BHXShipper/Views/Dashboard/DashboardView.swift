@@ -14,6 +14,8 @@ struct DashboardView: View {
     @State private var previewBatchCollage: (image: UIImage, title: String)? = nil
     @State private var showUnpaidDebtSheet = false
     @State private var showPromisesSheet = false
+    @State private var showCashReconcileSheet = false
+    @State private var showPeriodAnalyticsSheet = false
     @State private var expandedCashierGroupIds: Set<String> = []
 
     private var dayOrders: [Order] {
@@ -89,6 +91,30 @@ struct DashboardView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("BHX Shipper")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showPeriodAnalyticsSheet = true
+                    } label: {
+                        Image(systemName: "chart.bar.xaxis")
+                    }
+                    .accessibilityLabel("Thống kê tuần tháng")
+                }
+            }
+            .sheet(isPresented: $showCashReconcileSheet) {
+                CashReconciliationSheet(
+                    onOpenDebts: {
+                        showUnpaidDebtSheet = true
+                    },
+                    onHandoverAll: {
+                        handoverAllPending = true
+                        showHandoverSheet = true
+                    }
+                )
+            }
+            .sheet(isPresented: $showPeriodAnalyticsSheet) {
+                PeriodAnalyticsSheet()
+            }
             .sheet(isPresented: $showHandoverSheet) {
                 let target = handoverAllPending ? allPendingOrders : pendingDayOrders
                 CashierHandoverSheet(ordersToHandover: target)
@@ -238,10 +264,27 @@ struct DashboardView: View {
 
                 Spacer()
 
+                Button {
+                    showCashReconcileSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "equal.circle.fill")
+                        Text("Đối soát")
+                    }
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.22))
+                    .foregroundColor(.white)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
                 Text("\(pendingDayOrders.count) đơn")
                     .font(.caption.weight(.bold))
+                    .monospacedDigit()
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
+                    .padding(.vertical, 4)
                     .background(Color.white.opacity(0.22))
                     .foregroundColor(.white)
                     .clipShape(Capsule())
@@ -249,6 +292,7 @@ struct DashboardView: View {
 
             Text(cashHoldingToday.vndFormatted)
                 .font(.system(size: 32, weight: .bold, design: .rounded))
+                .monospacedDigit()
                 .foregroundColor(.white)
 
             let personalCKPending = pendingDayOrders.filter { $0.paymentMethod == .bankTransferShipper }
@@ -257,6 +301,7 @@ struct DashboardView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.left.arrow.right.circle.fill")
                     Text("CK cá nhân (\(personalCKPending.count)): \(ckTotal.vndFormatted)")
+                        .monospacedDigit()
                 }
                 .font(.caption2.weight(.semibold))
                 .foregroundColor(Color(red: 1.0, green: 0.94, blue: 0.72))
@@ -266,6 +311,7 @@ struct DashboardView: View {
                 HStack {
                     Text("Tổng chờ nộp: \(cashHoldingAll.vndFormatted) (\(allPendingOrders.count))")
                         .font(.caption2)
+                        .monospacedDigit()
                         .foregroundColor(.white.opacity(0.92))
                     Spacer()
                     Button("Nộp hết") {
@@ -353,6 +399,7 @@ struct DashboardView: View {
                     }
                     Text(totalOwed.vndFormatted)
                         .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
                         .foregroundColor(.primary)
                 }
 
@@ -459,6 +506,7 @@ struct DashboardView: View {
                     .foregroundColor(color.opacity(0.85))
                 Text(value)
                     .font(.subheadline.weight(.bold))
+                    .monospacedDigit()
                     .foregroundColor(color)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -507,17 +555,39 @@ struct DashboardView: View {
         }.sorted { $0.totalAmount > $1.totalAmount }
     }
 
-    /// Đợt nộp tiền trong ngày — gom gọn theo từng thu ngân (VD: 6 đợt QR BHX gộp thành 1 dòng, chạm để mở chi tiết từng đợt)
+    /// Đợt nộp tiền trong ngày — gom gọn theo từng thu ngân + ghi chú rõ nếu có đơn ngày trước nộp bù hôm nay
     private var handoverBatchesSection: some View {
         let groups = groupedDayBatches
+        let batchesTotal = dayBatches.reduce(0) { $0 + $1.totalAmount }
+        let batchIds = Set(dayBatches.map { $0.id })
+        let cal = Calendar.current
+        let priorDayAmt = store.orders
+            .filter { ord in
+                guard let bid = ord.handoverBatchId, batchIds.contains(bid), ord.status == .handedOver else { return false }
+                return !cal.isDate(ord.deliveryTime, inSameDayAs: selectedDate)
+            }
+            .reduce(0) { $0 + $1.collectAmount }
+
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Image(systemName: "checkmark.seal.fill")
                     .font(.caption)
                     .foregroundColor(.green)
-                Text("Đã nộp (\(dayBatches.count) đợt)")
+                Text("Đợt nộp (\(dayBatches.count) • \(batchesTotal.vndFormatted))")
                     .font(.caption.weight(.bold))
+                    .monospacedDigit()
                     .foregroundColor(.secondary)
+                Spacer()
+                if priorDayAmt > 0 {
+                    Text("+\(compactVND(priorDayAmt)) ngày trước")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.14))
+                        .foregroundColor(.orange)
+                        .clipShape(Capsule())
+                }
             }
 
             VStack(spacing: 0) {
@@ -562,6 +632,7 @@ struct DashboardView: View {
 
                             Text(group.totalAmount.vndFormatted)
                                 .font(.subheadline.weight(.bold))
+                                .monospacedDigit()
                                 .foregroundColor(.green)
 
                             CircleIconButton(systemName: "photo.stack", tint: .accentColor, size: 30, accessibilityLabel: "Xem ảnh ghép") {
@@ -601,6 +672,7 @@ struct DashboardView: View {
                                     Spacer()
                                     Text(batch.totalAmount.vndFormatted)
                                         .font(.caption.weight(.semibold))
+                                        .monospacedDigit()
                                         .foregroundColor(.primary)
                                 }
                                 .padding(.leading, 36)
@@ -661,12 +733,15 @@ struct DashboardView: View {
     }
 
     private var dayOrdersSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Đơn (\(dayOrders.count))")
-                .font(.caption.weight(.bold))
-                .foregroundColor(.secondary)
+        let pending = dayOrders.filter { $0.needsCashHandover }
+        let completedOrOther = dayOrders.filter { !$0.needsCashHandover }
+        let shouldSplit = !pending.isEmpty && !completedOrOther.isEmpty
 
+        return VStack(alignment: .leading, spacing: 8) {
             if dayOrders.isEmpty {
+                Text("Đơn (0)")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.secondary)
                 VStack(spacing: 6) {
                     Image(systemName: "tray")
                         .font(.title3)
@@ -678,8 +753,46 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity)
                 .padding(20)
                 .background(Color(.secondarySystemGroupedBackground))
-                .cornerRadius(12)
+                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            } else if shouldSplit {
+                // Ghim nhóm Chờ nộp lên đầu để dễ kiểm soát & nộp tiền ngay
+                HStack(spacing: 5) {
+                    Circle().fill(Color.orange).frame(width: 7, height: 7)
+                    Text("Chờ nộp (\(pending.count))")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.orange)
+                }
+                LazyVStack(spacing: 8) {
+                    ForEach(pending) { order in
+                        NavigationLink {
+                            OrderDetailView(orderId: order.id)
+                        } label: {
+                            OrderRowCard(order: order, linkedCustomer: store.customer(forOrder: order))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Text("Đã xong / Khác (\(completedOrOther.count))")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.secondary)
+                    .padding(.top, 4)
+
+                LazyVStack(spacing: 8) {
+                    ForEach(completedOrOther) { order in
+                        NavigationLink {
+                            OrderDetailView(orderId: order.id)
+                        } label: {
+                            OrderRowCard(order: order, linkedCustomer: store.customer(forOrder: order))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             } else {
+                Text("Đơn (\(dayOrders.count))")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.secondary)
+
                 LazyVStack(spacing: 8) {
                     ForEach(dayOrders) { order in
                         NavigationLink {
@@ -724,6 +837,7 @@ struct UnpaidCustomerOrdersSheet: View {
                                         .foregroundColor(.secondary)
                                     Text(store.totalCustomerOwedAmount.vndFormatted)
                                         .font(.title2.weight(.bold))
+                                        .monospacedDigit()
                                         .foregroundColor(.red)
                                 }
                                 Spacer()
@@ -793,10 +907,11 @@ struct UnpaidCustomerOrdersSheet: View {
                     }
                     Text(order.customerOwedAmount.vndFormatted)
                         .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
                         .foregroundColor(.red)
                     if !phone.isEmpty {
                         Text(phone)
-                            .font(.caption2)
+                            .font(.caption2.monospacedDigit())
                             .foregroundColor(.secondary)
                     }
                 }

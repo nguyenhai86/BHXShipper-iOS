@@ -176,11 +176,56 @@ final class ImageStorageService {
     }
 
     /// Chuẩn bị ảnh ĐÃ CẮT NỀN & XOAY THẲNG ĐỨNG giữ độ nét cao (~180-260KB, ngang ~900-1200px) để Gemini AI đọc cực chuẩn chữ số in nhiệt!
-    /// (Sau khi AI đọc xong mới nén về 1280px / 0.68 khi lưu máy & lên Supabase Cloud)
+    /// - Tự động tăng sáng & tương phản nhẹ CÓ KIỂM SOÁT nếu ảnh chụp thiếu sáng/mờ (chỉ kích hoạt khi độ sáng trung bình < 0.45, giữ nguyên màu gốc)
+    /// - (Sau khi AI đọc xong mới nén về 1280px / 0.68 khi lưu máy & lên Supabase Cloud)
     func prepareCompactJPEGForSingleReceipt(_ image: UIImage) -> Data? {
         let normalized = normalizeOrientation(image)
         let resized = resizeImage(normalized, maxDimension: 2048)
-        return resized.jpegData(compressionQuality: 0.85)
+        let enhanced = enhanceLowLightReceiptIfNeeded(resized)
+        return enhanced.jpegData(compressionQuality: 0.85)
+    }
+
+    /// Tăng tương phản & làm nét nhẹ CÓ KIỂM SOÁT chỉ cho ảnh hóa đơn tối/nhòe để AI đọc chính xác số tiền
+    private func enhanceLowLightReceiptIfNeeded(_ image: UIImage) -> UIImage {
+        guard let cgImage = image.cgImage else { return image }
+        let ciImage = CIImage(cgImage: cgImage)
+
+        // Đo độ sáng trung bình nhanh trên GPU bằng CIAreaAverage
+        guard let avgFilter = CIFilter(name: "CIAreaAverage") else { return image }
+        avgFilter.setValue(ciImage, forKey: kCIInputImageKey)
+        avgFilter.setValue(CIVector(cgRect: ciImage.extent), forKey: kCIInputExtentKey)
+        guard let avgOutput = avgFilter.outputImage else { return image }
+
+        var pixel = [UInt8](repeating: 0, count: 4)
+        ciContext.render(
+            avgOutput,
+            toBitmap: &pixel,
+            rowBytes: 4,
+            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        let luminance = (0.299 * Double(pixel[0]) + 0.587 * Double(pixel[1]) + 0.114 * Double(pixel[2])) / 255.0
+
+        // Ảnh đủ sáng (> 0.45) -> giữ nguyên để tránh cháy nét chữ in nhiệt
+        guard luminance < 0.45 else { return image }
+
+        var output = ciImage
+        if let controls = CIFilter(name: "CIColorControls") {
+            controls.setValue(output, forKey: kCIInputImageKey)
+            controls.setValue(1.0, forKey: kCIInputSaturationKey)
+            controls.setValue(1.16, forKey: kCIInputContrastKey)
+            controls.setValue(0.05, forKey: kCIInputBrightnessKey)
+            if let img = controls.outputImage { output = img }
+        }
+        if let sharpen = CIFilter(name: "CIUnsharpMask") {
+            sharpen.setValue(output, forKey: kCIInputImageKey)
+            sharpen.setValue(1.2, forKey: kCIInputRadiusKey)
+            sharpen.setValue(0.35, forKey: kCIInputIntensityKey)
+            if let img = sharpen.outputImage { output = img }
+        }
+        guard let outCG = ciContext.createCGImage(output, from: output.extent) else { return image }
+        return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
     }
 
     /// Cắt riêng từng hóa đơn từ ảnh gốc độ phân giải cao theo bounding_box [ymin, xmin, ymax, xmax] (0...1000):
@@ -301,15 +346,17 @@ final class ImageStorageService {
         let textRequest = VNRecognizeTextRequest()
         textRequest.recognitionLevel = .fast
         textRequest.usesLanguageCorrection = false
+        let qrRequest = VNDetectBarcodesRequest()
+        qrRequest.symbologies = [.qr]
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
-            try handler.perform([docRequest, textRequest])
+            try handler.perform([docRequest, textRequest, qrRequest])
         } catch {
             return normalized
         }
 
-        // 1. Tính khung bao thực tế của toàn bộ chữ in trên hóa đơn (tọa độ Vision 0...1, gốc dưới-trái)
+        // 1. Tính khung bao thực tế của toàn bộ chữ in + mã QR góc trên phải trên hóa đơn (tọa độ Vision 0...1, gốc dưới-trái)
         let textObservations = (textRequest.results ?? []).filter { obs in
             let b = obs.boundingBox
             guard obs.confidence >= 0.30, b.width > 0.015, b.height > 0.004 else { return false }
@@ -323,6 +370,10 @@ final class ImageStorageService {
         var textUnion: CGRect? = nil
         for obs in textObservations {
             textUnion = textUnion?.union(obs.boundingBox) ?? obs.boundingBox
+        }
+        // Bảo vệ luôn mã QR góc trên phải hóa đơn giấy BHX để không bao giờ bị cắt lẹm!
+        for qr in (qrRequest.results ?? []) where qr.boundingBox.width > 0.015 {
+            textUnion = textUnion?.union(qr.boundingBox) ?? qr.boundingBox
         }
 
         // 2. Thử dùng Document Segmentation + Perspective Correction NẾU khung giấy bao trọn hoàn toàn vùng chữ
@@ -460,10 +511,12 @@ final class ImageStorageService {
         request.recognitionLevel = .fast
         request.usesLanguageCorrection = false
         request.recognitionLanguages = ["vi-VN", "en-US"]
+        let qrRequest = VNDetectBarcodesRequest()
+        qrRequest.symbologies = [.qr]
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
-            try handler.perform([request])
+            try handler.perform([request, qrRequest])
         } catch {
             return (-999, 0, 0)
         }
@@ -472,6 +525,18 @@ final class ImageStorageService {
         var readableScore = 0.0
         var landmarkScore = 0.0
         var charCount = 0
+
+        // Đặc điểm nhận diện chuẩn xác 100% chiều đứng của hóa đơn giấy BHX: mã QR LUÔN nằm ở góc TRÊN-PHẢI (midX >= 0.45, midY >= 0.55)!
+        if let qr = (qrRequest.results ?? []).first(where: { $0.boundingBox.width > 0.02 }) {
+            let qb = qr.boundingBox
+            if qb.midX >= 0.45 && qb.midY >= 0.55 {
+                landmarkScore += 80.0
+            } else if qb.midX <= 0.55 && qb.midY <= 0.45 {
+                landmarkScore -= 80.0
+            } else {
+                landmarkScore -= 25.0
+            }
+        }
 
         let topKeywords = [
             "phieu thanh toan", "bach hoa xanh", "so ct", "ten hang",

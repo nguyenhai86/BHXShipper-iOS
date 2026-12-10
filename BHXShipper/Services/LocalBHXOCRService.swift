@@ -47,6 +47,11 @@ final class LocalBHXOCRService {
         let box: CGRect // Vision coordinates (0...1, bottom-left origin)
     }
 
+    private struct DetectedQRCode {
+        let payload: String
+        let box: CGRect // Vision coordinates (0...1, bottom-left origin)
+    }
+
     // MARK: - 1. Stage 1 On-Device Pre-Splitter (Multi-Threaded)
 
     func preSplitImageForParallelAI(_ image: UIImage) async -> VisionPreSplitOutput {
@@ -57,25 +62,44 @@ final class LocalBHXOCRService {
             }
 
             let enhancedCG = self.enhanceThermalReceiptForOCR(cgImage) ?? cgImage
-            let obsLines = await self.recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
+            // Quét song song: OCR chữ + Phát hiện mã QR (đặc điểm nhận diện bắt buộc của hóa đơn giấy BHX!)
+            async let obsTask = self.recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
+            async let qrTask = self.detectAllQRCodes(cgImage: cgImage)
+            let obsLines = await obsTask
+            let qrCodes = await qrTask
+            let hasPaperQR = !qrCodes.isEmpty
+
+            let rawFull = obsLines.map { $0.text }.joined(separator: "\n")
+            let normFull = rawFull.vietnameseNormalized
+            let looksLikeThermalPaper = self.looksLikePaperReceipt(normFull: normFull)
+
+            // Ảnh App BHX KHÔNG có mã QR góc phải; nếu không thấy mã QR (hoặc đã có dấu hiệu App BHX) -> đọc lại trên ảnh gốc kỹ thuật số!
+            if self.detectIsBHXAppScreenshot(normFull: normFull, hasPaperQR: hasPaperQR) || (!hasPaperQR && !looksLikeThermalPaper) {
+                let crispObs = await self.recognizeLinesWithBoxes(cgImage: cgImage, accurate: true)
+                let effectiveObs = crispObs.isEmpty ? obsLines : crispObs
+                let mergedRows = self.mergeObservationsIntoLogicalRows(effectiveObs)
+                let crispNorm = mergedRows.joined(separator: "\n").vietnameseNormalized
+
+                if self.detectIsBHXAppScreenshot(normFull: normFull, hasPaperQR: hasPaperQR) ||
+                    self.detectIsBHXAppScreenshot(normFull: crispNorm, hasPaperQR: hasPaperQR) {
+                    let items = self.parseAppScreenshotLines(mergedRows)
+                    if !items.isEmpty {
+                        let res = GeminiImageAnalysisResult(sourceType: .appScreenshot, items: items)
+                        return VisionPreSplitOutput.parsedAppScreenshot(res, originalImage: normalized)
+                    }
+                    // Ảnh App BHX bị cắt lạ khiến Vision offline chưa tách được thẻ -> đẩy ảnh gốc lên Gemini AI đọc thay vì trả 0 đơn!
+                    return VisionPreSplitOutput.passOriginalReceiptToAI(normalized)
+                }
+            }
+
             guard !obsLines.isEmpty else {
                 return VisionPreSplitOutput.passOriginalReceiptToAI(normalized)
             }
 
-            let rawFull = obsLines.map { $0.text }.joined(separator: "\n")
-            let normFull = rawFull.vietnameseNormalized
-
-            if self.detectIsBHXAppScreenshot(normFull: normFull) {
-                // Đọc trực tiếp trên ảnh gốc kỹ thuật số (giữ nguyên chữ xám/xanh mảnh của App BHX -> 0 token Gemini!)
-                let crispObs = await self.recognizeLinesWithBoxes(cgImage: cgImage, accurate: true)
-                let mergedRows = self.mergeObservationsIntoLogicalRows(crispObs.isEmpty ? obsLines : crispObs)
-                let items = self.parseAppScreenshotLines(mergedRows)
-                let res = GeminiImageAnalysisResult(sourceType: .appScreenshot, items: items)
-                return VisionPreSplitOutput.parsedAppScreenshot(res, originalImage: normalized)
+            let parsedItems = self.parseMultiPaperReceipts(obsLines, qrCodes: qrCodes, allowQRAnchoredDrafts: true)
+            let validItems = parsedItems.filter {
+                $0.invoiceCode?.isValidBHXInvoiceCode == true || (hasPaperQR && $0.boundingBox != nil)
             }
-
-            let parsedItems = self.parseMultiPaperReceipts(obsLines)
-            let validItems = parsedItems.filter { $0.invoiceCode?.isValidBHXInvoiceCode == true }
             guard !validItems.isEmpty else {
                 return VisionPreSplitOutput.passOriginalReceiptToAI(normalized)
             }
@@ -117,23 +141,32 @@ final class LocalBHXOCRService {
             guard let cgImage = normalized.cgImage else { return nil }
 
             let enhancedCG = self.enhanceThermalReceiptForOCR(cgImage) ?? cgImage
-            let obsLines = await self.recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
-            guard !obsLines.isEmpty else { return nil }
+            async let obsTask = self.recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
+            async let qrTask = self.detectAllQRCodes(cgImage: cgImage)
+            let obsLines = await obsTask
+            let qrCodes = await qrTask
+            let hasPaperQR = !qrCodes.isEmpty
 
             let mergedRows = self.mergeObservationsIntoLogicalRows(obsLines)
             let normFull = mergedRows.joined(separator: "\n").vietnameseNormalized
+            let looksLikeThermalPaper = self.looksLikePaperReceipt(normFull: normFull)
 
-            if self.detectIsBHXAppScreenshot(normFull: normFull) {
+            if self.detectIsBHXAppScreenshot(normFull: normFull, hasPaperQR: hasPaperQR) || (!hasPaperQR && !looksLikeThermalPaper) {
                 let crispObs = await self.recognizeLinesWithBoxes(cgImage: cgImage, accurate: true)
                 let crispRows = self.mergeObservationsIntoLogicalRows(crispObs.isEmpty ? obsLines : crispObs)
-                let items = self.parseAppScreenshotLines(crispRows)
-                guard !items.isEmpty else { return nil }
-                return GeminiImageAnalysisResult(sourceType: .appScreenshot, items: items)
-            } else {
-                let items = self.parseMultiPaperReceipts(obsLines)
-                guard !items.isEmpty else { return nil }
-                return GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: items)
+                let crispNorm = crispRows.joined(separator: "\n").vietnameseNormalized
+                if self.detectIsBHXAppScreenshot(normFull: normFull, hasPaperQR: hasPaperQR) ||
+                    self.detectIsBHXAppScreenshot(normFull: crispNorm, hasPaperQR: hasPaperQR) {
+                    let items = self.parseAppScreenshotLines(crispRows)
+                    guard !items.isEmpty else { return nil }
+                    return GeminiImageAnalysisResult(sourceType: .appScreenshot, items: items)
+                }
             }
+
+            guard !obsLines.isEmpty else { return nil }
+            let items = self.parseMultiPaperReceipts(obsLines, qrCodes: qrCodes, allowQRAnchoredDrafts: false)
+            guard !items.isEmpty else { return nil }
+            return GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: items)
         }.value
     }
 
@@ -144,23 +177,160 @@ final class LocalBHXOCRService {
     func parseSingleUprightReceiptWithText(_ uprightCroppedImage: UIImage) async -> (GeminiExtractedItem?, String) {
         guard let cgImage = uprightCroppedImage.cgImage else { return (nil, "") }
         let enhancedCG = enhanceThermalReceiptForOCR(cgImage) ?? cgImage
-        let obsLines = await recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
-        guard !obsLines.isEmpty else { return (nil, "") }
+        async let obsTask = recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
+        async let qrTask = detectOVCodeFromBarcodes(cgImage: cgImage)
+        let obsLines = await obsTask
+        let qrOV = await qrTask
+        guard !obsLines.isEmpty || qrOV != nil else { return (nil, "") }
         let logicalRows = mergeObservationsIntoLogicalRows(obsLines)
-        let rawText = logicalRows.joined(separator: "\n")
-        return (parsePaperReceiptLines(logicalRows, boundingBox: nil), rawText)
+        var rawText = logicalRows.joined(separator: "\n")
+        if let verifiedQR = qrOV {
+            rawText += "\n[QR_VERIFIED_OV: \(verifiedQR)]"
+        }
+        return (parsePaperReceiptLines(logicalRows, boundingBox: nil, qrOVCode: qrOV), rawText)
     }
 
-    private func detectIsBHXAppScreenshot(normFull: String) -> Bool {
-        normFull.contains("bat dau giao") ||
-        normFull.contains("quan ly don hang") ||
-        normFull.contains("ma ov:") ||
-        normFull.contains("_sool_") ||
-        normFull.contains("chat voi khach") ||
-        normFull.contains("tong tien phai thu") ||
-        normFull.contains("ten nguoi nhan") ||
-        normFull.contains("nv giao hang") ||
-        (normFull.contains("ten khach hang") && normFull.contains("so dien thoai"))
+    /// Phát hiện toàn bộ mã QR trong ảnh (đặc điểm đặc trưng góc trên phải của MỌI hóa đơn giấy BHX)
+    private func detectAllQRCodes(cgImage: CGImage) async -> [DetectedQRCode] {
+        await withCheckedContinuation { continuation in
+            let request = VNDetectBarcodesRequest { req, _ in
+                guard let results = req.results as? [VNBarcodeObservation] else {
+                    continuation.resume(returning: [])
+                    return
+                }
+                let mapped: [DetectedQRCode] = results.compactMap { obs in
+                    guard obs.boundingBox.width > 0.015, obs.boundingBox.height > 0.015 else { return nil }
+                    return DetectedQRCode(
+                        payload: obs.payloadStringValue ?? "",
+                        box: obs.boundingBox
+                    )
+                }
+                continuation.resume(returning: mapped)
+            }
+            request.symbologies = [.qr]
+            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            do {
+                try handler.perform([request])
+            } catch {
+                continuation.resume(returning: [])
+            }
+        }
+    }
+
+    /// Quét mã QR / Code128 góc trên phải hóa đơn giấy BHX bằng Apple Vision để cứu & đối chiếu chéo mã OV khi chữ in bị mờ/nhòe
+    private func detectOVCodeFromBarcodes(cgImage: CGImage) async -> String? {
+        await withCheckedContinuation { continuation in
+            let request = VNDetectBarcodesRequest { req, _ in
+                guard let results = req.results as? [VNBarcodeObservation] else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                for obs in results {
+                    if let payload = obs.payloadStringValue,
+                       let ov = self.extractSanitizedOVCode(from: payload),
+                       ov.isValidBHXInvoiceCode {
+                        continuation.resume(returning: ov)
+                        return
+                    }
+                }
+                continuation.resume(returning: nil)
+            }
+            request.symbologies = [.qr, .code128]
+            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            do {
+                try handler.perform([request])
+            } catch {
+                continuation.resume(returning: nil)
+            }
+        }
+    }
+
+    private func looksLikePaperReceipt(normFull: String) -> Bool {
+        normFull.contains("phieu thanh toan") ||
+        normFull.contains("hoa don tich diem") ||
+        normFull.contains("tien mat lam tron") ||
+        normFull.contains("tong tien thu khach")
+    }
+
+    private func detectIsBHXAppScreenshot(normFull: String, hasPaperQR: Bool = false) -> Bool {
+        // Nếu rõ ràng là phiếu thanh toán giấy in nhiệt -> không phải ảnh App BHX
+        if normFull.contains("phieu thanh toan") || normFull.contains("hoa don tich diem") {
+            return false
+        }
+        // Đặc điểm bắt buộc của đơn giấy BHX là có mã QR góc trên phải -> ảnh App BHX KHÔNG có mã QR!
+        // Khi có mã QR thật, chỉ coi là App BHX nếu đồng thời chứa dấu hiệu độc quyền tuyệt đối của App BHX
+        if hasPaperQR {
+            let exclusiveApp = normFull.contains("_sool_") && (normFull.contains("bat dau giao") || normFull.contains("quan ly don hang"))
+            return exclusiveApp
+        }
+
+        if normFull.contains("bat dau giao") ||
+            normFull.contains("quan ly don hang") ||
+            normFull.contains("ma ov") ||
+            normFull.contains("_sool_") ||
+            normFull.contains("sool_") ||
+            normFull.contains("_sool") ||
+            normFull.contains("chat voi khach") ||
+            normFull.contains("xem chi duong") ||
+            normFull.contains("tong tien phai thu") ||
+            normFull.contains("ten nguoi nhan") ||
+            normFull.contains("so dien thoai nguoi nhan") ||
+            normFull.contains("nv giao hang") ||
+            normFull.contains("du kien thuong") ||
+            normFull.contains("nhan vien soan hang") ||
+            normFull.contains("dung pmbh") {
+            return true
+        }
+        if normFull.contains("ten khach hang") &&
+            (normFull.contains("so dien thoai") ||
+             normFull.contains("dia chi") ||
+             normFull.contains("ghi chu") ||
+             normFull.contains("moc giao") ||
+             normFull.contains("trang thai") ||
+             normFull.contains("khoang cach") ||
+             normFull.contains("hom nay") ||
+             normFull.contains("ngay mai") ||
+             containsDeliveryCodeHeader(normFull)) {
+            return true
+        }
+        if normFull.contains("dia chi") &&
+            (normFull.contains("so dien thoai") ||
+             normFull.contains("ghi chu") ||
+             normFull.contains("nhan tai sieu thi") ||
+             containsDeliveryCodeHeader(normFull)) {
+            return true
+        }
+        // Không có QR giấy + có >= 2 mã ĐGH đầu thẻ hoặc tiêu đề khung giờ App BHX -> 100% ảnh màn hình App BHX (2 đơn)!
+        let delHeaders = allMatches(pattern: #"\b(1[0-4]\d{9,11})\b"#, in: normFull)
+        if delHeaders.count >= 2 &&
+            (normFull.contains("hom nay") ||
+             normFull.contains("ngay mai") ||
+             normFull.contains("truoc ") ||
+             normFull.contains("ten khach") ||
+             normFull.contains("dia chi") ||
+             normFull.contains("so dien thoai") ||
+             normFull.contains("giao")) {
+            return true
+        }
+        // Không có QR giấy + không có từ khóa hóa đơn giấy + có thẻ tiêu đề giờ giao + tên/địa chỉ/ghi chú
+        if (normFull.contains("hom nay ") || normFull.contains("ngay mai ")) &&
+            (normFull.contains("ten khach") || normFull.contains("dia chi") || normFull.contains("ghi chu")) {
+            return true
+        }
+        return false
+    }
+
+    private func containsDeliveryCodeHeader(_ text: String) -> Bool {
+        let upper = text.uppercased()
+        if upper.contains("SOOL") || text.vietnameseNormalized.contains("ma ov") {
+            return false
+        }
+        // Hỗ trợ mã ĐGH 11-13 số bắt đầu bằng 1 (VD 127491702738 hoặc dính 1 khoảng trắng nhẹ từ OCR)
+        if firstMatch(pattern: #"\b1[0-4]\d{9,11}\b"#, in: upper) != nil {
+            return true
+        }
+        let compactDigits = upper.replacingOccurrences(of: " ", with: "")
+        return firstMatch(pattern: #"(?<!\d)1[0-4]\d{10}(?!\d)"#, in: compactDigits) != nil
     }
 
     // MARK: - 3. CoreImage Thermal Pre-Enhancement
@@ -246,35 +416,120 @@ final class LocalBHXOCRService {
         }
     }
 
-    // MARK: - 5. Paper Receipt Multi-Receipt Clustering & Parser
+    // MARK: - 5. Paper Receipt Multi-Receipt Clustering & Parser (Kết hợp Mã OV + Mã QR đặc trưng đơn giấy BHX)
 
-    private func parseMultiPaperReceipts(_ obsLines: [RecognizedLine]) -> [GeminiExtractedItem] {
-        var anchors: [(code: String, box: CGRect)] = []
+    private func parseMultiPaperReceipts(
+        _ obsLines: [RecognizedLine],
+        qrCodes: [DetectedQRCode] = [],
+        allowQRAnchoredDrafts: Bool = false
+    ) -> [GeminiExtractedItem] {
+        var ovAnchors: [(code: String, box: CGRect)] = []
         var seenCodes = Set<String>()
 
         for line in obsLines {
             if let code = extractSanitizedOVCode(from: line.text), !seenCodes.contains(code) {
                 seenCodes.insert(code)
-                anchors.append((code: code, box: line.box))
+                ovAnchors.append((code: code, box: line.box))
+            }
+        }
+        // Cứu thêm mã OV nằm trong nội dung QR (nếu có)
+        for qr in qrCodes {
+            if let code = extractSanitizedOVCode(from: qr.payload), !seenCodes.contains(code) {
+                seenCodes.insert(code)
+                ovAnchors.append((code: code, box: qr.box))
             }
         }
 
-        if anchors.count <= 1 {
-            let bbox = computeGeminiBoundingBox(for: obsLines)
+        // Nếu ảnh chụp 2+ tờ bill giấy có >= 2 mã QR nhưng chữ in OV bị mờ khiến Vision đọc sót 1 mã OV -> tách cụm theo tọa độ các mã QR!
+        if qrCodes.count >= 2 && ovAnchors.count < qrCodes.count {
+            let xs = qrCodes.map { $0.box.midX }
+            let ys = qrCodes.map { $0.box.midY }
+            let horizontalLayout = ((xs.max() ?? 0) - (xs.min() ?? 0)) >= ((ys.max() ?? 0) - (ys.min() ?? 0))
+            let sortedQRs = qrCodes.sorted { a, b in
+                horizontalLayout ? (a.box.midX < b.box.midX) : (a.box.midY > b.box.midY)
+            }
+
+            var buckets: [[RecognizedLine]] = Array(repeating: [], count: sortedQRs.count)
+            for line in obsLines {
+                var bestIdx = 0
+                var bestDist = CGFloat.greatestFiniteMagnitude
+                for (idx, qr) in sortedQRs.enumerated() {
+                    let dist = horizontalLayout ? abs(line.box.midX - qr.box.midX) : abs(line.box.midY - qr.box.midY)
+                    if dist < bestDist {
+                        bestDist = dist
+                        bestIdx = idx
+                    }
+                }
+                buckets[bestIdx].append(line)
+            }
+
+            var items: [GeminiExtractedItem] = []
+            for (idx, bucket) in buckets.enumerated() where !bucket.isEmpty {
+                let qr = sortedQRs[idx]
+                let qrOV = extractSanitizedOVCode(from: qr.payload)
+                let bbox = computeGeminiBoundingBox(for: bucket, extraBoxes: [qr.box])
+                let logicalRows = mergeObservationsIntoLogicalRows(bucket)
+                if let parsed = parsePaperReceiptLines(logicalRows, boundingBox: bbox, qrOVCode: qrOV) {
+                    items.append(parsed)
+                } else if allowQRAnchoredDrafts && logicalRows.count >= 4 {
+                    // Cụm có QR thật + >= 4 dòng chữ nhưng OV bị nhòe -> vẫn cắt riêng tờ này gửi Gemini AI đọc ảnh 2048px sắc nét!
+                    let normBucket = logicalRows.joined(separator: "\n").vietnameseNormalized
+                    let looksReceiptBucket = looksLikePaperReceipt(normFull: normBucket) ||
+                        normBucket.contains("bach hoa xanh") ||
+                        normBucket.contains("tong tien") ||
+                        normBucket.contains("vat")
+                    if looksReceiptBucket {
+                        items.append(GeminiExtractedItem(
+                            invoiceCode: "",
+                            deliveryCode: "",
+                            deliverySlot: "",
+                            deliveryTimeText: "",
+                            summary: "",
+                            hasShippingFeeLine: normBucket.contains("phi giao hang"),
+                            hasBankTransferLine: normBucket.contains("chuyen khoan"),
+                            isStorePickup: !normBucket.contains("phi giao hang"),
+                            totalAmount: nil,
+                            collectAmount: nil,
+                            transferAmount: nil,
+                            pointsUsed: nil,
+                            paymentMethod: nil,
+                            customerName: "",
+                            customerPhone: "",
+                            customerPhoneLast4: "",
+                            receiverName: "",
+                            receiverPhone: "",
+                            deliveryAddress: "",
+                            note: "",
+                            staffCode: "",
+                            boundingBox: bbox,
+                            rotationDegrees: 0
+                        ))
+                    }
+                }
+            }
+            if !items.isEmpty {
+                return items
+            }
+        }
+
+        if ovAnchors.count <= 1 {
+            let extraQRBoxes = qrCodes.map { $0.box }
+            let bbox = computeGeminiBoundingBox(for: obsLines, extraBoxes: extraQRBoxes)
             let rows = mergeObservationsIntoLogicalRows(obsLines)
-            if let item = parsePaperReceiptLines(rows, boundingBox: bbox) {
+            let firstQROV = qrCodes.compactMap { extractSanitizedOVCode(from: $0.payload) }.first
+            if let item = parsePaperReceiptLines(rows, boundingBox: bbox, qrOVCode: firstQROV) {
                 return [item]
             }
             return []
         }
 
-        let xs = anchors.map { $0.box.midX }
-        let ys = anchors.map { $0.box.midY }
+        let xs = ovAnchors.map { $0.box.midX }
+        let ys = ovAnchors.map { $0.box.midY }
         let xSpan: CGFloat = (xs.max() ?? 0) - (xs.min() ?? 0)
         let ySpan: CGFloat = (ys.max() ?? 0) - (ys.min() ?? 0)
         let horizontalLayout = xSpan >= ySpan
 
-        let sortedAnchors = anchors.sorted { a, b in
+        let sortedAnchors = ovAnchors.sorted { a, b in
             horizontalLayout ? (a.box.midX < b.box.midX) : (a.box.midY > b.box.midY)
         }
 
@@ -292,21 +547,40 @@ final class LocalBHXOCRService {
             buckets[bestIdx].append(line)
         }
 
+        // Gắn từng mã QR vào đúng cụm hóa đơn gần nhất để đảm bảo khung cắt bao trọn cả mã QR góc trên phải!
+        var bucketQRs: [[DetectedQRCode]] = Array(repeating: [], count: sortedAnchors.count)
+        for qr in qrCodes {
+            var bestIdx = 0
+            var bestDist = CGFloat.greatestFiniteMagnitude
+            for (idx, anchor) in sortedAnchors.enumerated() {
+                let dist = horizontalLayout ? abs(qr.box.midX - anchor.box.midX) : abs(qr.box.midY - anchor.box.midY)
+                if dist < bestDist {
+                    bestDist = dist
+                    bestIdx = idx
+                }
+            }
+            bucketQRs[bestIdx].append(qr)
+        }
+
         var items: [GeminiExtractedItem] = []
-        for bucket in buckets where !bucket.isEmpty {
-            let bbox = computeGeminiBoundingBox(for: bucket)
+        for (idx, bucket) in buckets.enumerated() where !bucket.isEmpty {
+            let qrBoxes = bucketQRs[idx].map { $0.box }
+            let qrOV = bucketQRs[idx].compactMap { extractSanitizedOVCode(from: $0.payload) }.first
+            let bbox = computeGeminiBoundingBox(for: bucket, extraBoxes: qrBoxes)
             let logicalRows = mergeObservationsIntoLogicalRows(bucket)
-            if let item = parsePaperReceiptLines(logicalRows, boundingBox: bbox) {
+            if let item = parsePaperReceiptLines(logicalRows, boundingBox: bbox, qrOVCode: qrOV) {
                 items.append(item)
             }
         }
         return items
     }
 
-    private func computeGeminiBoundingBox(for lines: [RecognizedLine]) -> [Double]? {
-        guard !lines.isEmpty else { return nil }
-        var unionRect = lines[0].box
-        for l in lines.dropFirst() { unionRect = unionRect.union(l.box) }
+    private func computeGeminiBoundingBox(for lines: [RecognizedLine], extraBoxes: [CGRect] = []) -> [Double]? {
+        var allBoxes = lines.map { $0.box }
+        allBoxes.append(contentsOf: extraBoxes)
+        guard let firstBox = allBoxes.first else { return nil }
+        var unionRect = firstBox
+        for b in allBoxes.dropFirst() { unionRect = unionRect.union(b) }
         let padX = max(0.025, unionRect.width * 0.06)
         let padY = max(0.025, unionRect.height * 0.04)
         let minX = max(0.0, unionRect.minX - padX)
@@ -316,14 +590,24 @@ final class LocalBHXOCRService {
         return [(1.0 - maxY) * 1000.0, minX * 1000.0, (1.0 - minY) * 1000.0, maxX * 1000.0]
     }
 
-    private func parsePaperReceiptLines(_ lines: [String], boundingBox: [Double]? = nil) -> GeminiExtractedItem? {
+    private func parsePaperReceiptLines(_ lines: [String], boundingBox: [Double]? = nil, qrOVCode: String? = nil) -> GeminiExtractedItem? {
         let fullText = lines.joined(separator: "\n")
         let normFull = fullText.vietnameseNormalized
 
-        guard let invoiceCode = extractSanitizedOVCode(from: fullText),
-              invoiceCode.isValidBHXInvoiceCode else {
+        // Không bao giờ nhầm ảnh App BHX (chứa _SOOL_) thành hóa đơn giấy
+        if normFull.contains("_sool_") && !looksLikePaperReceipt(normFull: normFull) {
             return nil
         }
+
+        let resolvedInvoiceCode: String
+        if let textOV = extractSanitizedOVCode(from: fullText), textOV.isValidBHXInvoiceCode {
+            resolvedInvoiceCode = textOV
+        } else if let qrOV = qrOVCode, qrOV.isValidBHXInvoiceCode {
+            resolvedInvoiceCode = qrOV
+        } else {
+            return nil
+        }
+        let invoiceCode = resolvedInvoiceCode
 
         let timeText = firstMatch(pattern: #"\d{2}/\d{2}/\d{4}\s+\d{1,2}:\d{2}"#, in: fullText) ?? ""
         var staffCode = firstMatch(pattern: #"NV\s*[:\-]?\s*(\d{5,7})"#, in: fullText.uppercased(), group: 1) ?? ""
@@ -474,37 +758,112 @@ final class LocalBHXOCRService {
         return cardChunks.compactMap { parseSingleAppScreenshotCard($0) }
     }
 
+    /// Tách chính xác TỪNG thẻ đơn hàng trên ảnh App BHX (kể cả khi chụp 2-3 đơn cùng lúc, thẻ trên bị cuộn mất tiêu đề xanh, hoặc OCR bỏ sót mã 12 số ở thẻ dưới!)
     private func splitAppScreenshotIntoCards(_ lines: [String]) -> [[String]] {
-        var headerStarts: [Int] = []
-
-        for (idx, line) in lines.enumerated() {
-            let norm = line.vietnameseNormalized
-            let upper = line.uppercased()
-            // Đầu thẻ chuẩn của App BHX:
-            // 1) "NV giao hàng:" (màn Quản lý đơn hàng)
-            // 2) Thanh tiêu đề xanh chứa mã ĐGH 12 số (12xxxxxxxxxx) KHÔNG phải dòng "_SOOL_"
-            let isNVHeader = norm.hasPrefix("nv giao hang")
-            let isDeliveryCodeHeader = !upper.contains("_SOOL_") && !norm.contains("ma ov") &&
-                (firstMatch(pattern: #"\b12\d{10}\b"#, in: upper) != nil)
-
-            if isNVHeader || isDeliveryCodeHeader {
-                // Nếu "NV giao hàng:" ngay phía trên mã 12 số (cách <= 2 dòng) -> cùng 1 đầu thẻ!
-                if let last = headerStarts.last, idx - last <= 2 {
-                    continue
-                }
-                headerStarts.append(idx)
-            }
-        }
-
-        guard headerStarts.count >= 2 else { return [lines] }
-
         var chunks: [[String]] = []
-        for i in 0..<headerStarts.count {
-            let start = headerStarts[i]
-            let end = (i + 1 < headerStarts.count) ? headerStarts[i + 1] : lines.count
-            chunks.append(Array(lines[start..<end]))
+        var current: [String] = []
+
+        var hasDeliveryHeader = false
+        var hasSlotHeader = false
+        var hasCustomerName = false
+        var hasPhone = false
+        var hasAddress = false
+        var hasMaOV = false
+        var hasFooter = false
+
+        func hasBodyData() -> Bool {
+            hasCustomerName || hasPhone || hasAddress || hasMaOV
         }
-        return chunks
+
+        func hasAnyCardData() -> Bool {
+            hasDeliveryHeader || hasSlotHeader || hasBodyData()
+        }
+
+        func flushCurrent() {
+            if !current.isEmpty {
+                chunks.append(current)
+                current = []
+            }
+            hasDeliveryHeader = false
+            hasSlotHeader = false
+            hasCustomerName = false
+            hasPhone = false
+            hasAddress = false
+            hasMaOV = false
+            hasFooter = false
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let norm = trimmed.vietnameseNormalized
+            let upper = trimmed.uppercased()
+
+            let isNVHeader = norm.hasPrefix("nv giao hang")
+            let isDeliveryCodeLine = containsDeliveryCodeHeader(trimmed)
+            let isSlotHeaderLine = !norm.hasPrefix("moc giao") &&
+                (firstMatch(pattern: #"^(?:hom nay|ngay mai|truoc)\s+\d{1,2}:\d{2}"#, in: norm) != nil)
+            let isCustomerNameLine = norm.hasPrefix("ten khach hang")
+            let isPhoneLine = norm.hasPrefix("so dien thoai") && !norm.hasPrefix("so dien thoai nguoi nhan")
+            let isAddressLine = norm.hasPrefix("dia chi")
+            let isMaOVLine = norm.hasPrefix("ma ov") || (upper.contains("SOOL") && extractSanitizedOVCode(from: upper) != nil)
+            let isFooterLine = norm.contains("bat dau giao") ||
+                norm.contains("chat voi khach") ||
+                norm == "chon" ||
+                norm.hasPrefix("chon ") ||
+                norm.hasPrefix("trang thai")
+
+            // 1) Gặp thanh tiêu đề thẻ mới (NV giao hàng / mã 12 số / khung giờ "Hôm nay HH:mm - HH:mm"):
+            //    - Nếu thẻ hiện tại đã có nội dung thân thẻ (tên/SĐT/địa chỉ/Mã OV) hoặc đã qua nút "Bắt đầu giao" -> ĐÓNG thẻ cũ, mở thẻ mới!
+            //    - Nếu thẻ hiện tại ĐÃ có mã ĐGH đầu thẻ rồi mà lại gặp mã ĐGH đầu thẻ khác -> cũng tách thẻ mới!
+            if isNVHeader {
+                if hasAnyCardData() || hasFooter {
+                    flushCurrent()
+                }
+            } else if isDeliveryCodeLine {
+                if hasBodyData() || hasFooter || hasDeliveryHeader {
+                    flushCurrent()
+                }
+            } else if isSlotHeaderLine {
+                if hasBodyData() || hasFooter || hasSlotHeader || hasDeliveryHeader {
+                    flushCurrent()
+                }
+            }
+            // 2) Trường hợp thẻ 2 bị mất tiêu đề xanh hoặc OCR bỏ sót số 12xxxxxxxxxx:
+            //    Gặp nhãn cốt lõi bị LẶP LẠI (VD: dòng "Tên khách hàng:" thứ 2, "Mã OV:" thứ 2, "Số điện thoại:" thứ 2, "Địa chỉ:" thứ 2)
+            //    HOẶC gặp bất kỳ nhãn đầu thẻ nào NGAY SAU khi thẻ trước đã kết thúc nút "Bắt đầu giao" / "Chat với khách"!
+            else if isCustomerNameLine && (hasCustomerName || hasFooter) {
+                flushCurrent()
+            } else if isPhoneLine && (hasPhone || hasFooter) {
+                flushCurrent()
+            } else if isAddressLine && (hasAddress || hasFooter) {
+                flushCurrent()
+            } else if isMaOVLine && (hasMaOV || hasFooter) {
+                // Tránh tách giữa dòng "Mã OV:" và dòng giá trị "OV..._SOOL_..." ngay sau nó
+                let lastNorm = current.last?.vietnameseNormalized ?? ""
+                let prevWasLabelOnly = lastNorm.hasPrefix("ma ov") && !lastNorm.contains("ov1") && !lastNorm.contains("ov2") && !lastNorm.contains("sool")
+                if !prevWasLabelOnly {
+                    flushCurrent()
+                }
+            } else if hasFooter && (norm.hasPrefix("moc giao") || norm.hasPrefix("ten nguoi nhan") || norm.hasPrefix("tong tien phai thu")) {
+                flushCurrent()
+            }
+
+            current.append(trimmed)
+
+            if isDeliveryCodeLine { hasDeliveryHeader = true }
+            if isSlotHeaderLine { hasSlotHeader = true }
+            if isCustomerNameLine { hasCustomerName = true }
+            if isPhoneLine { hasPhone = true }
+            if isAddressLine { hasAddress = true }
+            if isMaOVLine { hasMaOV = true }
+            if isFooterLine { hasFooter = true }
+        }
+
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+        return chunks.isEmpty ? [lines] : chunks
     }
 
     /// Máy trạng thái (State Machine) gom TRỌN VẸN mọi trường bị xuống nhiều dòng (Tên khách, Địa chỉ 2-5 dòng, Người nhận, Ghi chú, Mã OV)
@@ -547,16 +906,22 @@ final class LocalBHXOCRService {
             let normRow = cleanedRow.vietnameseNormalized
 
             // Bắt mã ĐGH & mốc giao ngay trên thanh Header xanh của thẻ (VD: "Hôm nay 12:00 - 16:00 4h 127154490310")
-            if !cleanedRow.uppercased().contains("_SOOL_") && !normRow.contains("ma ov"),
-               let del = firstMatch(pattern: #"\b12\d{10}\b"#, in: cleanedRow) {
-                if headerDeliveryCode.isEmpty { headerDeliveryCode = del }
-                if headerSlot.isEmpty {
-                    if let slotMatch = firstMatch(pattern: #"(?:Hôm nay|Ngày mai|Trước)\s+[^|]+?(?=\s+\d+h\b|\s+12\d{10}\b|$)"#, in: cleanedRow) {
-                        headerSlot = slotMatch.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanedRow.uppercased().contains("SOOL") && !normRow.contains("ma ov") {
+                if let del = firstMatch(pattern: #"\b1[0-4]\d{9,11}\b"#, in: cleanedRow) {
+                    if headerDeliveryCode.isEmpty { headerDeliveryCode = del }
+                    if headerSlot.isEmpty {
+                        if let slotMatch = firstMatch(pattern: #"(?:Hôm nay|Ngày mai|Trước)\s+[^|]+?(?=\s+\d+h\b|\s+1[0-4]\d{9,11}\b|$)"#, in: cleanedRow) {
+                            headerSlot = slotMatch.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
                     }
+                    activeField = nil
+                    continue
+                } else if headerSlot.isEmpty,
+                          let slotOnly = firstMatch(pattern: #"^(?:Hôm nay|Ngày mai|Trước)\s+\d{1,2}:\d{2}[^|]*?(?=\s+\d+h\b|$)"#, in: cleanedRow) {
+                    headerSlot = slotOnly.trimmingCharacters(in: .whitespacesAndNewlines)
+                    activeField = nil
+                    continue
                 }
-                activeField = nil
-                continue
             }
 
             // Kiểm tra nút / nhãn dừng (kể cả khi "Chọn" dính cùng dòng với "Bắt đầu giao" / "Chat với khách")
@@ -616,14 +981,14 @@ final class LocalBHXOCRService {
 
         let maOVJoined = (buffers[.maOV] ?? []).joined(separator: "").uppercased()
         let searchSource = maOVJoined.isEmpty ? fullText.uppercased() : maOVJoined
-        if let soolPair = allMatches(pattern: #"([O0Q]V\d{15,17})_SOOL_(\d{8,16})"#, in: searchSource).first {
-            invoiceCode = soolPair[0].normalizedOVCode
+        if let soolPair = allMatches(pattern: #"([O0Q]V[\s\-]*[0-9OILSB]{15,17})\s*_?SOOL_?\s*(\d{8,16})"#, in: searchSource).first {
+            invoiceCode = extractSanitizedOVCode(from: soolPair[0]) ?? soolPair[0].normalizedOVCode
             deliveryCode = soolPair[1]
         } else {
             if let ov = extractSanitizedOVCode(from: searchSource) {
                 invoiceCode = ov
             }
-            if deliveryCode.isEmpty, let del = firstMatch(pattern: #"\b12\d{10}\b"#, in: fullText) {
+            if deliveryCode.isEmpty, let del = firstMatch(pattern: #"\b1[0-4]\d{9,11}\b"#, in: fullText) {
                 deliveryCode = del
             }
         }
@@ -641,7 +1006,9 @@ final class LocalBHXOCRService {
         let collectAmt = parseDigitsInt((buffers[.collectAmount] ?? []).joined(separator: " "))
         let isStorePickup = normFull.contains("nhan tai sieu thi")
 
-        guard !invoiceCode.isEmpty || !deliveryCode.isEmpty || customerPhone.count >= 9 else {
+        // Chấp nhận cả thẻ bị che SĐT (icon mắt gạch) miễn có Tên khách + Địa chỉ/Mốc giao/Tiền để tầng 2 tự khớp danh bạ!
+        let hasNameAndContext = customerName.count >= 2 && (!address.isEmpty || !deliverySlot.isEmpty || (collectAmt ?? 0) > 0)
+        guard !invoiceCode.isEmpty || !deliveryCode.isEmpty || customerPhone.count >= 9 || hasNameAndContext else {
             return nil
         }
 

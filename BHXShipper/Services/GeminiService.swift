@@ -237,7 +237,8 @@ final class GeminiService {
         Bạn là hệ thống OCR chuyên trích xuất dữ liệu cho nhân viên giao hàng Bách Hóa Xanh (BHX) tại Việt Nam.
         Hãy phân tích ảnh này. Ảnh thuộc 1 trong 2 loại:
         1) "receipt_photo": Ảnh chụp 1 HOẶC NHIỀU tờ hóa đơn giấy "PHIẾU THANH TOÁN BÁCH HÓA XANH" đặt cạnh nhau (có thể bị xoay ngang 90 độ).
-           - Bỏ qua các mảnh giấy hóa đơn thừa bị che khuất/cắt mất ở nền không đọc được mã chứng từ.
+           - ĐẶC ĐIỂM BẮT BUỘC CỦA HÓA ĐƠN GIẤY BHX: MỖI tờ hóa đơn giấy thật LUÔN có 1 mã QR vuông ở góc trên bên phải cạnh dòng "PHIẾU THANH TOÁN BÁCH HÓA XANH" và "Số CT: OV...". Dùng mã QR để xác nhận hóa đơn giấy thật và đếm đúng từng tờ khi chụp nhiều bill cạnh nhau.
+           - Bỏ qua các mảnh giấy hóa đơn thừa bị che khuất/cắt mất ở nền không thấy mã QR và không đọc được mã chứng từ OV.
            - Với MỖI hóa đơn đọc được, trích xuất:
              * invoice_code: Số CT BẮT BUỘC bắt đầu bằng "OV" và đủ 17 ký tự (OV + 15 chữ số, VD: "OV214355611103957"). Nếu OCR đọc nhầm "0V" thì sửa thành "OV". Nếu tờ giấy KHÔNG có mã OV đủ ký tự -> KHÔNG phải hóa đơn, bỏ qua!
              * delivery_code: "" (trừ khi in rõ mã đơn giao hàng riêng).
@@ -259,7 +260,8 @@ final class GeminiService {
              * bounding_box: Khung bao ĐẦY ĐỦ 100% tờ giấy trắng của TỜ HÓA ĐƠN NÀY dạng [ymin, xmin, ymax, xmax] chuẩn hóa 0..1000, từ mép trên cùng ("PHIẾU THANH TOÁN") đến hết dòng cuối cùng ("Hóa đơn tích điểm..."). Chừa biên trắng rất mỏng quanh 4 mép giấy — TUYỆT ĐỐI KHÔNG cắt lẹm vào chữ, mã OV, hay cột số tiền bên phải! Khi ảnh có nhiều tờ hóa đơn đặt cạnh nhau, khung của mỗi tờ phải PHÂN TÁCH RÕ RÀNG, KHÔNG chồng lấn sang tờ bên cạnh. (Không trả về [0,0,1000,1000] nếu quanh hóa đơn có nhiều nền bàn thừa).
              * rotation_degrees: Số độ cần xoay thêm theo chiều kim đồng hồ (0, 90, 180, hoặc 270) để tờ hóa đơn dựng thẳng đứng đọc xuôi bình thường (VD nếu đầu hóa đơn đang quay sang phải thì cần xoay 270 độ; đầu quay sang trái cần xoay 90 độ; thẳng đứng rồi thì 0).
 
-        2) "app_screenshot": Ảnh chụp màn hình App giao hàng nội bộ Bách Hóa Xanh ("Giao hàng" hoặc "Quản lý đơn hàng"), có thể chứa 1 HOẶC NHIỀU thẻ đơn hàng.
+        2) "app_screenshot": Ảnh chụp màn hình App giao hàng nội bộ Bách Hóa Xanh ("Giao hàng" hoặc "Quản lý đơn hàng") — KHÔNG có mã QR vuông góc phải như hóa đơn giấy, thường chứa 1, 2 HOẶC 3 thẻ đơn hàng xếp dọc trên cùng một màn hình (có thể thẻ trên bị cuộn mất tiêu đề xanh hoặc thẻ dưới bị cắt một phần).
+           - BẮT BUỘC trích xuất ĐẦY ĐỦ TẤT CẢ các thẻ đơn hàng nhìn thấy trong ảnh thành từng phần tử riêng trong mảng "items" (KHÔNG gộp 2 khách thành 1 đơn!).
            - Với MỖI thẻ đơn hàng nhìn thấy trong ảnh:
              * Nếu có dòng "Mã OV:" dạng "OV214355611103957_SOOL_127154490310": tách phần trước "_SOOL_" làm invoice_code ("OV214355611103957") và phần sau "_SOOL_" làm delivery_code ("127154490310").
              * Nếu không có Mã OV (như màn hình Quản lý đơn hàng): lấy dãy số xanh lớn ở góc thẻ làm delivery_code (VD: "126966057211"), invoice_code = "".
@@ -388,8 +390,8 @@ final class GeminiService {
             ]
         ]
 
-        // Tự động xoay vòng qua tất cả API Key + chuỗi model dự phòng khi gặp 429 (hết quota) hoặc 404
-        let text = try await sendGeminiRequestWithFallback(settings: settings, body: body)
+        // Ưu tiên Key chạy model Flash bản đầy đủ trước bản -lite để đọc hóa đơn/nhiều thẻ chính xác nhất!
+        let text = try await sendGeminiRequestWithFallback(settings: settings, body: body, preferHighAccuracy: true)
         let cleaned = extractJSONObject(from: text)
         guard let data = cleaned.data(using: .utf8) else {
             throw GeminiError.decodingFailed("UTF-8 conversion error")
@@ -455,7 +457,7 @@ final class GeminiService {
         }
 
         let prompt = """
-        Ảnh này là 1 TỜ HÓA ĐƠN BÁCH HÓA XANH ĐÃ CẮT SẠCH NỀN VÀ XOAY THẲNG ĐỨNG.
+        Ảnh này là 1 TỜ HÓA ĐƠN GIẤY BÁCH HÓA XANH ĐÃ CẮT SẠCH NỀN VÀ XOAY THẲNG ĐỨNG (có mã QR vuông ở góc trên bên phải cạnh Số CT: OV...).
         Hãy đọc CHÍNH XÁC TUYỆT ĐỐI từng chữ số trên ảnh hóa đơn này:
         - invoice_code: Số CT bắt đầu bằng "OV" và đủ 17 ký tự (OV + 15 chữ số). Sửa "0V" -> "OV". Kiểm tra kỹ từng số (chú ý 1/4, 6/8/0). Nếu không đủ 17 ký tự -> trả "".
         - delivery_time_text: Ngày giờ "dd/MM/yyyy HH:mm" ngay dưới Số CT. Lưu ý năm hiện tại là \(currentYear) (cẩn thận không đọc nhầm số 6 thành 8 như 2028!).
@@ -531,7 +533,7 @@ final class GeminiService {
             ]
         ]
 
-        let rawText = try await sendGeminiRequestWithFallback(settings: settings, body: requestBody)
+        let rawText = try await sendGeminiRequestWithFallback(settings: settings, body: requestBody, preferHighAccuracy: true)
         let cleanedJSON = extractJSONObject(from: rawText)
         guard let jsonData = cleanedJSON.data(using: .utf8) else {
             throw GeminiError.decodingFailed("Không tạo được UTF-8 data")
@@ -776,21 +778,39 @@ final class GeminiService {
 
     private let keyModelPool = KeyModelPool()
 
-    private func sendGeminiRequestWithFallback(settings: AppSettings, body: [String: Any]) async throws -> String {
-        let (text, _, _) = try await sendGeminiRequestWithFallbackInfo(settings: settings, body: body)
+    private func sendGeminiRequestWithFallback(
+        settings: AppSettings,
+        body: [String: Any],
+        preferHighAccuracy: Bool = false
+    ) async throws -> String {
+        let (text, _, _) = try await sendGeminiRequestWithFallbackInfo(
+            settings: settings,
+            body: body,
+            preferHighAccuracy: preferHighAccuracy
+        )
         return text
     }
 
     private func sendGeminiRequestWithFallbackInfo(
         settings: AppSettings,
-        body: [String: Any]
+        body: [String: Any],
+        preferHighAccuracy: Bool = false
     ) async throws -> (text: String, model: String, keyLabel: String) {
         let entries = settings.activeGeminiKeyEntries
         guard !entries.isEmpty else { throw GeminiError.missingApiKey }
 
         // Chia đều lượt khởi điểm qua tất cả API Key để các luồng song song không dồn vào cùng 1 key!
         let startIdx = await keyModelPool.nextStartIndex(keyCount: entries.count)
-        let rotatedEntries = (0..<entries.count).map { entries[(startIdx + $0) % entries.count] }
+        let baseRotated = (0..<entries.count).map { entries[(startIdx + $0) % entries.count] }
+        // Khi đọc hóa đơn cần độ chính xác tiền/chữ số cao: ưu tiên các Key đang cấu hình bản Flash chuẩn trước bản -lite (vẫn giữ round-robin đều!)
+        let rotatedEntries: [GeminiAPIKeyEntry]
+        if preferHighAccuracy {
+            let fullTier = baseRotated.filter { !$0.effectiveModel.lowercased().contains("lite") }
+            let liteTier = baseRotated.filter { $0.effectiveModel.lowercased().contains("lite") }
+            rotatedEntries = fullTier + liteTier
+        } else {
+            rotatedEntries = baseRotated
+        }
 
         var lastError: Error = GeminiError.httpError(429, "Tất cả API Key & Model đang tạm hết hạn mức.")
         var triedSlots = Set<String>()
@@ -824,7 +844,15 @@ final class GeminiService {
         }
 
         // Lượt 2: Nếu tất cả Model chính của các Key đều hết lượt -> tự xoay sang các Model dự phòng trên từng Key!
-        let backupModels = settings.fallbackModelChain
+        let rawBackups = settings.fallbackModelChain
+        let backupModels: [String]
+        if preferHighAccuracy {
+            let fullBackups = rawBackups.filter { !$0.lowercased().contains("lite") }
+            let liteBackups = rawBackups.filter { $0.lowercased().contains("lite") }
+            backupModels = fullBackups + liteBackups
+        } else {
+            backupModels = rawBackups
+        }
         for model in backupModels {
             for entry in rotatedEntries {
                 let key = entry.cleanedKey

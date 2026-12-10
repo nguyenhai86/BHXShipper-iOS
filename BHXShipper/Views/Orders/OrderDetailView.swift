@@ -115,6 +115,7 @@ struct OrderDetailView: View {
                             : "Nộp tiền \(order.collectAmount.vndFormatted)"
                         Label(ctaText, systemImage: "banknote.fill")
                             .font(.headline)
+                            .monospacedDigit()
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)
                             .background(order.paymentMethod == .bankTransferShipper ? Color.purple : Color.orange)

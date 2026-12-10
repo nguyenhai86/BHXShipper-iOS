@@ -1,0 +1,397 @@
+import SwiftUI
+
+/// Sheet Đối soát túi tiền cuối ca: kiểm tra chéo Tiền mặt trong túi + TK cá nhân + Khách nợ == Tổng phải nộp shop
+struct CashReconciliationSheet: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    var onOpenDebts: () -> Void
+    var onHandoverAll: () -> Void
+
+    private var rec: ShiftCashReconciliation {
+        store.shiftCashReconciliation
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    // 1. Tổng phải nộp shop (Hero tối giản)
+                    VStack(spacing: 8) {
+                        HStack {
+                            Text("Tổng phải nộp shop")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if rec.isBalanced {
+                                Label("Khớp 100%", systemImage: "checkmark.seal.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(Color(red: 0.0, green: 0.56, blue: 0.31))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color(red: 0.0, green: 0.56, blue: 0.31).opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+                        }
+
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(rec.totalPendingToShop.vndFormatted)
+                                .font(.system(size: 32, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(rec.totalPendingToShop > 0 ? .primary : .secondary)
+                            Spacer()
+                            Text("\(rec.pendingOrderCount) đơn chờ nộp")
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(16)
+                    .background(Color(.systemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    // 2. Chi tiết 3 nguồn tiền cấu thành Tổng phải nộp
+                    VStack(spacing: 0) {
+                        reconcileRow(
+                            icon: "banknote.fill",
+                            color: Color(red: 0.0, green: 0.56, blue: 0.31),
+                            title: "Tiền mặt trong túi",
+                            subtitle: "\(rec.cashInPocketOrderCount) đơn TM khách đã trả",
+                            amount: rec.cashInPocketExpected
+                        )
+
+                        Divider().padding(.leading, 52)
+
+                        reconcileRow(
+                            icon: "building.columns.fill",
+                            color: .blue,
+                            title: "Tiền TK cá nhân",
+                            subtitle: "\(rec.personalBankOrderCount) đơn CK cá nhân đã nhận",
+                            amount: rec.personalBankExpected
+                        )
+
+                        Divider().padding(.leading, 52)
+
+                        reconcileRow(
+                            icon: "exclamationmark.circle.fill",
+                            color: rec.unpaidInsidePending > 0 ? .red : .secondary,
+                            title: "Khách nợ (chờ nộp)",
+                            subtitle: "\(rec.unpaidInsidePendingCount) đơn chưa thu tiền khách",
+                            amount: rec.unpaidInsidePending
+                        )
+                    }
+                    .background(Color(.systemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    // 3. Tiền túi đã tự ứng trước cho shop (đơn Đã nộp nhưng khách vẫn chưa trả)
+                    if rec.advancedForHandedOverDebts > 0 || rec.totalCustomerDebtAll > 0 {
+                        Button {
+                            dismiss()
+                            onOpenDebts()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.badge.clock.fill")
+                                    .font(.title3)
+                                    .foregroundColor(.red)
+                                    .frame(width: 34, height: 34)
+                                    .background(Color.red.opacity(0.12))
+                                    .clipShape(Circle())
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Đã ứng trước cho shop")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.primary)
+                                    Text(
+                                        rec.advancedDebtsCount > 0
+                                            ? "\(rec.advancedDebtsCount) đơn đã nộp • Tổng khách nợ \(rec.totalCustomerDebtAll.vndFormatted)"
+                                            : "Xem danh sách khách chưa trả"
+                                    )
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundColor(.secondary)
+                                }
+
+                                Spacer()
+
+                                Text(rec.advancedForHandedOverDebts.vndFormatted)
+                                    .font(.subheadline.weight(.bold))
+                                    .monospacedDigit()
+                                    .foregroundColor(.red)
+
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(14)
+                            .background(Color(.systemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // 4. Nút nộp hết 1 chạm
+                    if rec.pendingOrderCount > 0 {
+                        Button {
+                            dismiss()
+                            onHandoverAll()
+                        } label: {
+                            Label("Nộp ngay (\(rec.pendingOrderCount) đơn • \(rec.totalPendingToShop.vndFormatted))", systemImage: "checkmark.circle.fill")
+                                .font(.headline)
+                                .monospacedDigit()
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .background(Color.accentColor)
+                                .foregroundColor(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .padding(.top, 4)
+                    }
+                }
+                .padding(16)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Đối soát túi tiền")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                    }
+                }
+            }
+        }
+    }
+
+    private func reconcileRow(
+        icon: String,
+        color: Color,
+        title: String,
+        subtitle: String,
+        amount: Int
+    ) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.body)
+                .foregroundColor(color)
+                .frame(width: 32, height: 32)
+                .background(color.opacity(0.12))
+                .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            Text(amount.vndFormatted)
+                .font(.subheadline.weight(.bold))
+                .monospacedDigit()
+                .foregroundColor(amount > 0 ? color : .secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+}
+
+/// Sheet Thống kê Tuần / Tháng tối giản: tổng đơn, ngày làm, tổng tiền đã nộp & tỉ trọng theo từng thu ngân
+struct PeriodAnalyticsSheet: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedPeriod: AnalyticsPeriod = .thisWeek
+
+    private var stats: PeriodAnalyticsSummary {
+        store.periodAnalytics(for: selectedPeriod)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    Picker("Kỳ thống kê", selection: $selectedPeriod) {
+                        ForEach(AnalyticsPeriod.allCases) { period in
+                            Text(period.rawValue).tag(period)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    HStack {
+                        Label(stats.dateRangeText, systemImage: "calendar")
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Text("\(stats.activeDaysCount) ngày có đơn")
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal, 4)
+
+                    // 2x2 KPI Grid
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        kpiTile(
+                            title: "Tổng đơn",
+                            value: "\(stats.totalOrders)",
+                            sub: stats.activeDaysCount > 0 ? "TB \(String(format: "%.1f", Double(stats.totalOrders) / Double(stats.activeDaysCount))) đơn/ngày" : "Chưa có đơn",
+                            icon: "shippingbox.fill",
+                            color: .accentColor
+                        )
+                        kpiTile(
+                            title: "Đã nộp shop",
+                            value: stats.totalHandedOverAmount.vndFormatted,
+                            sub: "Tiền đã bàn giao",
+                            icon: "checkmark.seal.fill",
+                            color: Color(red: 0.0, green: 0.56, blue: 0.31)
+                        )
+                        kpiTile(
+                            title: "Giá trị đơn",
+                            value: stats.totalOrderValue.vndFormatted,
+                            sub: "Gồm cả CK ST & điểm",
+                            icon: "banknote.fill",
+                            color: .blue
+                        )
+                        kpiTile(
+                            title: stats.totalOwedAmount > 0 ? "Khách nợ" : "Chờ nộp",
+                            value: (stats.totalOwedAmount > 0 ? stats.totalOwedAmount : stats.totalPendingAmount).vndFormatted,
+                            sub: stats.totalPendingAmount > 0 && stats.totalOwedAmount > 0
+                                ? "Chờ nộp \(stats.totalPendingAmount.vndFormatted)"
+                                : (stats.totalOwedAmount > 0 ? "Chưa thu khách" : "Đang giữ trong ca"),
+                            icon: stats.totalOwedAmount > 0 ? "exclamationmark.circle.fill" : "clock.fill",
+                            color: stats.totalOwedAmount > 0 ? .red : .orange
+                        )
+                    }
+
+                    // Phân bổ loại đơn
+                    HStack(spacing: 8) {
+                        miniStatChip(icon: "bicycle", label: "Giao", count: stats.deliveryCount, color: .accentColor)
+                        miniStatChip(icon: "storefront", label: "Tại ST", count: stats.storePickupCount, color: .secondary)
+                        miniStatChip(icon: "creditcard", label: "CK 0đ", count: stats.bankTransferStoreCount, color: .blue)
+                        if stats.cancelledCount > 0 {
+                            miniStatChip(icon: "xmark.circle", label: "Hủy", count: stats.cancelledCount, color: .red)
+                        }
+                    }
+
+                    // Nộp theo từng thu ngân
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Theo thu ngân")
+                                .font(.subheadline.weight(.bold))
+                            Spacer()
+                            if !stats.cashierBreakdowns.isEmpty {
+                                Text(stats.totalHandedOverAmount.vndFormatted)
+                                    .font(.caption.weight(.bold))
+                                    .monospacedDigit()
+                                    .foregroundColor(.accentColor)
+                            }
+                        }
+
+                        if stats.cashierBreakdowns.isEmpty {
+                            Text("Chưa có đợt nộp tiền trong kỳ này")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 14)
+                        } else {
+                            let maxAmt = max(1, stats.cashierBreakdowns.map { $0.totalAmount }.max() ?? 1)
+                            VStack(spacing: 10) {
+                                ForEach(stats.cashierBreakdowns) { item in
+                                    VStack(spacing: 5) {
+                                        HStack {
+                                            Text(item.cashierName)
+                                                .font(.subheadline.weight(.semibold))
+                                            Text("• \(item.orderCount) đơn")
+                                                .font(.caption)
+                                                .monospacedDigit()
+                                                .foregroundColor(.secondary)
+                                            Spacer()
+                                            Text(item.totalAmount.vndFormatted)
+                                                .font(.subheadline.weight(.bold))
+                                                .monospacedDigit()
+                                        }
+                                        GeometryReader { geo in
+                                            let ratio = CGFloat(item.totalAmount) / CGFloat(maxAmt)
+                                            ZStack(alignment: .leading) {
+                                                Capsule()
+                                                    .fill(Color(.systemGray5))
+                                                    .frame(height: 6)
+                                                Capsule()
+                                                    .fill(Color.accentColor)
+                                                    .frame(width: max(8, geo.size.width * ratio), height: 6)
+                                            }
+                                        }
+                                        .frame(height: 6)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(Color(.systemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .padding(16)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Thống kê")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                    }
+                }
+            }
+        }
+    }
+
+    private func kpiTile(title: String, value: String, sub: String, icon: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(color)
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+            }
+            Text(value)
+                .font(.headline.weight(.bold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(sub)
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color(.systemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func miniStatChip(icon: String, label: String, count: Int, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(color)
+            Text("\(label)")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            Text("\(count)")
+                .font(.caption.weight(.bold))
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(Color(.systemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
