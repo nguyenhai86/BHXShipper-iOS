@@ -260,23 +260,23 @@ final class GeminiService {
              * bounding_box: Khung bao ĐẦY ĐỦ 100% tờ giấy trắng của TỜ HÓA ĐƠN NÀY dạng [ymin, xmin, ymax, xmax] chuẩn hóa 0..1000, từ mép trên cùng ("PHIẾU THANH TOÁN") đến hết dòng cuối cùng ("Hóa đơn tích điểm..."). Chừa biên trắng rất mỏng quanh 4 mép giấy — TUYỆT ĐỐI KHÔNG cắt lẹm vào chữ, mã OV, hay cột số tiền bên phải! Khi ảnh có nhiều tờ hóa đơn đặt cạnh nhau, khung của mỗi tờ phải PHÂN TÁCH RÕ RÀNG, KHÔNG chồng lấn sang tờ bên cạnh. (Không trả về [0,0,1000,1000] nếu quanh hóa đơn có nhiều nền bàn thừa).
              * rotation_degrees: Số độ cần xoay thêm theo chiều kim đồng hồ (0, 90, 180, hoặc 270) để tờ hóa đơn dựng thẳng đứng đọc xuôi bình thường (VD nếu đầu hóa đơn đang quay sang phải thì cần xoay 270 độ; đầu quay sang trái cần xoay 90 độ; thẳng đứng rồi thì 0).
 
-        2) "app_screenshot": Ảnh chụp màn hình App giao hàng nội bộ Bách Hóa Xanh ("Giao hàng" hoặc "Quản lý đơn hàng") — KHÔNG có mã QR vuông góc phải như hóa đơn giấy, thường chứa 1, 2 HOẶC 3 thẻ đơn hàng xếp dọc trên cùng một màn hình (có thể thẻ trên bị cuộn mất tiêu đề xanh hoặc thẻ dưới bị cắt một phần).
-           - BẮT BUỘC trích xuất ĐẦY ĐỦ TẤT CẢ các thẻ đơn hàng nhìn thấy trong ảnh thành từng phần tử riêng trong mảng "items" (KHÔNG gộp 2 khách thành 1 đơn!).
+        2) "app_screenshot": Ảnh chụp màn hình App giao hàng nội bộ Bách Hóa Xanh ("Giao hàng" hoặc "Quản lý đơn hàng", thường có dòng "User: ... | ST: ...", thanh "Tìm kiếm theo mã đơn hàng", nút "Bắt đầu giao" / "Chat với khách") — KHÔNG có mã QR vuông góc phải như hóa đơn giấy, thường chứa 1, 2 HOẶC 3 thẻ đơn hàng xếp dọc trên cùng một màn hình (có thể KHÔNG có dòng Mã OV, hoặc thẻ trên bị cuộn mất tiêu đề xanh).
+           - BẮT BUỘC đặt "source_type": "app_screenshot" và trích xuất ĐẦY ĐỦ TẤT CẢ các thẻ đơn hàng nhìn thấy trong ảnh thành từng phần tử riêng trong mảng "items" (KHÔNG gộp 2 khách thành 1 đơn!).
            - Với MỖI thẻ đơn hàng nhìn thấy trong ảnh:
              * Nếu có dòng "Mã OV:" dạng "OV214355611103957_SOOL_127154490310": tách phần trước "_SOOL_" làm invoice_code ("OV214355611103957") và phần sau "_SOOL_" làm delivery_code ("127154490310").
-             * Nếu không có Mã OV (như màn hình Quản lý đơn hàng): lấy dãy số xanh lớn ở góc thẻ làm delivery_code (VD: "126966057211"), invoice_code = "".
-             * delivery_slot: Dòng mốc giao (VD: "Hôm nay 12:00 - 16:00", "Trước 14:44 24/11/2026", "Hôm nay 07:00 - 08:00").
+             * Nếu KHÔNG có Mã OV (như màn Giao hàng v1.0.4 hoặc Quản lý đơn hàng): lấy dãy số xanh lớn ở góc phải thanh tiêu đề thẻ (thường 12–16 chữ số, VD: "1345137659898740" hoặc "126966057211") làm delivery_code, để invoice_code = "".
+             * delivery_slot: Dòng mốc giao (VD: "Hôm nay 08:00 - 12:00", "Hôm nay 12:00 - 16:00", "Trước 14:44 24/11/2026").
              * is_store_pickup: true nếu có chữ "nhận tại siêu thị" hoặc icon ngôi nhà siêu thị; ngược lại false.
              * has_shipping_fee_line: !is_store_pickup.
-             * customer_name: Giá trị sau "Tên khách hàng:". NẾU bị che bởi biểu tượng con mắt gạch chéo -> trả về "". TUYỆT ĐỐI KHÔNG BỊA DỮ LIỆU.
-             * customer_phone: Giá trị sau "Số điện thoại:" (chỉ chữ số, VD "0703070004"). Nếu bị che mắt -> "".
+             * customer_name: Giá trị sau "Tên khách hàng:" (ghép đầy đủ nếu tên xuống 2 dòng). NẾU bị che bởi biểu tượng con mắt gạch chéo -> trả về "". TUYỆT ĐỐI KHÔNG BỊA DỮ LIỆU.
+             * customer_phone: Giá trị sau "Số điện thoại:" (chỉ chữ số, VD "0904945702"). Nếu bị che mắt -> "".
              * customer_phone_last4: 4 số cuối của customer_phone nếu có, ngược lại "".
              * receiver_name: Giá trị sau "Tên người nhận:" (nếu có và không bị che mắt).
              * receiver_phone: Giá trị sau "Số điện thoại người nhận:" (nếu có và không bị che mắt).
-             * delivery_address: Giá trị sau "Địa chỉ:" (nếu có và không bị che mắt).
-             * collect_amount: Số tiền ở "Tổng tiền phải thu:" nếu có (VD 601500), nếu không hiển thị thì null.
-             * total_amount: giống collect_amount nếu có, không thì null.
-             * note: Giá trị sau "Ghi chú:" nếu có.
+             * delivery_address: Giá trị sau "Địa chỉ:" (ghép đầy đủ các dòng địa chỉ, bỏ cụm lặp thừa nếu có).
+             * collect_amount: Số tiền ở "Tổng tiền phải thu:" nếu có (VD 601500), nếu không hiển thị trên thẻ thì trả về 0.
+             * total_amount: giống collect_amount nếu có, không thì trả về 0.
+             * note: Giá trị sau "Ghi chú:" nếu có (bỏ chữ nút "Chọn", "Bắt đầu giao", "Chat với khách").
              * bounding_box: null, rotation_degrees: 0.
 
         Trả về DUY NHẤT 1 JSON hợp lệ đúng cấu trúc sau (không thêm markdown ```json):

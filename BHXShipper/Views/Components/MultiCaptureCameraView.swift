@@ -236,6 +236,7 @@ private struct CameraPreviewRepresentable: UIViewRepresentable {
 /// Camera chụp nhiều ảnh liên tiếp (1–10 ảnh/đợt): bấm chụp liên tục, chạm lấy nét, xóa nhanh ảnh mờ, bấm Xong để quét 1 lượt
 struct MultiCaptureCameraView: View {
     let maxPhotos: Int
+    let hintText: String
     let onDone: ([UIImage]) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -244,8 +245,13 @@ struct MultiCaptureCameraView: View {
     @State private var focusRingPoint: CGPoint? = nil
     @State private var previewImage: UIImage? = nil
 
-    init(maxPhotos: Int = 10, onDone: @escaping ([UIImage]) -> Void) {
+    init(
+        maxPhotos: Int = 10,
+        hintText: String = "Chạm lấy nét • Bấm chụp liên tiếp nhiều bill",
+        onDone: @escaping ([UIImage]) -> Void
+    ) {
         self.maxPhotos = maxPhotos
+        self.hintText = hintText
         self.onDone = onDone
         _controller = StateObject(wrappedValue: MultiCameraController(maxPhotos: maxPhotos))
     }
@@ -421,7 +427,7 @@ struct MultiCaptureCameraView: View {
                 }
                 .frame(height: 92)
             } else {
-                Text("Chạm lấy nét • Bấm chụp liên tiếp nhiều bill")
+                Text(hintText)
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.7))
                     .frame(height: 36)

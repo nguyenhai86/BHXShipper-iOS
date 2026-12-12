@@ -13,6 +13,8 @@ struct CustomerDetailView: View {
     @State private var editingPromise: CustomerPromise? = nil
     @State private var showHouseCamera = false
     @State private var showHouseLibrary = false
+    @State private var isCapturingGPS = false
+    @State private var showGPSOverwriteAlert = false
     @State private var showBarcodePicker = false
     @State private var isReadingBarcode = false
     @State private var zoomImage: UIImage? = nil
@@ -67,6 +69,17 @@ struct CustomerDetailView: View {
                                 Spacer(minLength: 4)
                                 if customer.severity != .neutral {
                                     CustomerSeverityBadge(severity: customer.severity)
+                                } else if cancelledCount >= 2 {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "xmark.octagon.fill")
+                                        Text("Hủy \(cancelledCount)")
+                                    }
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.red.opacity(0.14))
+                                    .foregroundColor(.red)
+                                    .clipShape(Capsule())
                                 }
                             }
 
@@ -139,40 +152,67 @@ struct CustomerDetailView: View {
                     CustomerWarningBanner(customer: customer)
                 }
 
-                // 3. Gom Địa chỉ + Tích điểm + Ảnh nhà vào 1 thẻ tối giản duy nhất (không chữ thừa / không chỉ dẫn)
+                // 3. Gom Địa chỉ + GPS 1 chạm + Tích điểm + Ảnh nhà liên tiếp vào 1 thẻ tối giản duy nhất
                 VStack(alignment: .leading, spacing: 12) {
-                    if !customer.address.isEmpty || customer.hasCoordinates {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "mappin.and.ellipse")
-                                .font(.subheadline)
-                                .foregroundColor(.orange)
-                                .frame(width: 20)
-                                .padding(.top, 2)
+                    // Luôn hiện hàng Địa chỉ & GPS để lấy tọa độ 1 chạm không cần bấm Sửa!
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.subheadline)
+                            .foregroundColor(customer.hasCoordinates ? .orange : .secondary)
+                            .frame(width: 20)
 
-                            VStack(alignment: .leading, spacing: 3) {
-                                if !customer.address.isEmpty {
-                                    Text(customer.address)
-                                        .font(.subheadline)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                if let coord = customer.coordinateDisplay {
-                                    Text(coord)
-                                        .font(.caption2.monospaced())
-                                        .foregroundColor(.secondary)
-                                }
+                        VStack(alignment: .leading, spacing: 3) {
+                            if !customer.address.isEmpty {
+                                Text(customer.address)
+                                    .font(.subheadline)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                Text(customer.hasCoordinates ? "Đã có tọa độ GPS" : "Chưa có địa chỉ / GPS")
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
                             }
-
-                            Spacer(minLength: 4)
-
                             if let coord = customer.coordinateDisplay {
-                                CircleIconButton(systemName: "doc.on.doc", tint: .accentColor, size: 28, accessibilityLabel: "Copy GPS") {
-                                    UIPasteboard.general.string = coord
-                                    store.showToast("Đã copy GPS")
-                                }
+                                Text(coord)
+                                    .font(.caption2.monospaced())
+                                    .foregroundColor(.secondary)
                             }
                         }
-                        Divider()
+
+                        Spacer(minLength: 4)
+
+                        if let coord = customer.coordinateDisplay {
+                            CircleIconButton(systemName: "doc.on.doc", tint: .secondary, size: 28, accessibilityLabel: "Copy GPS") {
+                                UIPasteboard.general.string = coord
+                                store.showToast("Đã copy GPS")
+                            }
+                        }
+
+                        Button {
+                            if customer.hasCoordinates {
+                                showGPSOverwriteAlert = true
+                            } else {
+                                captureGPSNow(for: customer)
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if isCapturingGPS {
+                                    ProgressView().scaleEffect(0.7)
+                                } else {
+                                    Image(systemName: customer.hasCoordinates ? "location.fill" : "location.circle.fill")
+                                }
+                                Text(customer.hasCoordinates ? "GPS" : "Lấy GPS")
+                            }
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(customer.hasCoordinates ? Color.green.opacity(0.14) : Color.blue.opacity(0.15))
+                            .foregroundColor(customer.hasCoordinates ? .green : .blue)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isCapturingGPS)
                     }
+                    Divider()
 
                     // Mã tích điểm (1 dòng gọn khi trống)
                     VStack(alignment: .leading, spacing: 8) {
@@ -263,22 +303,25 @@ struct CustomerDetailView: View {
                                     }
                                 }
                             }
-                            Menu {
-                                Button { showHouseCamera = true } label: {
-                                    Label("Chụp", systemImage: "camera")
-                                }
-                                Button { showHouseLibrary = true } label: {
-                                    Label("Thư viện", systemImage: "photo.on.rectangle")
-                                }
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .frame(width: 32, height: 32)
-                                    .background(Color.accentColor.opacity(0.14))
-                                    .foregroundColor(.accentColor)
-                                    .clipShape(Circle())
+                            CircleIconButton(systemName: "photo.on.rectangle", tint: .secondary, size: 30, accessibilityLabel: "Chọn ảnh từ Thư viện") {
+                                showHouseLibrary = true
                             }
-                            .accessibilityLabel("Thêm ảnh nhà")
+                            Button {
+                                showHouseCamera = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "camera.fill")
+                                    Text(customerPhotos.isEmpty ? "Chụp" : "+")
+                                }
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .background(customerPhotos.isEmpty ? Color.accentColor.opacity(0.16) : Color.teal.opacity(0.14))
+                                .foregroundColor(customerPhotos.isEmpty ? .accentColor : .teal)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Chụp ảnh nhà liên tiếp")
                         }
 
                         if !customerPhotos.isEmpty {
@@ -498,21 +541,27 @@ struct CustomerDetailView: View {
         .sheet(item: $editingPromise) { promise in
             PromiseFormSheet(existingPromise: promise)
         }
-        .sheet(isPresented: $showHouseCamera) {
-            ImagePicker(sourceType: .camera) { img in
-                if store.addCustomerPhoto(image: img, for: customer) != nil {
-                    store.showToast("Đã lưu ảnh nhà")
-                }
+        .fullScreenCover(isPresented: $showHouseCamera) {
+            MultiCaptureCameraView(
+                maxPhotos: 10,
+                hintText: "Chạm lấy nét • Chụp liên tiếp đầu hẻm, cổng, mặt tiền nhà"
+            ) { images in
+                _ = store.addCustomerPhotos(images, for: customer)
+            }
+        }
+        .sheet(isPresented: $showHouseLibrary) {
+            MultiImagePicker(selectionLimit: 10) { images in
+                _ = store.addCustomerPhotos(images, for: customer)
             }
             .ignoresSafeArea()
         }
-        .sheet(isPresented: $showHouseLibrary) {
-            ImagePicker(sourceType: .photoLibrary) { img in
-                if store.addCustomerPhoto(image: img, for: customer) != nil {
-                    store.showToast("Đã lưu ảnh nhà")
-                }
+        .alert("Khách đã có GPS", isPresented: $showGPSOverwriteAlert) {
+            Button("Cập nhật vị trí mới") {
+                captureGPSNow(for: customer)
             }
-            .ignoresSafeArea()
+            Button("Giữ GPS cũ", role: .cancel) {}
+        } message: {
+            Text("Cập nhật lại tọa độ nhà khách bằng vị trí hiện tại của bạn?")
         }
         .sheet(isPresented: $showBarcodePicker) {
             ImagePicker(sourceType: .photoLibrary) { img in
@@ -534,6 +583,19 @@ struct CustomerDetailView: View {
                 dismiss()
             }
             Button("Hủy", role: .cancel) {}
+        }
+    }
+
+    private func captureGPSNow(for customer: Customer) {
+        isCapturingGPS = true
+        Task {
+            defer { isCapturingGPS = false }
+            do {
+                let coord = try await LocationService.shared.requestCurrentLocation()
+                store.updateCustomerGPS(customer, latitude: coord.latitude, longitude: coord.longitude)
+            } catch {
+                store.showToast(error.localizedDescription)
+            }
         }
     }
 

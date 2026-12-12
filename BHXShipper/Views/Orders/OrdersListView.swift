@@ -43,6 +43,10 @@ struct OrdersListView: View {
     @State private var showBatchHandoverSheet: Bool = false
     @State private var showBatchCollageSheet: Bool = false
     @State private var quickHandoverOrder: Order? = nil
+    @State private var quickHouseCameraCustomer: Customer? = nil
+    @State private var quickGPSConfirmCustomer: Customer? = nil
+    @State private var quickPickerTargetOrder: Order? = nil
+    @State private var quickPendingGPSAction: Bool = false
 
     private let quickStatuses: [OrderStatus] = [
         .pendingHandover, .handedOver, .paidOnline, .recordedOnly
@@ -297,6 +301,23 @@ struct OrdersListView: View {
                                     }
                                 }
                                 .contextMenu {
+                                    if order.status == .cancelled {
+                                        Button {
+                                            store.restoreCancelledOrder(order)
+                                        } label: {
+                                            Label("Khôi phục đơn", systemImage: "arrow.uturn.backward.circle")
+                                        }
+                                    }
+                                    Button {
+                                        handleQuickGPSFromList(for: order)
+                                    } label: {
+                                        Label("Lưu GPS tại đây cho khách", systemImage: "location.fill")
+                                    }
+                                    Button {
+                                        handleQuickHousePhotoFromList(for: order)
+                                    } label: {
+                                        Label("Chụp ảnh nhà khách", systemImage: "camera.fill")
+                                    }
                                     if order.status != .cancelled && (order.collectAmount > 0 || order.totalAmount > 0) {
                                         Button {
                                             store.toggleOrderCustomerPaid(order)
@@ -375,7 +396,7 @@ struct OrdersListView: View {
                             Image(systemName: "photo.stack")
                         }
                         .buttonStyle(.bordered)
-                        .disabled(chosenOrders.isEmpty)
+                        .disabled(chosenOrders.filter { $0.status != .cancelled }.isEmpty)
 
                         Button {
                             showBatchHandoverSheet = true
@@ -439,7 +460,7 @@ struct OrdersListView: View {
                 }
             }
             .sheet(isPresented: $showBatchCollageSheet) {
-                let chosen = batchEligibleOrders.filter { selectedIdsForHandover.contains($0.id) }
+                let chosen = batchEligibleOrders.filter { selectedIdsForHandover.contains($0.id) && $0.status != .cancelled }
                 ReceiptCollageSheet(
                     orders: chosen,
                     title: "NỘP GỘP \(Date().shortDateVN)",
@@ -448,6 +469,84 @@ struct OrdersListView: View {
             }
             .sheet(item: $quickHandoverOrder) { ord in
                 CashierHandoverSheet(ordersToHandover: [ord])
+            }
+            .sheet(item: $quickPickerTargetOrder) { ord in
+                OrderCustomerPickerSheet(
+                    order: ord,
+                    selectedCustomerId: ord.customerId,
+                    onSelect: { cust in
+                        store.assignCustomer(cust, to: ord)
+                        if quickPendingGPSAction {
+                            requestOrConfirmListGPS(for: cust)
+                        } else {
+                            quickHouseCameraCustomer = cust
+                        }
+                    }
+                )
+            }
+            .fullScreenCover(item: $quickHouseCameraCustomer) { cust in
+                MultiCaptureCameraView(
+                    maxPhotos: 10,
+                    hintText: "Chạm lấy nét • Chụp liên tiếp đầu hẻm, cổng, mặt tiền nhà"
+                ) { images in
+                    _ = store.addCustomerPhotos(images, for: cust)
+                }
+            }
+            .alert(
+                "Khách đã có GPS",
+                isPresented: Binding(
+                    get: { quickGPSConfirmCustomer != nil },
+                    set: { if !$0 { quickGPSConfirmCustomer = nil } }
+                )
+            ) {
+                Button("Cập nhật vị trí mới") {
+                    if let target = quickGPSConfirmCustomer {
+                        quickGPSConfirmCustomer = nil
+                        captureListGPS(for: target)
+                    }
+                }
+                Button("Giữ GPS cũ", role: .cancel) {
+                    quickGPSConfirmCustomer = nil
+                }
+            } message: {
+                Text("Cập nhật lại tọa độ nhà khách bằng vị trí hiện tại của bạn?")
+            }
+        }
+    }
+
+    private func handleQuickGPSFromList(for order: Order) {
+        if let cust = store.resolveOrCreateCustomer(for: order) {
+            requestOrConfirmListGPS(for: cust)
+        } else {
+            quickPendingGPSAction = true
+            quickPickerTargetOrder = order
+        }
+    }
+
+    private func handleQuickHousePhotoFromList(for order: Order) {
+        if let cust = store.resolveOrCreateCustomer(for: order) {
+            quickHouseCameraCustomer = cust
+        } else {
+            quickPendingGPSAction = false
+            quickPickerTargetOrder = order
+        }
+    }
+
+    private func requestOrConfirmListGPS(for customer: Customer) {
+        if customer.hasCoordinates {
+            quickGPSConfirmCustomer = customer
+        } else {
+            captureListGPS(for: customer)
+        }
+    }
+
+    private func captureListGPS(for customer: Customer) {
+        Task {
+            do {
+                let coord = try await LocationService.shared.requestCurrentLocation()
+                store.updateCustomerGPS(customer, latitude: coord.latitude, longitude: coord.longitude)
+            } catch {
+                store.showToast(error.localizedDescription)
             }
         }
     }

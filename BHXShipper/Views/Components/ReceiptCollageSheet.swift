@@ -31,14 +31,16 @@ struct ReceiptCollageSheet: View {
     @State private var photoSaver = PhotoAlbumSaver()
 
     private var filteredOrders: [Order] {
-        guard allowScopeFilter else { return orders }
+        // Đơn đã hủy tuyệt đối không xuất hiện trong ảnh ghép
+        let activeOrders = orders.filter { $0.status != .cancelled }
+        guard allowScopeFilter else { return activeOrders }
         switch scope {
         case .all:
-            return orders
+            return activeOrders
         case .deliveryOnly:
-            return orders.filter { $0.orderType == .delivery }
+            return activeOrders.filter { $0.orderType == .delivery }
         case .cashOnly:
-            return orders.filter { $0.status == .pendingHandover || $0.status == .handedOver }
+            return activeOrders.filter { $0.status == .pendingHandover || $0.status == .handedOver }
         }
     }
 

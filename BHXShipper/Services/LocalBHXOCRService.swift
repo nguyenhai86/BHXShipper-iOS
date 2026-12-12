@@ -199,9 +199,15 @@ final class LocalBHXOCRService {
                     return
                 }
                 let mapped: [DetectedQRCode] = results.compactMap { obs in
-                    guard obs.boundingBox.width > 0.015, obs.boundingBox.height > 0.015 else { return nil }
+                    guard obs.confidence >= 0.5,
+                          obs.boundingBox.width > 0.015,
+                          obs.boundingBox.height > 0.015,
+                          let payload = obs.payloadStringValue,
+                          !payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        return nil
+                    }
                     return DetectedQRCode(
-                        payload: obs.payloadStringValue ?? "",
+                        payload: payload,
                         box: obs.boundingBox
                     )
                 }
@@ -259,13 +265,22 @@ final class LocalBHXOCRService {
         }
         // Đặc điểm bắt buộc của đơn giấy BHX là có mã QR góc trên phải -> ảnh App BHX KHÔNG có mã QR!
         // Khi có mã QR thật, chỉ coi là App BHX nếu đồng thời chứa dấu hiệu độc quyền tuyệt đối của App BHX
+        // Khi có mã QR thật (chỉ nhận QR giải mã được payload): vẫn ưu tiên App BHX nếu chứa rõ dấu hiệu giao diện App BHX!
         if hasPaperQR {
-            let exclusiveApp = normFull.contains("_sool_") && (normFull.contains("bat dau giao") || normFull.contains("quan ly don hang"))
+            let exclusiveApp =
+                normFull.contains("_sool_") ||
+                normFull.contains("bat dau giao") ||
+                normFull.contains("chat voi khach") ||
+                normFull.contains("quan ly don hang") ||
+                normFull.contains("tim kiem theo ma don hang") ||
+                (normFull.contains("ten khach hang") && normFull.contains("so dien thoai"))
             return exclusiveApp
         }
 
         if normFull.contains("bat dau giao") ||
             normFull.contains("quan ly don hang") ||
+            normFull.contains("tim kiem theo ma don hang") ||
+            normFull.contains("phien ban 1.") ||
             normFull.contains("ma ov") ||
             normFull.contains("_sool_") ||
             normFull.contains("sool_") ||
@@ -300,8 +315,8 @@ final class LocalBHXOCRService {
              containsDeliveryCodeHeader(normFull)) {
             return true
         }
-        // Không có QR giấy + có >= 2 mã ĐGH đầu thẻ hoặc tiêu đề khung giờ App BHX -> 100% ảnh màn hình App BHX (2 đơn)!
-        let delHeaders = allMatches(pattern: #"\b(1[0-4]\d{9,11})\b"#, in: normFull)
+        // Không có QR giấy + có >= 2 mã ĐGH đầu thẻ (11-18 chữ số, VD 127491702738 hoặc 1345137659898740) + từ khóa App BHX!
+        let delHeaders = allMatches(pattern: #"\b([1-9]\d{10,17})\b"#, in: normFull)
         if delHeaders.count >= 2 &&
             (normFull.contains("hom nay") ||
              normFull.contains("ngay mai") ||
@@ -325,12 +340,12 @@ final class LocalBHXOCRService {
         if upper.contains("SOOL") || text.vietnameseNormalized.contains("ma ov") {
             return false
         }
-        // Hỗ trợ mã ĐGH 11-13 số bắt đầu bằng 1 (VD 127491702738 hoặc dính 1 khoảng trắng nhẹ từ OCR)
-        if firstMatch(pattern: #"\b1[0-4]\d{9,11}\b"#, in: upper) != nil {
+        // Hỗ trợ cả mã ĐGH 12 số cũ (127491702738) lẫn mã ĐGH 16 số mới trên App BHX v1.0.4 (1345137659898740), tránh nhầm SĐT 0xxxxxxxxx
+        if firstMatch(pattern: #"\b[1-9]\d{10,17}\b"#, in: upper) != nil {
             return true
         }
         let compactDigits = upper.replacingOccurrences(of: " ", with: "")
-        return firstMatch(pattern: #"(?<!\d)1[0-4]\d{10}(?!\d)"#, in: compactDigits) != nil
+        return firstMatch(pattern: #"(?<!\d)[1-9]\d{11,17}(?!\d)"#, in: compactDigits) != nil
     }
 
     // MARK: - 3. CoreImage Thermal Pre-Enhancement
@@ -801,17 +816,19 @@ final class LocalBHXOCRService {
 
             let isNVHeader = norm.hasPrefix("nv giao hang")
             let isDeliveryCodeLine = containsDeliveryCodeHeader(trimmed)
+            // Cho phép icon đồng hồ phía trước ("O Hôm nay 08:00 - 12:00", "L Hôm nay...") nên không ép neo ^ cứng
             let isSlotHeaderLine = !norm.hasPrefix("moc giao") &&
-                (firstMatch(pattern: #"^(?:hom nay|ngay mai|truoc)\s+\d{1,2}:\d{2}"#, in: norm) != nil)
-            let isCustomerNameLine = norm.hasPrefix("ten khach hang")
-            let isPhoneLine = norm.hasPrefix("so dien thoai") && !norm.hasPrefix("so dien thoai nguoi nhan")
-            let isAddressLine = norm.hasPrefix("dia chi")
-            let isMaOVLine = norm.hasPrefix("ma ov") || (upper.contains("SOOL") && extractSanitizedOVCode(from: upper) != nil)
+                (firstMatch(pattern: #"(?:^|\s)(?:hom nay|ngay mai|truoc)\s+\d{1,2}:\d{2}"#, in: norm) != nil)
+            let isCustomerNameLine = norm.hasPrefix("ten khach hang") || norm.contains("ten khach hang:")
+            let isPhoneLine = (norm.hasPrefix("so dien thoai") || norm.contains("so dien thoai:")) && !norm.contains("nguoi nhan")
+            let isAddressLine = norm.hasPrefix("dia chi") || norm.contains("dia chi:")
+            let isMaOVLine = norm.hasPrefix("ma ov") || norm.contains("ma ov:") || (upper.contains("SOOL") && extractSanitizedOVCode(from: upper) != nil)
             let isFooterLine = norm.contains("bat dau giao") ||
                 norm.contains("chat voi khach") ||
                 norm == "chon" ||
                 norm.hasPrefix("chon ") ||
-                norm.hasPrefix("trang thai")
+                norm.hasPrefix("trang thai") ||
+                norm.hasPrefix("phien ban ")
 
             // 1) Gặp thanh tiêu đề thẻ mới (NV giao hàng / mã 12 số / khung giờ "Hôm nay HH:mm - HH:mm"):
             //    - Nếu thẻ hiện tại đã có nội dung thân thẻ (tên/SĐT/địa chỉ/Mã OV) hoặc đã qua nút "Bắt đầu giao" -> ĐÓNG thẻ cũ, mở thẻ mới!
@@ -884,11 +901,12 @@ final class LocalBHXOCRService {
             ("ma ov", .maOV)
         ]
 
-        // Các dòng kết thúc vùng đọc trường (ngăn rác nút bấm/footer tràn vào Địa chỉ hoặc Ghi chú!)
+        // Các dòng kết thúc vùng đọc trường (ngăn rác nút bấm/footer/app chrome tràn vào Địa chỉ hoặc Ghi chú!)
         let stopPrefixes: [String] = [
             "trang thai", "khoang cach", "du kien thuong", "nhan vien soan hang",
             "don hang khach nhan", "dung pmbh", "bat dau giao", "chat voi khach",
-            "nv giao hang", "tim kiem theo", "giao sieu toc", "da soan", "chua soan", "chua gan"
+            "nv giao hang", "tim kiem theo", "giao sieu toc", "da soan", "chua soan", "chua gan",
+            "phien ban", "user:", "st:"
         ]
 
         var buffers: [AppCardField: [String]] = [:]
@@ -905,19 +923,19 @@ final class LocalBHXOCRService {
 
             let normRow = cleanedRow.vietnameseNormalized
 
-            // Bắt mã ĐGH & mốc giao ngay trên thanh Header xanh của thẻ (VD: "Hôm nay 12:00 - 16:00 4h 127154490310")
+            // Bắt mã ĐGH (11-18 số, VD 127154490310 hoặc 1345137659898740) & mốc giao ngay trên thanh Header xanh của thẻ
             if !cleanedRow.uppercased().contains("SOOL") && !normRow.contains("ma ov") {
-                if let del = firstMatch(pattern: #"\b1[0-4]\d{9,11}\b"#, in: cleanedRow) {
+                if let del = firstMatch(pattern: #"\b[1-9]\d{10,17}\b"#, in: cleanedRow) {
                     if headerDeliveryCode.isEmpty { headerDeliveryCode = del }
                     if headerSlot.isEmpty {
-                        if let slotMatch = firstMatch(pattern: #"(?:Hôm nay|Ngày mai|Trước)\s+[^|]+?(?=\s+\d+h\b|\s+1[0-4]\d{9,11}\b|$)"#, in: cleanedRow) {
+                        if let slotMatch = firstMatch(pattern: #"(?:Hôm nay|Ngày mai|Trước)\s+[^|]+?(?=\s+\d+h\b|\s+[1-9]\d{10,17}\b|$)"#, in: cleanedRow) {
                             headerSlot = slotMatch.trimmingCharacters(in: .whitespacesAndNewlines)
                         }
                     }
                     activeField = nil
                     continue
                 } else if headerSlot.isEmpty,
-                          let slotOnly = firstMatch(pattern: #"^(?:Hôm nay|Ngày mai|Trước)\s+\d{1,2}:\d{2}[^|]*?(?=\s+\d+h\b|$)"#, in: cleanedRow) {
+                          let slotOnly = firstMatch(pattern: #"(?:Hôm nay|Ngày mai|Trước)\s+\d{1,2}:\d{2}[^|]*?(?=\s+\d+h\b|$)"#, in: cleanedRow) {
                     headerSlot = slotOnly.trimmingCharacters(in: .whitespacesAndNewlines)
                     activeField = nil
                     continue
@@ -930,15 +948,16 @@ final class LocalBHXOCRService {
                 normRow == "giao hang" ||
                 normRow.hasPrefix("chon ") ||
                 normRow.contains("bat dau giao") ||
-                normRow.contains("chat voi khach") {
+                normRow.contains("chat voi khach") ||
+                normRow.contains("phien ban 1.") {
                 activeField = nil
                 continue
             }
 
-            // Kiểm tra xem dòng hiện tại có mở đầu bằng 1 nhãn chuẩn của App BHX không
+            // Kiểm tra xem dòng hiện tại có mở đầu (hoặc chứa nhãn) chuẩn của App BHX không
             var matchedNewField = false
             for matcher in fieldMatchers {
-                if normRow.hasPrefix(matcher.prefix) {
+                if normRow.hasPrefix(matcher.prefix) || normRow.contains(matcher.prefix + ":") {
                     activeField = matcher.field
                     matchedNewField = true
                     let tail = extractValueAfterColonOrPrefix(cleanedRow, normRow: normRow, normPrefix: matcher.prefix)
@@ -988,7 +1007,7 @@ final class LocalBHXOCRService {
             if let ov = extractSanitizedOVCode(from: searchSource) {
                 invoiceCode = ov
             }
-            if deliveryCode.isEmpty, let del = firstMatch(pattern: #"\b1[0-4]\d{9,11}\b"#, in: fullText) {
+            if deliveryCode.isEmpty, let del = firstMatch(pattern: #"\b[1-9]\d{10,17}\b"#, in: fullText) {
                 deliveryCode = del
             }
         }
@@ -1001,8 +1020,14 @@ final class LocalBHXOCRService {
         let slotRaw = sanitizeMultilineText(buffers[.deliverySlot] ?? [])
         let deliverySlot = slotRaw.isEmpty ? headerSlot : slotRaw
 
-        let customerPhone = sanitizeAppPhone((buffers[.customerPhone] ?? []).joined(separator: " "))
         let receiverPhone = sanitizeAppPhone((buffers[.receiverPhone] ?? []).joined(separator: " "))
+        var customerPhone = sanitizeAppPhone((buffers[.customerPhone] ?? []).joined(separator: " "))
+        // Dự phòng: nếu OCR bị nhòe nhãn "Số điện thoại:" nhưng trong thẻ vẫn có SĐT di động VN rõ ràng (03/05/07/08/09...) -> tự cứu SĐT!
+        if customerPhone.isEmpty,
+           let rescued = firstMatch(pattern: #"\b0[35789]\d{8}\b"#, in: fullText),
+           rescued != receiverPhone {
+            customerPhone = rescued
+        }
         let collectAmt = parseDigitsInt((buffers[.collectAmount] ?? []).joined(separator: " "))
         let isStorePickup = normFull.contains("nhan tai sieu thi")
 
@@ -1040,17 +1065,19 @@ final class LocalBHXOCRService {
     }
 
     private func extractValueAfterColonOrPrefix(_ original: String, normRow: String, normPrefix: String) -> String {
+        // Tìm vị trí nhãn trước để tránh cắt nhầm dấu ':' của giờ (VD "09:30") nếu bị ghép đầu dòng
+        if let range = normRow.range(of: normPrefix) {
+            let dist = normRow.distance(from: normRow.startIndex, to: range.upperBound)
+            if dist <= original.count {
+                let tail = String(original.dropFirst(dist))
+                let trimmedTail = tail.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":")))
+                return trimmedTail
+            }
+        }
         if let colonIdx = original.firstIndex(of: ":") {
             let after = String(original[original.index(after: colonIdx)...])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return after
-        }
-        // Fallback nếu OCR bỏ sót dấu hai chấm
-        if let range = normRow.range(of: normPrefix) {
-            let dist = normRow.distance(from: normRow.startIndex, to: range.upperBound)
-            if dist < original.count {
-                return String(original.dropFirst(dist)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
         }
         return ""
     }

@@ -137,6 +137,43 @@ struct CaptureOrderView: View {
                 .disabled(isLoadingRecentScreenshots)
             }
 
+            if !store.pendingAppInfos.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "tray.full.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.blue)
+                        Text("Kho đệm App BHX: đang chờ ghép \(store.pendingAppInfos.count) đơn")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.blue)
+                        Spacer()
+                        Button {
+                            store.clearAllPendingAppInfos()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Xóa kho đệm App BHX")
+                    }
+                    let previewList = store.pendingAppInfos.prefix(3).map { info -> String in
+                        let name = info.customerName.isEmpty ? "Khách" : info.customerName
+                        let tail = info.customerPhoneLast4.isEmpty ? "" : " •••\(info.customerPhoneLast4)"
+                        return "\(name)\(tail)"
+                    }.joined(separator: ", ")
+                    let moreSuffix = store.pendingAppInfos.count > 3 ? " +\(store.pendingAppInfos.count - 3)" : ""
+                    Text(previewList + moreSuffix)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                }
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.blue.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
             if !store.settings.isGeminiConfigured {
                 Label("Chưa có Gemini Key (đang đọc Offline)", systemImage: "key.fill")
                     .font(.caption)
@@ -1161,8 +1198,51 @@ private struct CompactDraftOrderCard: View {
                 }
             }
 
-            if let cust = linkedCustomer, cust.hasWarning {
-                CustomerWarningBanner(customer: cust)
+            if let cust = linkedCustomer {
+                if cust.hasWarning {
+                    CustomerWarningBanner(customer: cust)
+                }
+
+                // Cảnh báo tức thì nếu khách đang nợ tiền đơn cũ (nhớ thu kèm khi giao đơn này!)
+                let oldDebts = store.unpaidOrders(for: cust)
+                if !oldDebts.isEmpty {
+                    let owedTotal = oldDebts.reduce(0) { $0 + $1.customerOwedAmount }
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.red)
+                        Text("Khách đang nợ cũ \(owedTotal.vndFormatted) (\(oldDebts.count) đơn) — nhớ thu kèm!")
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundColor(.red)
+                        Spacer()
+                    }
+                    .padding(8)
+                    .background(Color.red.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+
+                // Cảnh báo tức thì nếu đang nợ hàng / khách hẹn có hàng (nhớ mang kèm đơn này!)
+                let openCustPromises = store.openPromises(for: cust)
+                if !openCustPromises.isEmpty {
+                    let itemsText = openCustPromises.prefix(2).map { p in
+                        let tag = p.kind == .owedItem ? "Nợ" : "Hẹn"
+                        return "\(tag): \(p.itemName)"
+                    }.joined(separator: " • ")
+                    HStack(spacing: 8) {
+                        Image(systemName: "shippingbox.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.purple)
+                        Text(itemsText + (openCustPromises.count > 2 ? " (+\(openCustPromises.count - 2))" : ""))
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.purple)
+                            .lineLimit(2)
+                        Spacer()
+                    }
+                    .padding(8)
+                    .background(Color.purple.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
             }
 
             // 2. Quick 2-Row Controls: CHỈ hiện cho Hóa đơn giấy (vì ảnh App BHX không tạo đơn mới)

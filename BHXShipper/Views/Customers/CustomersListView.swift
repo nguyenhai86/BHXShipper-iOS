@@ -9,10 +9,13 @@ struct CustomersListView: View {
     @State private var onlyWithHousePhoto: Bool = false
     @State private var onlyWithGPS: Bool = false
     @State private var onlyWithBarcode: Bool = false
+    @State private var onlyMissingInfo: Bool = false
     @State private var showAddCustomer = false
     @State private var showSyncContactsConfirm = false
     @State private var isSyncingContacts = false
     @State private var quickBarcodePreview: (image: UIImage, title: String)? = nil
+    @State private var quickCameraCustomer: Customer? = nil
+    @State private var quickGPSOverwriteCustomer: Customer? = nil
 
     private var filteredCustomers: [Customer] {
         let normQuery = searchText.vietnameseNormalized
@@ -23,6 +26,7 @@ struct CustomersListView: View {
             if onlyWithHousePhoto && store.photos(for: customer).isEmpty { return false }
             if onlyWithGPS && !customer.hasCoordinates { return false }
             if onlyWithBarcode && customer.loyaltyBarcode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+            if onlyMissingInfo && !store.isCustomerMissingLocationOrPhoto(customer) { return false }
 
             if !normQuery.isEmpty {
                 if !digitsOnly.isEmpty && customer.normalizedPhone.contains(digitsOnly) {
@@ -56,11 +60,22 @@ struct CustomersListView: View {
                 // 5 compact icon-first filter chips
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        filterChip("Tất cả (\(store.customers.count))", icon: nil, color: .accentColor, isSelected: selectedSeverity == nil && !onlyWithHousePhoto && !onlyWithGPS && !onlyWithBarcode) {
+                        filterChip("Tất cả (\(store.customers.count))", icon: nil, color: .accentColor, isSelected: selectedSeverity == nil && !onlyWithHousePhoto && !onlyWithGPS && !onlyWithBarcode && !onlyMissingInfo) {
                             selectedSeverity = nil
                             onlyWithHousePhoto = false
                             onlyWithGPS = false
                             onlyWithBarcode = false
+                            onlyMissingInfo = false
+                        }
+                        let missingCount = store.customers.filter { store.isCustomerMissingLocationOrPhoto($0) }.count
+                        if missingCount > 0 {
+                            filterChip("Thiếu GPS/Ảnh (\(missingCount))", icon: "location.slash", color: .orange, isSelected: onlyMissingInfo) {
+                                onlyMissingInfo.toggle()
+                                if onlyMissingInfo {
+                                    onlyWithHousePhoto = false
+                                    onlyWithGPS = false
+                                }
+                            }
                         }
                         let barcodeCount = store.customers.filter { !$0.loyaltyBarcode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
                         filterChip(barcodeCount > 0 ? "Tích điểm (\(barcodeCount))" : "Tích điểm", icon: "barcode", color: .purple, isSelected: onlyWithBarcode) {
@@ -131,6 +146,25 @@ struct CustomersListView: View {
                                     }
                                 )
                             }
+                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                Button {
+                                    if customer.hasCoordinates {
+                                        quickGPSOverwriteCustomer = customer
+                                    } else {
+                                        captureCustomerGPS(customer)
+                                    }
+                                } label: {
+                                    Label("Lấy GPS", systemImage: "location.fill")
+                                }
+                                .tint(.blue)
+
+                                Button {
+                                    quickCameraCustomer = customer
+                                } label: {
+                                    Label("Ảnh nhà", systemImage: "camera.fill")
+                                }
+                                .tint(.teal)
+                            }
                             .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
                             .listRowBackground(Color.clear)
                         }
@@ -189,6 +223,44 @@ struct CustomersListView: View {
                 if let item = quickBarcodePreview {
                     ZoomableImageView(image: item.image, title: item.title)
                 }
+            }
+            .fullScreenCover(item: $quickCameraCustomer) { cust in
+                MultiCaptureCameraView(
+                    maxPhotos: 10,
+                    hintText: "Chạm lấy nét • Chụp liên tiếp đầu hẻm, cổng, mặt tiền nhà"
+                ) { images in
+                    _ = store.addCustomerPhotos(images, for: cust)
+                }
+            }
+            .alert(
+                "Khách đã có GPS",
+                isPresented: Binding(
+                    get: { quickGPSOverwriteCustomer != nil },
+                    set: { if !$0 { quickGPSOverwriteCustomer = nil } }
+                )
+            ) {
+                Button("Cập nhật vị trí mới") {
+                    if let target = quickGPSOverwriteCustomer {
+                        quickGPSOverwriteCustomer = nil
+                        captureCustomerGPS(target)
+                    }
+                }
+                Button("Giữ GPS cũ", role: .cancel) {
+                    quickGPSOverwriteCustomer = nil
+                }
+            } message: {
+                Text("Cập nhật lại tọa độ nhà khách bằng vị trí hiện tại của bạn?")
+            }
+        }
+    }
+
+    private func captureCustomerGPS(_ customer: Customer) {
+        Task {
+            do {
+                let coord = try await LocationService.shared.requestCurrentLocation()
+                store.updateCustomerGPS(customer, latitude: coord.latitude, longitude: coord.longitude)
+            } catch {
+                store.showToast(error.localizedDescription)
             }
         }
     }

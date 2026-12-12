@@ -22,6 +22,10 @@ struct DashboardView: View {
         store.orders(on: selectedDate)
     }
 
+    private var collageEligibleDayOrders: [Order] {
+        dayOrders.filter { $0.status != .cancelled }
+    }
+
     private var dayBatches: [HandoverBatch] {
         store.batches(on: selectedDate)
     }
@@ -46,12 +50,22 @@ struct DashboardView: View {
         dayOrders.filter { $0.status == .handedOver }.reduce(0) { $0 + $1.collectAmount }
     }
 
+    private var activeDayOrders: [Order] {
+        dayOrders.filter { $0.status != .cancelled }
+    }
+
+    private var cancelledDayCount: Int {
+        dayOrders.filter { $0.status == .cancelled }.count
+    }
+
     private var bankTransferCount: Int {
-        dayOrders.filter { $0.status == .paidOnline }.count
+        activeDayOrders.filter {
+            $0.status == .paidOnline || ($0.paymentMethod == .bankTransferStore && $0.collectAmount == 0)
+        }.count
     }
 
     private var storePickupCount: Int {
-        dayOrders.filter { $0.orderType == .storePickup }.count
+        activeDayOrders.filter { $0.orderType == .storePickup }.count
     }
 
     private var cashierBreakdown: [CashierBreakdownItem] {
@@ -106,6 +120,9 @@ struct DashboardView: View {
                     onOpenDebts: {
                         showUnpaidDebtSheet = true
                     },
+                    onOpenPromises: {
+                        showPromisesSheet = true
+                    },
                     onHandoverAll: {
                         handoverAllPending = true
                         showHandoverSheet = true
@@ -121,7 +138,7 @@ struct DashboardView: View {
             }
             .sheet(isPresented: $showDailyCollageSheet) {
                 ReceiptCollageSheet(
-                    orders: dayOrders,
+                    orders: collageEligibleDayOrders,
                     title: "GHÉP ẢNH \(selectedDate.shortDateVN)",
                     allowScopeFilter: true
                 )
@@ -342,15 +359,16 @@ struct DashboardView: View {
                 Button {
                     showDailyCollageSheet = true
                 } label: {
-                    Label("\(dayOrders.count)", systemImage: "photo.stack")
+                    Label("\(collageEligibleDayOrders.count)", systemImage: "photo.stack")
                         .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
                         .frame(width: 84)
                         .padding(.vertical, 9)
                         .background(Color.white.opacity(0.22))
                         .foregroundColor(.white)
                         .cornerRadius(10)
                 }
-                .disabled(dayOrders.isEmpty)
+                .disabled(collageEligibleDayOrders.isEmpty)
                 .accessibilityLabel("Ghép ảnh tổng hợp")
             }
         }
@@ -485,7 +503,12 @@ struct DashboardView: View {
 
     private var compactStatsStrip: some View {
         HStack(spacing: 0) {
-            metricCell(icon: "doc.text.fill", label: "Đơn", value: "\(dayOrders.count)", color: .primary)
+            metricCell(
+                icon: "doc.text.fill",
+                label: cancelledDayCount > 0 ? "Đơn (\(cancelledDayCount) hủy)" : "Đơn",
+                value: "\(activeDayOrders.count)",
+                color: .primary
+            )
             Divider().frame(height: 28)
             metricCell(icon: "checkmark.seal.fill", label: "Đã nộp", value: compactVND(handedOverToday), color: .green)
             Divider().frame(height: 28)

@@ -6,10 +6,18 @@ struct CashReconciliationSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var onOpenDebts: () -> Void
+    var onOpenPromises: () -> Void = {}
     var onHandoverAll: () -> Void
+
+    @State private var showUnlinkedOrders: Bool = false
+    @State private var pickerTargetOrder: Order? = nil
 
     private var rec: ShiftCashReconciliation {
         store.shiftCashReconciliation
+    }
+
+    private var checklist: ShiftClosingChecklist {
+        store.shiftClosingChecklist
     }
 
     var body: some View {
@@ -129,7 +137,136 @@ struct CashReconciliationSheet: View {
                         .buttonStyle(.plain)
                     }
 
-                    // 4. Nút nộp hết 1 chạm
+                    // 4. Checklist Chốt ca cuối ngày (chỉ hiện mục còn tồn đọng)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Chốt ca cuối ngày")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if checklist.isAllClear && rec.pendingOrderCount == 0 {
+                                Label("Sạch ca", systemImage: "checkmark.circle.fill")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(.green)
+                            }
+                        }
+
+                        if checklist.isAllClear && rec.pendingOrderCount == 0 {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark.seal.fill")
+                                    .foregroundColor(.green)
+                                Text("Đã chốt đủ tiền, gắn đủ khách và không còn hẹn/nợ tồn.")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(.systemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        } else {
+                            VStack(spacing: 0) {
+                                if !checklist.priorDaysPendingOrders.isEmpty {
+                                    Button {
+                                        dismiss()
+                                        onHandoverAll()
+                                    } label: {
+                                        checklistRow(
+                                            icon: "clock.badge.exclamationmark",
+                                            color: .orange,
+                                            title: "Đơn tồn từ ngày trước",
+                                            detail: "\(checklist.priorDaysPendingOrders.count) đơn • \(checklist.priorDaysPendingAmount.vndFormatted)"
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                if !checklist.todayUnlinkedOrders.isEmpty {
+                                    if !checklist.priorDaysPendingOrders.isEmpty {
+                                        Divider().padding(.leading, 46)
+                                    }
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            showUnlinkedOrders.toggle()
+                                        }
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "person.fill.questionmark")
+                                                .font(.subheadline)
+                                                .foregroundColor(.blue)
+                                                .frame(width: 28, height: 28)
+                                                .background(Color.blue.opacity(0.12))
+                                                .clipShape(Circle())
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text("Đơn hôm nay chưa gắn khách")
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundColor(.primary)
+                                                Text("\(checklist.todayUnlinkedOrders.count) đơn — chạm để gán ngay")
+                                                    .font(.caption2)
+                                                    .foregroundColor(.secondary)
+                                            }
+                                            Spacer()
+                                            Image(systemName: showUnlinkedOrders ? "chevron.up" : "chevron.down")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(.secondary)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if showUnlinkedOrders {
+                                        ForEach(checklist.todayUnlinkedOrders) { ord in
+                                            Divider().padding(.leading, 46)
+                                            HStack(spacing: 8) {
+                                                VStack(alignment: .leading, spacing: 1) {
+                                                    let title = ord.customerNameHint.isEmpty ? "Đơn •••\(ord.invoiceCode.suffix(6))" : ord.customerNameHint
+                                                    Text(title)
+                                                        .font(.caption.weight(.bold))
+                                                        .lineLimit(1)
+                                                    Text("•••\(ord.invoiceCode.suffix(6)) • \(ord.collectAmount.vndFormatted)")
+                                                        .font(.caption2.monospacedDigit())
+                                                        .foregroundColor(.secondary)
+                                                }
+                                                Spacer()
+                                                Button("Gán khách") {
+                                                    pickerTargetOrder = ord
+                                                }
+                                                .font(.caption2.weight(.bold))
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.mini)
+                                            }
+                                            .padding(.leading, 46)
+                                            .padding(.trailing, 12)
+                                            .padding(.vertical, 7)
+                                            .background(Color(.tertiarySystemGroupedBackground).opacity(0.5))
+                                        }
+                                    }
+                                }
+
+                                if checklist.openPromisesCount > 0 {
+                                    if !checklist.priorDaysPendingOrders.isEmpty || !checklist.todayUnlinkedOrders.isEmpty {
+                                        Divider().padding(.leading, 46)
+                                    }
+                                    Button {
+                                        dismiss()
+                                        onOpenPromises()
+                                    } label: {
+                                        checklistRow(
+                                            icon: "shippingbox.fill",
+                                            color: .purple,
+                                            title: "Hẹn / Nợ hàng đang mở",
+                                            detail: "\(checklist.openPromisesCount) mục (\(checklist.openOwedItemsCount) nợ hàng)"
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .background(Color(.systemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                    }
+
+                    // 5. Nút nộp hết 1 chạm
                     if rec.pendingOrderCount > 0 {
                         Button {
                             dismiss()
@@ -159,7 +296,42 @@ struct CashReconciliationSheet: View {
                     }
                 }
             }
+            .sheet(item: $pickerTargetOrder) { ord in
+                OrderCustomerPickerSheet(
+                    order: ord,
+                    selectedCustomerId: ord.customerId,
+                    onSelect: { cust in
+                        store.assignCustomer(cust, to: ord)
+                    }
+                )
+            }
         }
+    }
+
+    private func checklistRow(icon: String, color: Color, title: String, detail: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.subheadline)
+                .foregroundColor(color)
+                .frame(width: 28, height: 28)
+                .background(color.opacity(0.12))
+                .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                Text(detail)
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 
     private func reconcileRow(
@@ -347,7 +519,42 @@ struct PeriodAnalyticsSheet: View {
                     }
                 }
             }
+            .sheet(item: $pickerTargetOrder) { ord in
+                OrderCustomerPickerSheet(
+                    order: ord,
+                    selectedCustomerId: ord.customerId,
+                    onSelect: { cust in
+                        store.assignCustomer(cust, to: ord)
+                    }
+                )
+            }
         }
+    }
+
+    private func checklistRow(icon: String, color: Color, title: String, detail: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.subheadline)
+                .foregroundColor(color)
+                .frame(width: 28, height: 28)
+                .background(color.opacity(0.12))
+                .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                Text(detail)
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 
     private func kpiTile(title: String, value: String, sub: String, icon: String, color: Color) -> some View {

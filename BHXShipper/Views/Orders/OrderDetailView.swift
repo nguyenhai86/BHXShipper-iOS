@@ -22,6 +22,16 @@ struct OrderDetailView: View {
     @State private var isDownloadingCloud = false
     @State private var photoSaver = PhotoAlbumSaver()
 
+    // Chụp ảnh nhà liên tiếp & Lấy GPS 1 chạm ngay trong Chi tiết đơn
+    private enum PendingCustomerQuickAction {
+        case gps
+        case housePhotos
+    }
+    @State private var isCapturingGPS = false
+    @State private var gpsOverwriteConfirmCustomer: Customer? = nil
+    @State private var houseCameraCustomer: Customer? = nil
+    @State private var pendingQuickAction: PendingCustomerQuickAction? = nil
+
     private var order: Order? {
         store.orders.first { $0.id == orderId }
     }
@@ -122,6 +132,19 @@ struct OrderDetailView: View {
                             .foregroundColor(.white)
                             .cornerRadius(12)
                     }
+                } else if order.status == .cancelled {
+                    Button {
+                        store.restoreCancelledOrder(order)
+                    } label: {
+                        Label("Khôi phục đơn đã hủy", systemImage: "arrow.uturn.backward.circle.fill")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color.accentColor)
+                            .foregroundColor(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
                 } else if order.orderType == .storePickup && order.status == .recordedOnly {
                     Button {
                         var updated = order
@@ -433,6 +456,50 @@ struct OrderDetailView: View {
                         }
                     }
 
+                    // Thanh 1 chạm Lấy GPS & Chụp ảnh nhà liên tiếp ngay trong Chi tiết đơn!
+                    let housePhotoCount = linkedCustomer.map { store.photos(for: $0).count } ?? 0
+                    let hasGPS = linkedCustomer?.hasCoordinates ?? false
+                    Divider()
+                    HStack(spacing: 8) {
+                        Button {
+                            triggerQuickGPS(for: order, linkedCustomer: linkedCustomer)
+                        } label: {
+                            HStack(spacing: 5) {
+                                if isCapturingGPS {
+                                    ProgressView().scaleEffect(0.75)
+                                } else {
+                                    Image(systemName: hasGPS ? "location.fill" : "location.circle.fill")
+                                }
+                                Text(hasGPS ? "Cập nhật GPS" : "Lấy GPS")
+                                    .font(.caption.weight(.bold))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(hasGPS ? Color.green.opacity(0.12) : Color.blue.opacity(0.14))
+                            .foregroundColor(hasGPS ? .green : .blue)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isCapturingGPS)
+
+                        Button {
+                            triggerQuickHouseCamera(for: order, linkedCustomer: linkedCustomer)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "camera.fill")
+                                Text(housePhotoCount > 0 ? "Ảnh nhà (\(housePhotoCount))" : "Chụp nhà")
+                                    .font(.caption.weight(.bold))
+                                    .monospacedDigit()
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(housePhotoCount > 0 ? Color.teal.opacity(0.12) : Color.accentColor.opacity(0.14))
+                            .foregroundColor(housePhotoCount > 0 ? .teal : .accentColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     if let cust = linkedCustomer, !cust.loyaltyBarcode.isEmpty,
                        let barcodeImg = BarcodeService.shared.generateBarcodeImage(code: cust.loyaltyBarcode, format: cust.loyaltyBarcodeFormat) {
                         Divider()
@@ -485,6 +552,12 @@ struct OrderDetailView: View {
                         } label: {
                             Label("Hủy đơn", systemImage: "xmark.octagon")
                         }
+                    } else {
+                        Button {
+                            store.restoreCancelledOrder(order)
+                        } label: {
+                            Label("Khôi phục đơn", systemImage: "arrow.uturn.backward.circle")
+                        }
                     }
 
                     Divider()
@@ -525,11 +598,47 @@ struct OrderDetailView: View {
                 selectedCustomerId: linkedCustomer?.id,
                 onSelect: { selectedCust in
                     store.assignCustomer(selectedCust, to: order)
+                    if let action = pendingQuickAction {
+                        pendingQuickAction = nil
+                        switch action {
+                        case .gps:
+                            requestOrConfirmGPS(for: selectedCust)
+                        case .housePhotos:
+                            houseCameraCustomer = selectedCust
+                        }
+                    }
                 },
                 onUnassign: linkedCustomer != nil ? {
                     store.assignCustomer(nil, to: order)
                 } : nil
             )
+        }
+        .fullScreenCover(item: $houseCameraCustomer) { targetCust in
+            MultiCaptureCameraView(
+                maxPhotos: 10,
+                hintText: "Chạm lấy nét • Chụp liên tiếp đầu hẻm, cổng, mặt tiền nhà"
+            ) { images in
+                _ = store.addCustomerPhotos(images, for: targetCust)
+            }
+        }
+        .alert(
+            "Khách đã có GPS",
+            isPresented: Binding(
+                get: { gpsOverwriteConfirmCustomer != nil },
+                set: { if !$0 { gpsOverwriteConfirmCustomer = nil } }
+            )
+        ) {
+            Button("Cập nhật vị trí mới") {
+                if let target = gpsOverwriteConfirmCustomer {
+                    gpsOverwriteConfirmCustomer = nil
+                    performGPSCapture(for: target)
+                }
+            }
+            Button("Giữ GPS cũ", role: .cancel) {
+                gpsOverwriteConfirmCustomer = nil
+            }
+        } message: {
+            Text("Cập nhật lại tọa độ nhà khách bằng vị trí hiện tại của bạn?")
         }
         .alert("Hủy đơn", isPresented: $showCancelAlert) {
             TextField("Lý do", text: $cancelReason)
@@ -545,6 +654,45 @@ struct OrderDetailView: View {
                 dismiss()
             }
             Button("Hủy", role: .cancel) {}
+        }
+    }
+
+    private func triggerQuickGPS(for order: Order, linkedCustomer: Customer?) {
+        if let target = linkedCustomer ?? store.resolveOrCreateCustomer(for: order) {
+            requestOrConfirmGPS(for: target)
+        } else {
+            pendingQuickAction = .gps
+            showCustomerPickerSheet = true
+        }
+    }
+
+    private func triggerQuickHouseCamera(for order: Order, linkedCustomer: Customer?) {
+        if let target = linkedCustomer ?? store.resolveOrCreateCustomer(for: order) {
+            houseCameraCustomer = target
+        } else {
+            pendingQuickAction = .housePhotos
+            showCustomerPickerSheet = true
+        }
+    }
+
+    private func requestOrConfirmGPS(for customer: Customer) {
+        if customer.hasCoordinates {
+            gpsOverwriteConfirmCustomer = customer
+        } else {
+            performGPSCapture(for: customer)
+        }
+    }
+
+    private func performGPSCapture(for customer: Customer) {
+        isCapturingGPS = true
+        Task {
+            defer { isCapturingGPS = false }
+            do {
+                let coord = try await LocationService.shared.requestCurrentLocation()
+                store.updateCustomerGPS(customer, latitude: coord.latitude, longitude: coord.longitude)
+            } catch {
+                store.showToast(error.localizedDescription)
+            }
         }
     }
 

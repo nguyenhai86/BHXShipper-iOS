@@ -140,6 +140,24 @@ struct PeriodAnalyticsSummary {
     let cashierBreakdowns: [CashierBreakdownItem]
 }
 
+/// Checklist Chốt ca cuối ngày (chỉ hiện các mục còn tồn đọng)
+struct ShiftClosingChecklist {
+    let priorDaysPendingOrders: [Order]
+    let todayUnlinkedOrders: [Order]
+    let openPromisesCount: Int
+    let openOwedItemsCount: Int
+    let unpaidDebtCount: Int
+    let totalOwedAmount: Int
+
+    var priorDaysPendingAmount: Int {
+        priorDaysPendingOrders.reduce(0) { $0 + $1.collectAmount }
+    }
+
+    var isAllClear: Bool {
+        priorDaysPendingOrders.isEmpty && todayUnlinkedOrders.isEmpty && openPromisesCount == 0 && unpaidDebtCount == 0
+    }
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     // 6 bảng chuẩn hóa V4.0
@@ -158,7 +176,7 @@ final class AppStore: ObservableObject {
     @Published var toastMessage: String? = nil
 
     /// Bộ đệm 48h lưu thông tin từ ảnh App BHX khi người dùng gửi ảnh App TRƯỚC hóa đơn giấy (không tạo đơn)
-    private var pendingAppInfos: [PendingAppDeliveryInfo] = []
+    @Published var pendingAppInfos: [PendingAppDeliveryInfo] = []
     private let pendingAppInfoStorageKey = "bhx_pending_app_delivery_infos_v1"
 
     init() {
@@ -500,6 +518,95 @@ final class AppStore: ObservableObject {
         return photo
     }
 
+    /// Lưu liên tiếp 1–10 ảnh nhà khách trong 1 đợt chụp (nén gọn 1200px, đồng bộ thứ tự & chỉ reload 1 lần)
+    @discardableResult
+    func addCustomerPhotos(_ images: [UIImage], for customer: Customer) -> Int {
+        guard !images.isEmpty else { return 0 }
+        let cleanPhone = customer.normalizedPhone
+        var nextOrder = (photos(for: customer).map { $0.sortOrder }.max() ?? -1) + 1
+        var saved = 0
+
+        for image in images {
+            guard let relPath = ImageStorageService.shared.saveImage(
+                image,
+                folder: .housePhotos,
+                fileName: "house_\(customer.id.prefix(8))_\(UUID().uuidString.prefix(6))",
+                maxDimension: 1200,
+                quality: 0.68
+            ) else { continue }
+
+            let photo = CustomerPhoto(
+                id: UUID().uuidString,
+                customerId: customer.id,
+                customerPhone: cleanPhone.isEmpty ? nil : cleanPhone,
+                localPath: relPath,
+                cloudUrl: nil,
+                sortOrder: nextOrder,
+                syncStatus: .pending,
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+            DatabaseManager.shared.upsertCustomerPhoto(photo)
+            nextOrder += 1
+            saved += 1
+        }
+
+        if saved > 0 {
+            reloadAll()
+            let label = customer.name.isEmpty ? "khách" : customer.name
+            showToast("Đã lưu \(saved) ảnh nhà \(label)")
+        }
+        return saved
+    }
+
+    /// Cập nhật nhanh tọa độ GPS 1 chạm (giữ nguyên địa chỉ chữ, cập nhật link Google Maps & đánh dấu chờ đồng bộ Cloud)
+    func updateCustomerGPS(_ customer: Customer, latitude: Double, longitude: Double) {
+        var updated = customer
+        updated.latitude = latitude
+        updated.longitude = longitude
+        updated.mapUrl = String(format: "https://www.google.com/maps?q=%.6f,%.6f", latitude, longitude)
+        saveCustomer(updated)
+        let label = updated.name.isEmpty ? "khách" : updated.name
+        showToast("Đã lưu GPS nhà \(label)")
+    }
+
+    /// Tìm hoặc tự tạo hồ sơ khách hàng từ đơn hàng khi cần lưu GPS / chụp ảnh nhà 1 chạm
+    func resolveOrCreateCustomer(for order: Order) -> Customer? {
+        if let existing = customer(forOrder: order) {
+            return existing
+        }
+        let cleanPhone = order.customerPhoneHint.normalizedVNPhone
+        guard cleanPhone.count >= 9 else { return nil }
+        if let linked = upsertCustomerFromOrderInfo(
+            name: order.customerNameHint,
+            phone: cleanPhone,
+            address: order.deliveryAddress
+        ) {
+            var updatedOrder = order
+            updatedOrder.customerId = linked.customer.id
+            updatedOrder.customerPhone = linked.customer.normalizedPhone.isEmpty ? nil : linked.customer.normalizedPhone
+            saveOrder(updatedOrder)
+            return customer(forId: linked.customer.id) ?? linked.customer
+        }
+        return nil
+    }
+
+    /// Khách hàng còn thiếu tọa độ GPS hoặc chưa có ảnh nhà
+    func isCustomerMissingLocationOrPhoto(_ customer: Customer) -> Bool {
+        !customer.hasCoordinates || photos(for: customer).isEmpty
+    }
+
+    /// Các đơn khách đang nợ tiền (dùng cho cảnh báo tức thì khi chụp đơn mới)
+    func unpaidOrders(for customer: Customer) -> [Order] {
+        let custOrders = orders(for: customer)
+        return custOrders.filter { $0.isCustomerOwing }
+    }
+
+    /// Các mục Hẹn hàng / Nợ hàng đang mở của 1 khách hàng
+    func openPromises(for customer: Customer) -> [CustomerPromise] {
+        promises(for: customer).filter { $0.isOpen }
+    }
+
     func deleteCustomerPhoto(_ photo: CustomerPhoto) {
         if let path = photo.localPath {
             ImageStorageService.shared.deleteImage(relativePath: path)
@@ -644,6 +751,27 @@ final class AppStore: ObservableObject {
             unpaidInsidePendingCount: unpaidPending.count,
             advancedForHandedOverDebts: advancedHandedOver.reduce(0) { $0 + $1.customerOwedAmount },
             advancedDebtsCount: advancedHandedOver.count
+        )
+    }
+
+    /// Checklist Chốt ca cuối ngày: rà đơn tồn ngày trước, đơn hôm nay chưa gắn khách & hẹn/nợ hàng
+    var shiftClosingChecklist: ShiftClosingChecklist {
+        let cal = Calendar.current
+        let today = Date()
+        let priorPending = orders.filter { $0.needsCashHandover && !cal.isDateInToday($0.deliveryTime) }
+        let todayUnlinked = orders.filter {
+            cal.isDate($0.deliveryTime, inSameDayAs: today) &&
+            $0.status != .cancelled &&
+            $0.customerId == nil &&
+            ($0.customerPhone ?? "").isEmpty
+        }
+        return ShiftClosingChecklist(
+            priorDaysPendingOrders: priorPending,
+            todayUnlinkedOrders: todayUnlinked,
+            openPromisesCount: openPromises.count,
+            openOwedItemsCount: openOwedItemPromises.count,
+            unpaidDebtCount: unpaidCustomerOrders.count,
+            totalOwedAmount: totalCustomerOwedAmount
         )
     }
 
@@ -820,6 +948,17 @@ final class AppStore: ObservableObject {
         guard let id = id, !id.isEmpty else { return }
         pendingAppInfos.removeAll { $0.id == id }
         persistPendingAppInfos()
+    }
+
+    func removePendingAppInfo(id: String) {
+        pendingAppInfos.removeAll { $0.id == id }
+        persistPendingAppInfos()
+    }
+
+    func clearAllPendingAppInfos() {
+        pendingAppInfos.removeAll()
+        persistPendingAppInfos()
+        showToast("Đã xóa kho đệm App BHX")
     }
 
     // MARK: - Pending Sync Count & Cloud Cleanup (6 bảng)
@@ -1623,6 +1762,23 @@ final class AppStore: ObservableObject {
         reloadAll()
     }
 
+    /// Khôi phục đơn lỡ bấm Hủy về trạng thái chuẩn theo loại đơn & số tiền
+    func restoreCancelledOrder(_ order: Order) {
+        guard order.status == .cancelled else { return }
+        var updated = order
+        let restoredStatus = Order.defaultStatus(
+            orderType: updated.orderType,
+            paymentMethod: updated.paymentMethod,
+            collectAmount: updated.collectAmount
+        )
+        updated.status = restoredStatus
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertOrder(updated)
+        reloadAll()
+        showToast("Đã khôi phục đơn → \(restoredStatus.displayName)")
+    }
+
     // MARK: - 2-Way Auto-Match & Merge Engine (Bill giấy <-> Ảnh chụp màn hình App BHX)
 
     func buildReviewDrafts(
@@ -1892,6 +2048,8 @@ final class AppStore: ObservableObject {
 
     func mergeDraftsWithinBatch(_ incoming: [DraftScannedOrder]) -> [DraftScannedOrder] {
         var result: [DraftScannedOrder] = []
+        // Lưu lại các thẻ App BHX đã từng ghép trong cùng đợt để nếu 1 khách có 2 bill giấy cùng chuyến -> bill thứ 2 vẫn được gán đủ SĐT & địa chỉ!
+        var usedAppCardsByLast4: [String: [DraftScannedOrder]] = [:]
 
         for draft in incoming {
             let draftOV = draft.invoiceCode.normalizedOVCode
@@ -1932,13 +2090,21 @@ final class AppStore: ObservableObject {
                     last4Candidates.append(idx)
                 }
                 ambiguousLast4Count = last4Candidates.count
-                matchedIndex = last4Candidates.first
+                // Ưu tiên ứng viên khớp cả tên (VD: "A/C Nha" khớp "Chị NGUYEN THI CAM NHA") trước khi fallback phần tử đầu
+                let nameMatched = last4Candidates.filter { idx in
+                    customerNamesMatch(result[idx].customerNameHint, draft.customerNameHint, allowOneCharTypo: true)
+                }
+                matchedIndex = nameMatched.first ?? last4Candidates.first
             }
 
             if let matchIdx = matchedIndex {
                 var merged = result[matchIdx]
                 let receiptPart = (merged.sourceType == .receiptPhoto) ? merged : draft
                 let appPart = (merged.sourceType == .appScreenshot) ? merged : draft
+
+                if appPart.customerPhoneLast4.count == 4 {
+                    usedAppCardsByLast4[appPart.customerPhoneLast4, default: []].append(appPart)
+                }
 
                 merged.sourceType = .receiptPhoto
                 merged.croppedImage = receiptPart.croppedImage
@@ -1997,7 +2163,26 @@ final class AppStore: ObservableObject {
                 result[matchIdx] = merged
             } else {
                 var unmatched = draft
-                if conflictingOVFound {
+                // Nghiệp vụ khách đặt 2 bill cùng chuyến với 1 ảnh App BHX: tự chia sẻ SĐT, tên đầy đủ & địa chỉ sang bill thứ 2!
+                if unmatched.sourceType == .receiptPhoto,
+                   unmatched.customerPhoneHint.count < 9,
+                   draftLast4.count == 4,
+                   let reusableApps = usedAppCardsByLast4[draftLast4],
+                   let sameCustomerApp = reusableApps.first(where: {
+                       customerNamesMatch($0.customerNameHint, unmatched.customerNameHint, allowOneCharTypo: true)
+                   }) {
+                    if !sameCustomerApp.customerNameHint.isEmpty { unmatched.customerNameHint = sameCustomerApp.customerNameHint }
+                    if !sameCustomerApp.customerPhoneHint.isEmpty { unmatched.customerPhoneHint = sameCustomerApp.customerPhoneHint }
+                    if unmatched.deliveryAddress.isEmpty && !sameCustomerApp.deliveryAddress.isEmpty {
+                        unmatched.deliveryAddress = sameCustomerApp.deliveryAddress
+                    }
+                    if unmatched.matchedCustomerId == nil {
+                        unmatched.matchedCustomerId = sameCustomerApp.matchedCustomerId
+                    }
+                    if unmatched.matchReason == nil {
+                        unmatched.matchReason = "Cùng khách •••\(draftLast4) (\(sameCustomerApp.customerNameHint))"
+                    }
+                } else if conflictingOVFound && unmatched.sourceType == .appScreenshot {
                     unmatched.exceptionWarning = "Trùng •••\(draftLast4) nhưng khác Mã OV"
                 }
                 result.append(unmatched)
@@ -2064,9 +2249,7 @@ final class AppStore: ObservableObject {
                 if collectAmount > 0 && order.collectAmount > 0 && abs(order.collectAmount - collectAmount) <= 1000 {
                     return true
                 }
-                let n1 = order.customerNameHint.vietnameseNormalized
-                let n2 = customerName.vietnameseNormalized
-                if !n1.isEmpty && !n2.isEmpty && (n1.contains(n2) || n2.contains(n1)) {
+                if customerNamesMatch(order.customerNameHint, customerName, allowOneCharTypo: true) {
                     return true
                 }
                 return false

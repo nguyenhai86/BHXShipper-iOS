@@ -17,9 +17,10 @@ final class ReceiptCollageService {
         cashierName: String? = nil,
         prefetchedCloudImages: [String: UIImage] = [:]
     ) -> UIImage? {
-        guard !orders.isEmpty else { return nil }
+        let activeOrders = orders.filter { $0.status != .cancelled }
+        guard !activeOrders.isEmpty else { return nil }
 
-        let sorted = orders.sorted { $0.deliveryTime < $1.deliveryTime }
+        let sorted = activeOrders.sorted { $0.deliveryTime < $1.deliveryTime }
         let count = sorted.count
 
         let columns: Int
