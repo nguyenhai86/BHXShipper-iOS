@@ -519,42 +519,7 @@ struct PeriodAnalyticsSheet: View {
                     }
                 }
             }
-            .sheet(item: $pickerTargetOrder) { ord in
-                OrderCustomerPickerSheet(
-                    order: ord,
-                    selectedCustomerId: ord.customerId,
-                    onSelect: { cust in
-                        store.assignCustomer(cust, to: ord)
-                    }
-                )
-            }
         }
-    }
-
-    private func checklistRow(icon: String, color: Color, title: String, detail: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.subheadline)
-                .foregroundColor(color)
-                .frame(width: 28, height: 28)
-                .background(color.opacity(0.12))
-                .clipShape(Circle())
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.primary)
-                Text(detail)
-                    .font(.caption2)
-                    .monospacedDigit()
-                    .foregroundColor(.secondary)
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(.secondary)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
     }
 
     private func kpiTile(title: String, value: String, sub: String, icon: String, color: Color) -> some View {
