@@ -5,7 +5,7 @@ import Contacts
 /// - Toàn bộ khách BHX được gom gọn vào 1 Danh sách / Nhóm riêng tên **"Bách Hóa Xanh"** trong Danh bạ iPhone (không làm lộn xộn danh bạ cá nhân)
 /// - Tự chọn đúng Container hỗ trợ Group (ưu tiên iCloud -> On My iPhone) để 100% tạo được nhóm **"Bách Hóa Xanh"**
 /// - Tự động Thêm / Sửa / Xóa liên hệ trong nhóm; bảo vệ tuyệt đối liên hệ cá nhân sẵn có
-final class PhoneContactsSyncService {
+final class PhoneContactsSyncService: @unchecked Sendable {
     static let shared = PhoneContactsSyncService()
 
     private let contactStore = CNContactStore()

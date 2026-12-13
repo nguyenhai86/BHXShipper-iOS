@@ -457,9 +457,11 @@ final class LocalBHXOCRService {
 
         // Nếu ảnh chụp 2+ tờ bill giấy có >= 2 mã QR nhưng chữ in OV bị mờ khiến Vision đọc sót 1 mã OV -> tách cụm theo tọa độ các mã QR!
         if qrCodes.count >= 2 && ovAnchors.count < qrCodes.count {
-            let xs = qrCodes.map { $0.box.midX }
-            let ys = qrCodes.map { $0.box.midY }
-            let horizontalLayout = ((xs.max() ?? 0) - (xs.min() ?? 0)) >= ((ys.max() ?? 0) - (ys.min() ?? 0))
+            let xs: [CGFloat] = qrCodes.map { $0.box.midX }
+            let ys: [CGFloat] = qrCodes.map { $0.box.midY }
+            let xSpan: CGFloat = (xs.max() ?? 0) - (xs.min() ?? 0)
+            let ySpan: CGFloat = (ys.max() ?? 0) - (ys.min() ?? 0)
+            let horizontalLayout = xSpan >= ySpan
             let sortedQRs = qrCodes.sorted { a, b in
                 horizontalLayout ? (a.box.midX < b.box.midX) : (a.box.midY > b.box.midY)
             }
