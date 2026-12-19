@@ -8,12 +8,13 @@ struct SyncSummary {
     var syncedBatches: Int = 0
     var syncedOrders: Int = 0
     var syncedPromises: Int = 0
+    var syncedInterests: Int = 0
     var deletedRecords: Int = 0
     var failedCount: Int = 0
     var errorMessage: String? = nil
 
     var totalSynced: Int {
-        syncedCashiers + syncedCustomers + syncedCustomerPhotos + syncedBatches + syncedOrders + syncedPromises + deletedRecords
+        syncedCashiers + syncedCustomers + syncedCustomerPhotos + syncedBatches + syncedOrders + syncedPromises + syncedInterests + deletedRecords
     }
 }
 
@@ -24,11 +25,12 @@ struct PullSummary {
     var restoredBatches: Int = 0
     var restoredOrders: Int = 0
     var restoredPromises: Int = 0
+    var restoredInterests: Int = 0
     var skippedLocalNewer: Int = 0
     var errorMessage: String? = nil
 
     var totalRestored: Int {
-        restoredCashiers + restoredCustomers + restoredCustomerPhotos + restoredBatches + restoredOrders + restoredPromises
+        restoredCashiers + restoredCustomers + restoredCustomerPhotos + restoredBatches + restoredOrders + restoredPromises + restoredInterests
     }
 }
 
@@ -78,7 +80,7 @@ final class SupabaseSyncService {
         let apiKey = settings.supabaseAnonKey.components(separatedBy: .whitespacesAndNewlines).joined()
 
         // BƯỚC 1: Xóa bản ghi trên Cloud theo thứ tự CON -> CHA (tránh vi phạm FK!)
-        let deleteOrder = ["customer_promises", "orders", "handover_batches", "customer_photos", "customers", "cashiers"]
+        let deleteOrder = ["customer_interests", "customer_promises", "orders", "handover_batches", "customer_photos", "customers", "cashiers"]
         let pendingDeletes = DatabaseManager.shared.fetchPendingDeletions()
             .sorted { a, b in
                 let ia = deleteOrder.firstIndex(of: a.tableName) ?? 0
@@ -294,6 +296,34 @@ final class SupabaseSyncService {
             }
         }
 
+        // BƯỚC 8: Đẩy `customer_interests` (Khách tiềm năng / Chào hàng — FK11 customer_id, FK12 customer_phone)
+        for var interest in DatabaseManager.shared.fetchPendingSyncCustomerInterests() {
+            do {
+                do {
+                    try await upsertCustomerInterestRow(interest, baseURL: baseURL, apiKey: apiKey)
+                } catch {
+                    if isForeignKeyViolation(error) {
+                        if let custId = interest.customerId, let cust = allLocalCustomersById[custId] {
+                            try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
+                        } else if let fkPhone = interest.customerPhone?.normalizedVNPhone, let cust = allLocalCustomersByPhone[fkPhone] {
+                            try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
+                        }
+                        try await upsertCustomerInterestRow(interest, baseURL: baseURL, apiKey: apiKey)
+                    } else {
+                        throw error
+                    }
+                }
+                interest.syncStatus = .synced
+                DatabaseManager.shared.upsertCustomerInterest(interest)
+                summary.syncedInterests += 1
+            } catch {
+                interest.syncStatus = .failed
+                DatabaseManager.shared.upsertCustomerInterest(interest)
+                summary.failedCount += 1
+                summary.errorMessage = error.localizedDescription
+            }
+        }
+
         return summary
     }
 
@@ -433,6 +463,19 @@ final class SupabaseSyncService {
                 }
                 DatabaseManager.shared.upsertCustomerPromise(remote)
                 summary.restoredPromises += 1
+            }
+
+            // 7. Customer Interests (Khách tiềm năng / Chào hàng)
+            let remoteInterests = try await fetchAllRows(table: "customer_interests", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
+            let localInterests = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCustomerInterests().map { ($0.id, $0) })
+            for row in remoteInterests {
+                guard let remote = parseRemoteCustomerInterest(row) else { continue }
+                if let local = localInterests[remote.id], local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
+                    summary.skippedLocalNewer += 1
+                    continue
+                }
+                DatabaseManager.shared.upsertCustomerInterest(remote)
+                summary.restoredInterests += 1
             }
         } catch {
             summary.errorMessage = error.localizedDescription
@@ -576,6 +619,25 @@ final class SupabaseSyncService {
             "completed_at": jsonNullable(p.completedAt?.iso8601String),
             "created_at": p.createdAt.iso8601String,
             "updated_at": p.updatedAt.iso8601String
+        ]
+        try await postUpsert(url: url, payload: payload, apiKey: apiKey)
+    }
+
+    private func upsertCustomerInterestRow(_ item: CustomerInterest, baseURL: String, apiKey: String) async throws {
+        guard let url = URL(string: "\(baseURL)/rest/v1/customer_interests?on_conflict=id") else { return }
+        let fkPhone = (item.customerPhone ?? "").normalizedVNPhone
+        let payload: [String: Any] = [
+            "id": item.id,
+            "customer_id": jsonNullable(item.customerId),
+            "customer_phone": jsonNullable(fkPhone.isEmpty ? nil : fkPhone),
+            "customer_name_snapshot": item.customerNameSnapshot,
+            "product_name": item.productName,
+            "product_key": item.effectiveProductKey,
+            "note": item.note,
+            "is_high_priority": item.isHighPriority,
+            "last_contacted_at": jsonNullable(item.lastContactedAt?.iso8601String),
+            "created_at": item.createdAt.iso8601String,
+            "updated_at": item.updatedAt.iso8601String
         ]
         try await postUpsert(url: url, payload: payload, apiKey: apiKey)
     }
@@ -813,6 +875,27 @@ final class SupabaseSyncService {
             dueDate: parseSupabaseISO8601(row["due_date"]),
             isCompleted: row["is_completed"] as? Bool ?? false,
             completedAt: parseSupabaseISO8601(row["completed_at"]),
+            syncStatus: .synced,
+            createdAt: parseSupabaseISO8601(row["created_at"]) ?? Date(),
+            updatedAt: parseSupabaseISO8601(row["updated_at"]) ?? Date()
+        )
+    }
+
+    private func parseRemoteCustomerInterest(_ row: [String: Any]) -> CustomerInterest? {
+        guard let id = row["id"] as? String, !id.isEmpty else { return nil }
+        let rawFKPhone = (row["customer_phone"] as? String)?.normalizedVNPhone
+        let pName = row["product_name"] as? String ?? ""
+        let rawKey = row["product_key"] as? String ?? ""
+        return CustomerInterest(
+            id: id,
+            customerId: row["customer_id"] as? String,
+            customerPhone: (rawFKPhone?.isEmpty == false) ? rawFKPhone : nil,
+            customerNameSnapshot: row["customer_name_snapshot"] as? String ?? "",
+            productName: pName,
+            productKey: rawKey.isEmpty ? CustomerInterest.makeProductKey(from: pName) : rawKey,
+            note: row["note"] as? String ?? "",
+            isHighPriority: row["is_high_priority"] as? Bool ?? false,
+            lastContactedAt: parseSupabaseISO8601(row["last_contacted_at"]),
             syncStatus: .synced,
             createdAt: parseSupabaseISO8601(row["created_at"]) ?? Date(),
             updatedAt: parseSupabaseISO8601(row["updated_at"]) ?? Date()

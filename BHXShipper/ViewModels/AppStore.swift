@@ -160,13 +160,14 @@ struct ShiftClosingChecklist {
 
 @MainActor
 final class AppStore: ObservableObject {
-    // 6 bảng chuẩn hóa V4.0
+    // 7 bảng chuẩn hóa V5
     @Published var cashiers: [Cashier] = []
     @Published var customers: [Customer] = []
     @Published var customerPhotos: [CustomerPhoto] = []
     @Published var handoverBatches: [HandoverBatch] = []
     @Published var orders: [Order] = []
     @Published var customerPromises: [CustomerPromise] = []
+    @Published var customerInterests: [CustomerInterest] = []
 
     @Published var pendingDeletionCount: Int = 0
     @Published var settings: AppSettings = AppSettings.load()
@@ -213,6 +214,7 @@ final class AppStore: ObservableObject {
         handoverBatches = DatabaseManager.shared.fetchAllHandoverBatches()
         orders = DatabaseManager.shared.fetchAllOrders()
         customerPromises = DatabaseManager.shared.fetchAllCustomerPromises()
+        customerInterests = DatabaseManager.shared.fetchAllCustomerInterests()
         pendingDeletionCount = DatabaseManager.shared.fetchPendingDeletions().count
         refreshDebtReminderNotification()
     }
@@ -395,6 +397,230 @@ final class AppStore: ObservableObject {
         DatabaseManager.shared.deleteCustomerPromise(id: promise.id)
         reloadAll()
         showToast("Đã xóa ghi chú")
+    }
+
+    // MARK: - Khách tiềm năng / Chào hàng (`customer_interests` — FK11, FK12)
+
+    /// Danh sách nhóm món hàng tự gom (kết hợp Khách tiềm năng + Hẹn có hàng đang mở)
+    var salesProductGroups: [SalesProductGroup] {
+        var displayByKey: [String: String] = [:]
+        var interestCounts: [String: Int] = [:]
+        var restockCounts: [String: Int] = [:]
+
+        for item in customerInterests {
+            let key = item.effectiveProductKey
+            guard !key.isEmpty else { continue }
+            interestCounts[key, default: 0] += 1
+            if displayByKey[key] == nil || (!item.productName.isEmpty && item.productName.count > (displayByKey[key]?.count ?? 0) && displayByKey[key] == key) {
+                displayByKey[key] = item.productName
+            }
+        }
+
+        // Đếm thêm các khách đang "Hẹn có hàng" khớp theo tên món (trùng key hoặc chứa từ khóa món)
+        let openRestocks = openRestockPromises
+        for promise in openRestocks {
+            let pNorm = CustomerInterest.makeProductKey(from: promise.itemName)
+            guard !pNorm.isEmpty else { continue }
+            var matchedAnyKey = false
+            for key in interestCounts.keys {
+                if pNorm == key || pNorm.contains(key) || key.contains(pNorm) {
+                    restockCounts[key, default: 0] += 1
+                    matchedAnyKey = true
+                }
+            }
+            if !matchedAnyKey {
+                restockCounts[pNorm, default: 0] += 1
+                if displayByKey[pNorm] == nil {
+                    displayByKey[pNorm] = promise.itemName.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+
+        let allKeys = Set(interestCounts.keys).union(restockCounts.keys)
+        return allKeys.map { key in
+            SalesProductGroup(
+                productKey: key,
+                displayName: displayByKey[key] ?? key,
+                interestCount: interestCounts[key] ?? 0,
+                restockPromiseCount: restockCounts[key] ?? 0
+            )
+        }
+        .sorted { a, b in
+            if a.totalCount != b.totalCount { return a.totalCount > b.totalCount }
+            return a.displayName.localizedCaseInsensitiveCompare(b.displayName) == .orderedAscending
+        }
+    }
+
+    /// Gợi ý tên món hàng đã từng lưu (ưu tiên món phổ biến nhất để không gõ lệch chính tả)
+    var savedSalesProductNames: [String] {
+        salesProductGroups.map { $0.displayName }
+    }
+
+    func interests(for customer: Customer) -> [CustomerInterest] {
+        let cleanPhone = customer.normalizedPhone
+        return customerInterests
+            .filter { item in
+                item.customerId == customer.id ||
+                (!cleanPhone.isEmpty && item.customerPhone?.normalizedVNPhone == cleanPhone)
+            }
+            .sorted { a, b in
+                if a.isHighPriority != b.isHighPriority { return a.isHighPriority }
+                return a.productName.localizedCaseInsensitiveCompare(b.productName) == .orderedAscending
+            }
+    }
+
+    func customer(forInterest interest: CustomerInterest) -> Customer? {
+        if let cid = interest.customerId, let byId = customer(forId: cid) {
+            return byId
+        }
+        if let phone = interest.customerPhone?.normalizedVNPhone, !phone.isEmpty {
+            return customers.first { $0.normalizedPhone == phone }
+        }
+        return nil
+    }
+
+    /// Chuẩn hóa tên món hiển thị theo tên chuẩn đã có nếu trùng `productKey` (VD: "sua chua" -> "Sữa chua")
+    func canonicalProductName(for rawName: String) -> String {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let key = CustomerInterest.makeProductKey(from: trimmed)
+        // Nếu người dùng gõ có dấu hoặc chữ hoa đẹp thì giữ, còn nếu gõ không dấu mà đã có bản có dấu thì lấy bản có dấu
+        if let existing = customerInterests.first(where: { $0.effectiveProductKey == key }) {
+            let trimmedIsPlainASCII = (trimmed.lowercased() == key)
+            let existingHasDiacritics = (existing.productName.lowercased() != key)
+            if trimmedIsPlainASCII && existingHasDiacritics {
+                return existing.productName
+            }
+        }
+        return trimmed
+    }
+
+    /// Lưu 1 mục Khách tiềm năng — tự bảo toàn FK11/FK12 & gộp nếu cùng khách + cùng món
+    func saveInterest(_ interest: CustomerInterest, newCustomerPhone: String? = nil, silent: Bool = false) {
+        var updated = interest
+        let trimmedProduct = canonicalProductName(for: updated.productName)
+        guard !trimmedProduct.isEmpty else { return }
+
+        updated.productName = trimmedProduct
+        updated.productKey = CustomerInterest.makeProductKey(from: trimmedProduct)
+        updated.note = updated.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.customerNameSnapshot = updated.customerNameSnapshot.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Giải quyết FK11 & FK12 hợp lệ với bảng `customers`
+        var resolvedCustomer: Customer? = customer(forId: updated.customerId)
+        if resolvedCustomer == nil, let rawPhone = (newCustomerPhone ?? updated.customerPhone)?.normalizedVNPhone, rawPhone.count >= 9 {
+            if let existing = customers.first(where: { $0.normalizedPhone == rawPhone }) {
+                resolvedCustomer = existing
+            } else {
+                let fallbackName = updated.customerNameSnapshot.isEmpty ? "Khách \(rawPhone.phoneLast4)" : updated.customerNameSnapshot
+                if let res = upsertCustomerFromOrderInfo(name: fallbackName, phone: rawPhone, address: "") {
+                    resolvedCustomer = res.customer
+                }
+            }
+        }
+
+        if let cust = resolvedCustomer {
+            updated.customerId = cust.id
+            updated.customerPhone = cust.normalizedPhone.isEmpty ? nil : cust.normalizedPhone
+            if updated.customerNameSnapshot.isEmpty {
+                updated.customerNameSnapshot = cust.name
+            }
+        } else {
+            updated.customerId = nil
+            updated.customerPhone = nil
+        }
+
+        // Chống trùng (cùng 1 khách + cùng 1 productKey): tự gộp vào bản ghi đã có
+        if let cid = updated.customerId,
+           let duplicate = customerInterests.first(where: {
+               $0.id != updated.id &&
+               $0.customerId == cid &&
+               $0.effectiveProductKey == updated.productKey
+           }) {
+            updated.id = duplicate.id
+            updated.createdAt = duplicate.createdAt
+            if updated.note.isEmpty { updated.note = duplicate.note }
+            if updated.lastContactedAt == nil { updated.lastContactedAt = duplicate.lastContactedAt }
+            updated.isHighPriority = updated.isHighPriority || duplicate.isHighPriority
+        }
+
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertCustomerInterest(updated)
+        reloadAll()
+        if !silent {
+            showToast("Đã lưu chào hàng: \(updated.productName)")
+        }
+    }
+
+    /// Gắn nhanh 1 món hàng cho nhiều khách cùng lúc
+    @discardableResult
+    func saveInterestsForCustomers(
+        customerIds: [String],
+        productName: String,
+        note: String,
+        isHighPriority: Bool
+    ) -> Int {
+        let canonical = canonicalProductName(for: productName)
+        guard !canonical.isEmpty else { return 0 }
+        var savedCount = 0
+        for cid in customerIds {
+            guard let cust = customer(forId: cid) else { continue }
+            let item = CustomerInterest(
+                customerId: cust.id,
+                customerPhone: cust.normalizedPhone.isEmpty ? nil : cust.normalizedPhone,
+                customerNameSnapshot: cust.name,
+                productName: canonical,
+                productKey: CustomerInterest.makeProductKey(from: canonical),
+                note: note,
+                isHighPriority: isHighPriority
+            )
+            saveInterest(item, silent: true)
+            savedCount += 1
+        }
+        if savedCount > 0 {
+            showToast("Đã lưu \(savedCount) khách cho \(canonical)")
+        }
+        return savedCount
+    }
+
+    /// Tự động ghi nhận "Đã mời hôm nay" khi bấm Gọi / Zalo hoặc vuốt đánh dấu
+    func markInterestContacted(_ interest: CustomerInterest, silent: Bool = true) {
+        var updated = interest
+        updated.lastContactedAt = Date()
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertCustomerInterest(updated)
+        reloadAll()
+        if !silent {
+            showToast("Đã đánh dấu mời hôm nay")
+        }
+    }
+
+    /// Đặt lại trạng thái chưa mời hôm nay (trong trường hợp bấm nhầm)
+    func resetInterestContacted(_ interest: CustomerInterest) {
+        var updated = interest
+        updated.lastContactedAt = nil
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertCustomerInterest(updated)
+        reloadAll()
+        showToast("Đã đặt lại chưa mời")
+    }
+
+    func toggleInterestHighPriority(_ interest: CustomerInterest) {
+        var updated = interest
+        updated.isHighPriority.toggle()
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertCustomerInterest(updated)
+        reloadAll()
+    }
+
+    func deleteInterest(_ interest: CustomerInterest) {
+        DatabaseManager.shared.deleteCustomerInterest(id: interest.id)
+        reloadAll()
+        showToast("Đã xóa khỏi danh sách chào hàng")
     }
 
     func showToast(_ message: String) {
@@ -961,7 +1187,7 @@ final class AppStore: ObservableObject {
         showToast("Đã xóa kho đệm App BHX")
     }
 
-    // MARK: - Pending Sync Count & Cloud Cleanup (6 bảng)
+    // MARK: - Pending Sync Count & Cloud Cleanup (7 bảng)
 
     var pendingSyncCount: Int {
         let pCashiers = cashiers.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
@@ -970,7 +1196,8 @@ final class AppStore: ObservableObject {
         let pBatches = handoverBatches.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
         let pOrders = orders.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
         let pPromises = customerPromises.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
-        return pCashiers + pCustomers + pPhotos + pBatches + pOrders + pPromises + pendingDeletionCount
+        let pInterests = customerInterests.filter { $0.syncStatus == .pending || $0.syncStatus == .failed }.count
+        return pCashiers + pCustomers + pPhotos + pBatches + pOrders + pPromises + pInterests + pendingDeletionCount
     }
 
     func forceResyncAll() async {
@@ -999,7 +1226,8 @@ final class AppStore: ObservableObject {
             updated.lastSyncDate = Date()
             updateSettings(updated)
             let promiseText = summary.restoredPromises > 0 ? ", \(summary.restoredPromises) hẹn/nợ" : ""
-            lastSyncMessage = "Tải về \(summary.restoredOrders) đơn, \(summary.restoredCustomers) khách, \(summary.restoredCustomerPhotos) ảnh, \(summary.restoredBatches) đợt nộp\(promiseText)."
+            let interestText = summary.restoredInterests > 0 ? ", \(summary.restoredInterests) chào hàng" : ""
+            lastSyncMessage = "Tải về \(summary.restoredOrders) đơn, \(summary.restoredCustomers) khách, \(summary.restoredCustomerPhotos) ảnh, \(summary.restoredBatches) đợt nộp\(promiseText)\(interestText)."
             showToast("Đã tải \(summary.totalRestored) mục từ Cloud")
             if settings.phoneContactsSyncEnabled && summary.restoredCustomers > 0 {
                 Task {
@@ -2564,8 +2792,9 @@ final class AppStore: ObservableObject {
             updated.lastSyncDate = Date()
             updateSettings(updated)
             let promiseText = summary.syncedPromises > 0 ? ", \(summary.syncedPromises) hẹn/nợ" : ""
+            let interestText = summary.syncedInterests > 0 ? ", \(summary.syncedInterests) chào hàng" : ""
             lastSyncMessage = summary.totalSynced > 0
-                ? "Đã đồng bộ \(summary.syncedOrders) đơn, \(summary.syncedCustomers) khách, \(summary.syncedCustomerPhotos) ảnh, \(summary.syncedBatches) đợt nộp\(promiseText)."
+                ? "Đã đồng bộ \(summary.syncedOrders) đơn, \(summary.syncedCustomers) khách, \(summary.syncedCustomerPhotos) ảnh, \(summary.syncedBatches) đợt nộp\(promiseText)\(interestText)."
                 : "Dữ liệu đã mới nhất."
             if !silentIfNotConfigured {
                 showToast(summary.totalSynced > 0 ? "Đã đồng bộ \(summary.totalSynced) mục" : "Dữ liệu đã mới nhất")

@@ -213,6 +213,27 @@ final class DatabaseManager {
         CREATE INDEX IF NOT EXISTS idx_customer_promises_sync ON customer_promises(sync_status);
         """
 
+        let customerInterestsSQL = """
+        CREATE TABLE IF NOT EXISTS customer_interests (
+            id TEXT PRIMARY KEY,
+            customer_id TEXT REFERENCES customers(id) ON DELETE CASCADE,
+            customer_phone TEXT REFERENCES customers(phone) ON UPDATE CASCADE ON DELETE SET NULL,
+            customer_name_snapshot TEXT NOT NULL DEFAULT '',
+            product_name TEXT NOT NULL DEFAULT '',
+            product_key TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            is_high_priority INTEGER NOT NULL DEFAULT 0,
+            last_contacted_at REAL,
+            sync_status TEXT NOT NULL DEFAULT 'PENDING',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_customer_interests_customer_id ON customer_interests(customer_id);
+        CREATE INDEX IF NOT EXISTS idx_customer_interests_customer_phone ON customer_interests(customer_phone);
+        CREATE INDEX IF NOT EXISTS idx_customer_interests_product_key ON customer_interests(product_key);
+        CREATE INDEX IF NOT EXISTS idx_customer_interests_sync ON customer_interests(sync_status);
+        """
+
         let deletionsSQL = """
         CREATE TABLE IF NOT EXISTS pending_deletions (
             table_name TEXT NOT NULL,
@@ -231,6 +252,7 @@ final class DatabaseManager {
         exec(handoverBatchesSQL)
         exec(ordersSQL)
         exec(customerPromisesSQL)
+        exec(customerInterestsSQL)
         exec(deletionsSQL)
 
         // Nếu iPhone đang nâng cấp từ V3 (bảng `customers` cũ có `phone TEXT NOT NULL` thiếu `UNIQUE` chuẩn cho FK)
@@ -246,6 +268,7 @@ final class DatabaseManager {
         execSilent("UPDATE orders SET customer_phone = NULL WHERE customer_phone = '';")
         execSilent("UPDATE customer_photos SET customer_phone = NULL WHERE customer_phone = '';")
         execSilent("UPDATE customer_promises SET customer_phone = NULL WHERE customer_phone = '';")
+        execSilent("UPDATE customer_interests SET customer_phone = NULL WHERE customer_phone = '';")
 
         // Bật lại ràng buộc 7 Khóa ngoại thực sự trên SQLite
         exec("PRAGMA foreign_keys = ON;")
@@ -551,8 +574,9 @@ final class DatabaseManager {
             SELECT RAISE(ABORT, 'FK failed: orders.customer_phone -> customers.phone');
         END;
         """)
+        exec("DROP TRIGGER IF EXISTS trg_customers_phone_cascade_update;")
         exec("""
-        CREATE TRIGGER IF NOT EXISTS trg_customers_phone_cascade_update
+        CREATE TRIGGER trg_customers_phone_cascade_update
         AFTER UPDATE OF phone ON customers
         WHEN OLD.phone IS NOT NULL AND OLD.phone != '' AND IFNULL(NEW.phone, '') != OLD.phone
         BEGIN
@@ -575,14 +599,22 @@ final class DatabaseManager {
                 sync_status = 'PENDING',
                 updated_at = strftime('%s', 'now')
             WHERE customer_phone = OLD.phone OR customer_id = OLD.id;
+
+            UPDATE customer_interests
+            SET customer_phone = CASE WHEN NEW.phone IS NOT NULL AND NEW.phone != '' THEN NEW.phone ELSE NULL END,
+                sync_status = 'PENDING',
+                updated_at = strftime('%s', 'now')
+            WHERE customer_phone = OLD.phone OR customer_id = OLD.id;
         END;
         """)
+        exec("DROP TRIGGER IF EXISTS trg_customers_cascade_delete;")
         exec("""
-        CREATE TRIGGER IF NOT EXISTS trg_customers_cascade_delete
+        CREATE TRIGGER trg_customers_cascade_delete
         AFTER DELETE ON customers
         BEGIN
             DELETE FROM customer_photos WHERE customer_id = OLD.id;
             DELETE FROM customer_promises WHERE customer_id = OLD.id;
+            DELETE FROM customer_interests WHERE customer_id = OLD.id;
             UPDATE orders
             SET customer_phone = NULL,
                 customer_id = NULL,
@@ -757,6 +789,16 @@ final class DatabaseManager {
             sqlite3_step(promiseStmt)
         }
         sqlite3_finalize(promiseStmt)
+
+        var interestStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "UPDATE customer_interests SET customer_id = ?, customer_phone = ?, sync_status = 'PENDING', updated_at = ? WHERE customer_id = ?;", -1, &interestStmt, nil) == SQLITE_OK {
+            bindText(interestStmt, 1, newId)
+            bindText(interestStmt, 2, fkPhone)
+            sqlite3_bind_double(interestStmt, 3, Date().timeIntervalSince1970)
+            bindText(interestStmt, 4, oldId)
+            sqlite3_step(interestStmt)
+        }
+        sqlite3_finalize(interestStmt)
     }
 
     private func deleteCustomerRowOnly(id: String) {
@@ -824,7 +866,7 @@ final class DatabaseManager {
     func markAllRecordsPendingForResync() {
         lock.lock()
         defer { lock.unlock() }
-        for table in ["cashiers", "customers", "customer_photos", "handover_batches", "orders", "customer_promises"] {
+        for table in ["cashiers", "customers", "customer_photos", "handover_batches", "orders", "customer_promises", "customer_interests"] {
             exec("UPDATE \(table) SET sync_status = 'PENDING';")
         }
     }
@@ -1004,6 +1046,10 @@ final class DatabaseManager {
         let childPromises = fetchAllCustomerPromises().filter { $0.customerId == id }
         for pr in childPromises {
             enqueueDeletion(table: "customer_promises", recordId: pr.id)
+        }
+        let childInterests = fetchAllCustomerInterests().filter { $0.customerId == id }
+        for item in childInterests {
+            enqueueDeletion(table: "customer_interests", recordId: item.id)
         }
         lock.lock()
         if let db = db {
@@ -1586,7 +1632,116 @@ final class DatabaseManager {
         enqueueDeletion(table: "customer_promises", recordId: id)
     }
 
-    // MARK: - Full 6-Table Backup Export & Safe Import
+    // MARK: - 7. Customer Interests CRUD (Khách tiềm năng / Chào hàng — FK11 customer_id, FK12 customer_phone)
+
+    func fetchAllCustomerInterests() -> [CustomerInterest] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return [] }
+
+        let sql = """
+        SELECT id, customer_id, customer_phone, customer_name_snapshot,
+               product_name, product_key, note, is_high_priority,
+               last_contacted_at, sync_status, created_at, updated_at
+        FROM customer_interests
+        ORDER BY is_high_priority DESC, updated_at DESC;
+        """
+        var stmt: OpaquePointer?
+        var results: [CustomerInterest] = []
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let rawPhone = columnOptionalString(stmt, 2)?.normalizedVNPhone
+                let contactedInterval = columnOptionalDouble(stmt, 8)
+                let pName = columnString(stmt, 4)
+                let rawKey = columnString(stmt, 5)
+                results.append(CustomerInterest(
+                    id: columnString(stmt, 0),
+                    customerId: columnOptionalString(stmt, 1),
+                    customerPhone: (rawPhone?.isEmpty == false) ? rawPhone : nil,
+                    customerNameSnapshot: columnString(stmt, 3),
+                    productName: pName,
+                    productKey: rawKey.isEmpty ? CustomerInterest.makeProductKey(from: pName) : rawKey,
+                    note: columnString(stmt, 6),
+                    isHighPriority: sqlite3_column_int(stmt, 7) != 0,
+                    lastContactedAt: contactedInterval.map { Date(timeIntervalSince1970: $0) },
+                    syncStatus: SyncStatus(rawValue: columnString(stmt, 9)) ?? .pending,
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 10)),
+                    updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 11))
+                ))
+            }
+        }
+        sqlite3_finalize(stmt)
+        return results
+    }
+
+    func fetchPendingSyncCustomerInterests() -> [CustomerInterest] {
+        fetchAllCustomerInterests().filter { $0.syncStatus == .pending || $0.syncStatus == .failed }
+    }
+
+    func upsertCustomerInterest(_ interest: CustomerInterest) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db else { return }
+
+        let sql = """
+        INSERT INTO customer_interests (
+            id, customer_id, customer_phone, customer_name_snapshot,
+            product_name, product_key, note, is_high_priority,
+            last_contacted_at, sync_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            customer_id = excluded.customer_id,
+            customer_phone = excluded.customer_phone,
+            customer_name_snapshot = excluded.customer_name_snapshot,
+            product_name = excluded.product_name,
+            product_key = excluded.product_key,
+            note = excluded.note,
+            is_high_priority = excluded.is_high_priority,
+            last_contacted_at = excluded.last_contacted_at,
+            sync_status = excluded.sync_status,
+            updated_at = excluded.updated_at;
+        """
+        let cleanPhone = (interest.customerPhone ?? "").normalizedVNPhone
+        let trimmedProduct = interest.productName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normKey = CustomerInterest.makeProductKey(from: trimmedProduct)
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, interest.id)
+            bindText(stmt, 2, interest.customerId)
+            bindText(stmt, 3, cleanPhone.isEmpty ? nil : cleanPhone)
+            bindText(stmt, 4, interest.customerNameSnapshot.trimmingCharacters(in: .whitespacesAndNewlines))
+            bindText(stmt, 5, trimmedProduct)
+            bindText(stmt, 6, normKey)
+            bindText(stmt, 7, interest.note.trimmingCharacters(in: .whitespacesAndNewlines))
+            sqlite3_bind_int(stmt, 8, interest.isHighPriority ? 1 : 0)
+            bindDouble(stmt, 9, interest.lastContactedAt?.timeIntervalSince1970)
+            bindText(stmt, 10, interest.syncStatus.rawValue)
+            sqlite3_bind_double(stmt, 11, interest.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 12, interest.updatedAt.timeIntervalSince1970)
+            let rc = sqlite3_step(stmt)
+            if rc != SQLITE_DONE {
+                let err = String(cString: sqlite3_errmsg(db))
+                print("[DB] upsertCustomerInterest FAILED (rc=\(rc)): \(err)")
+            }
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    func deleteCustomerInterest(id: String) {
+        lock.lock()
+        if let db = db {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM customer_interests WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK {
+                bindText(stmt, 1, id)
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+        lock.unlock()
+        enqueueDeletion(table: "customer_interests", recordId: id)
+    }
+
+    // MARK: - Full 7-Table Backup Export & Safe Import
 
     struct BackupPayload: Codable {
         let exportedAt: Date
@@ -1596,6 +1751,7 @@ final class DatabaseManager {
         let handoverBatches: [HandoverBatch]
         let orders: [Order]
         let customerPromises: [CustomerPromise]
+        let customerInterests: [CustomerInterest]
 
         init(
             exportedAt: Date,
@@ -1604,7 +1760,8 @@ final class DatabaseManager {
             customerPhotos: [CustomerPhoto],
             handoverBatches: [HandoverBatch],
             orders: [Order],
-            customerPromises: [CustomerPromise]
+            customerPromises: [CustomerPromise],
+            customerInterests: [CustomerInterest]
         ) {
             self.exportedAt = exportedAt
             self.cashiers = cashiers
@@ -1613,10 +1770,11 @@ final class DatabaseManager {
             self.handoverBatches = handoverBatches
             self.orders = orders
             self.customerPromises = customerPromises
+            self.customerInterests = customerInterests
         }
 
         enum CodingKeys: String, CodingKey {
-            case exportedAt, cashiers, customers, customerPhotos, handoverBatches, orders, customerPromises
+            case exportedAt, cashiers, customers, customerPhotos, handoverBatches, orders, customerPromises, customerInterests
         }
 
         init(from decoder: Decoder) throws {
@@ -1628,6 +1786,7 @@ final class DatabaseManager {
             handoverBatches = (try? c.decodeIfPresent([HandoverBatch].self, forKey: .handoverBatches)) ?? []
             orders = (try? c.decodeIfPresent([Order].self, forKey: .orders)) ?? []
             customerPromises = (try? c.decodeIfPresent([CustomerPromise].self, forKey: .customerPromises)) ?? []
+            customerInterests = (try? c.decodeIfPresent([CustomerInterest].self, forKey: .customerInterests)) ?? []
         }
     }
 
@@ -1638,9 +1797,10 @@ final class DatabaseManager {
         var batchesImported: Int = 0
         var ordersImported: Int = 0
         var promisesImported: Int = 0
+        var interestsImported: Int = 0
 
         var totalImported: Int {
-            cashiersImported + customersImported + photosImported + batchesImported + ordersImported + promisesImported
+            cashiersImported + customersImported + photosImported + batchesImported + ordersImported + promisesImported + interestsImported
         }
     }
 
@@ -1652,7 +1812,8 @@ final class DatabaseManager {
             customerPhotos: fetchAllCustomerPhotos(),
             handoverBatches: fetchAllHandoverBatches(),
             orders: fetchAllOrders(),
-            customerPromises: fetchAllCustomerPromises()
+            customerPromises: fetchAllCustomerPromises(),
+            customerInterests: fetchAllCustomerInterests()
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1832,6 +1993,30 @@ final class DatabaseManager {
             pr.syncStatus = .pending
             upsertCustomerPromise(pr)
             summary.promisesImported += 1
+        }
+
+        // 7. Customer Interests (FK11 customer_id, FK12 customer_phone)
+        let existingInterestById = Dictionary(uniqueKeysWithValues: fetchAllCustomerInterests().map { ($0.id, $0) })
+        for var item in payload.customerInterests {
+            if let existing = existingInterestById[item.id], existing.updatedAt > item.updatedAt {
+                continue
+            }
+            if let cid = item.customerId {
+                let mappedCid = customerIdRemap[cid] ?? cid
+                if let parentCust = customerById[mappedCid] {
+                    item.customerId = parentCust.id
+                    item.customerPhone = parentCust.normalizedPhone.isEmpty ? nil : parentCust.normalizedPhone
+                } else {
+                    item.customerId = nil
+                    item.customerPhone = nil
+                }
+            } else {
+                item.customerPhone = nil
+            }
+            item.productKey = CustomerInterest.makeProductKey(from: item.productName)
+            item.syncStatus = .pending
+            upsertCustomerInterest(item)
+            summary.interestsImported += 1
         }
 
         return summary

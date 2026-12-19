@@ -698,14 +698,14 @@ private struct AdvancedSyncSettingsView: View {
                     onSave()
                     Task { await store.forceResyncAll() }
                 } label: {
-                    Label("Đẩy lại toàn bộ 6 bảng", systemImage: "arrow.clockwise.icloud")
+                    Label("Đẩy lại toàn bộ 7 bảng", systemImage: "arrow.clockwise.icloud")
                 }
                 .disabled(store.isSyncing)
 
                 Button {
                     showSQLSheet = true
                 } label: {
-                    Label("Copy SQL V4.0 (6 bảng & 10 FK)", systemImage: "doc.plaintext")
+                    Label("Copy SQL V5 (7 bảng & 12 FK)", systemImage: "doc.plaintext")
                 }
             }
         }
@@ -823,7 +823,7 @@ private struct SupabaseSQLSheet: View {
     @State private var copied = false
 
     private let sqlText = """
-    -- BHX Shipper iOS V4.0 — 6 Bảng & 10 Khóa ngoại
+    -- BHX Shipper iOS V5 — 7 Bảng & 12 Khóa ngoại
     create table if not exists public.cashiers (
       id text primary key,
       name text not null unique,
@@ -968,12 +968,31 @@ private struct SupabaseSQLSheet: View {
     create index if not exists idx_customer_promises_order_id on public.customer_promises(order_id);
     create index if not exists idx_customer_promises_completed on public.customer_promises(is_completed);
 
+    create table if not exists public.customer_interests (
+      id text primary key,
+      customer_id text references public.customers(id) on delete cascade,
+      customer_phone text references public.customers(phone) on update cascade on delete set null,
+      customer_name_snapshot text not null default '',
+      product_name text not null default '',
+      product_key text not null default '',
+      note text not null default '',
+      is_high_priority boolean not null default false,
+      last_contacted_at timestamptz,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    );
+
+    create index if not exists idx_customer_interests_customer_id on public.customer_interests(customer_id);
+    create index if not exists idx_customer_interests_customer_phone on public.customer_interests(customer_phone);
+    create index if not exists idx_customer_interests_product_key on public.customer_interests(product_key);
+
     alter table public.cashiers disable row level security;
     alter table public.customers disable row level security;
     alter table public.customer_photos disable row level security;
     alter table public.handover_batches disable row level security;
     alter table public.orders disable row level security;
     alter table public.customer_promises disable row level security;
+    alter table public.customer_interests disable row level security;
 
     insert into storage.buckets (id, name, public)
     values ('receipts', 'receipts', true), ('house-photos', 'house-photos', true), ('collages', 'collages', true)

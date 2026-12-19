@@ -21,17 +21,23 @@ struct MainTabView: View {
                     }
                     .tag(1)
 
+                SalesLeadsView()
+                    .tabItem {
+                        Label("Chào hàng", systemImage: "megaphone.fill")
+                    }
+                    .tag(2)
+
                 CustomersListView()
                     .tabItem {
                         Label("Khách hàng", systemImage: "person.2.fill")
                     }
-                    .tag(2)
+                    .tag(3)
 
                 SettingsView()
                     .tabItem {
                         Label("Cài đặt", systemImage: "gearshape.fill")
                     }
-                    .tag(3)
+                    .tag(4)
             }
 
             // Nút tròn tối giản Chụp đơn ở góc dưới phải (chỉ hiện trên Tổng quan & Đơn hàng)

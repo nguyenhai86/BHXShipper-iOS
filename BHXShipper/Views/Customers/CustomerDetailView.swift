@@ -11,6 +11,8 @@ struct CustomerDetailView: View {
     @State private var showDeleteConfirm = false
     @State private var showAddPromiseSheet = false
     @State private var editingPromise: CustomerPromise? = nil
+    @State private var showAddInterestSheet = false
+    @State private var editingInterest: CustomerInterest? = nil
     @State private var showHouseCamera = false
     @State private var showHouseLibrary = false
     @State private var isCapturingGPS = false
@@ -44,6 +46,7 @@ struct CustomerDetailView: View {
         let customerPhotos = store.photos(for: customer)
         let customerPromises = store.promises(for: customer)
         let openCustomerPromises = customerPromises.filter { $0.isOpen }
+        let customerInterests = store.interests(for: customer)
         let totalSpent = customerOrders.filter { $0.status != .cancelled }.reduce(0) { $0 + $1.totalAmount }
         let cancelledCount = customerOrders.filter { $0.status == .cancelled }.count
 
@@ -462,6 +465,77 @@ struct CustomerDetailView: View {
                             }
                         }
                     }
+
+                    Divider()
+
+                    // Món hay mua / Chào hàng (1 dòng gọn khi trống — FK11 & FK12)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "tag.fill")
+                                .font(.subheadline)
+                                .foregroundColor(.teal)
+                                .frame(width: 20)
+                            Text("Món hay mua")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(customerInterests.isEmpty ? .secondary : .primary)
+                            if !customerInterests.isEmpty {
+                                Text("\(customerInterests.count)")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.teal.opacity(0.15))
+                                    .foregroundColor(.teal)
+                                    .clipShape(Capsule())
+                            }
+                            Spacer()
+                            Button {
+                                showAddInterestSheet = true
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .frame(width: 32, height: 32)
+                                    .background(Color.teal.opacity(0.14))
+                                    .foregroundColor(.teal)
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Thêm món hay mua")
+                        }
+
+                        if !customerInterests.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(customerInterests) { item in
+                                        Button {
+                                            editingInterest = item
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                if item.isHighPriority {
+                                                    Image(systemName: "star.fill")
+                                                        .font(.caption2)
+                                                        .foregroundColor(.orange)
+                                                }
+                                                Text(item.productName)
+                                                    .font(.caption.weight(.semibold))
+                                                if !item.note.isEmpty {
+                                                    Text("· \(item.note)")
+                                                        .font(.caption2)
+                                                        .foregroundColor(.secondary)
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(Color.teal.opacity(0.12))
+                                            .foregroundColor(.primary)
+                                            .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 .padding(14)
                 .background(Color(.secondarySystemGroupedBackground))
@@ -540,6 +614,12 @@ struct CustomerDetailView: View {
         }
         .sheet(item: $editingPromise) { promise in
             PromiseFormSheet(existingPromise: promise)
+        }
+        .sheet(isPresented: $showAddInterestSheet) {
+            CustomerInterestFormSheet(preselectedCustomer: customer)
+        }
+        .sheet(item: $editingInterest) { interest in
+            CustomerInterestFormSheet(existingInterest: interest, preselectedCustomer: customer)
         }
         .fullScreenCover(isPresented: $showHouseCamera) {
             MultiCaptureCameraView(
