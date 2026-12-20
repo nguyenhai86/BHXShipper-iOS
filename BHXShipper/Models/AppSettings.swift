@@ -87,11 +87,14 @@ struct AppSettings: Codable, Equatable {
     /// Bật để ưu tiên đọc trực tiếp bằng Apple Vision trên iPhone (0 tốn token, không giới hạn lượt/ngày)
     var preferOfflineOCR: Bool = false
 
+    /// Ép 100% toàn bộ kết nối mạng của app đi qua 4G/5G (chặn Wi-Fi yếu ở siêu thị)
+    var forceCellularOnly: Bool = true
+
     // Supabase Cloud (mặc định tắt, bật sau trong Cài đặt)
     var cloudSyncEnabled: Bool = false
     var supabaseUrl: String = ""
     var supabaseAnonKey: String = ""
-    var syncWifiOnly: Bool = true
+    var syncWifiOnly: Bool = false
     var nightSyncEnabled: Bool = true
     var nightSyncHour: Int = 23
     var nightSyncMinute: Int = 0
@@ -120,10 +123,11 @@ struct AppSettings: Codable, Equatable {
         geminiModel = (try? c.decodeIfPresent(String.self, forKey: .geminiModel)) ?? GeminiModelOption.flash38.rawValue
         customGeminiModel = (try? c.decodeIfPresent(String.self, forKey: .customGeminiModel)) ?? ""
         preferOfflineOCR = (try? c.decodeIfPresent(Bool.self, forKey: .preferOfflineOCR)) ?? false
+        forceCellularOnly = (try? c.decodeIfPresent(Bool.self, forKey: .forceCellularOnly)) ?? true
         cloudSyncEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .cloudSyncEnabled)) ?? false
         supabaseUrl = (try? c.decodeIfPresent(String.self, forKey: .supabaseUrl)) ?? ""
         supabaseAnonKey = (try? c.decodeIfPresent(String.self, forKey: .supabaseAnonKey)) ?? ""
-        syncWifiOnly = (try? c.decodeIfPresent(Bool.self, forKey: .syncWifiOnly)) ?? true
+        syncWifiOnly = (try? c.decodeIfPresent(Bool.self, forKey: .syncWifiOnly)) ?? false
         nightSyncEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .nightSyncEnabled)) ?? true
         nightSyncHour = (try? c.decodeIfPresent(Int.self, forKey: .nightSyncHour)) ?? 23
         nightSyncMinute = (try? c.decodeIfPresent(Int.self, forKey: .nightSyncMinute)) ?? 0
@@ -252,5 +256,6 @@ struct AppSettings: Codable, Equatable {
         if let data = try? JSONEncoder().encode(copy) {
             UserDefaults.standard.set(data, forKey: Self.storageKey)
         }
+        CellularHTTPClient.shared.forceCellularOnly = copy.forceCellularOnly
     }
 }

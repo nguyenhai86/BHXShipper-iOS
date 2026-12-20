@@ -349,7 +349,7 @@ final class SupabaseSyncService {
         request.timeoutInterval = 15
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await CellularHTTPClient.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw NSError(domain: "Supabase", code: 500, userInfo: [NSLocalizedDescriptionKey: "Không nhận được phản hồi."])
             }
@@ -653,7 +653,7 @@ final class SupabaseSyncService {
         request.setValue("return=minimal", forHTTPHeaderField: "Prefer")
         request.timeoutInterval = 20
 
-        let (respData, response) = try await URLSession.shared.data(for: request)
+        let (respData, response) = try await CellularHTTPClient.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let msg = String(data: respData, encoding: .utf8) ?? ""
@@ -673,7 +673,7 @@ final class SupabaseSyncService {
         request.timeoutInterval = 45
         request.httpBody = data
 
-        let (respData, response) = try await URLSession.shared.data(for: request)
+        let (respData, response) = try await CellularHTTPClient.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let msg = String(data: respData, encoding: .utf8) ?? ""
@@ -691,7 +691,7 @@ final class SupabaseSyncService {
         request.timeoutInterval = 25
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (respData, response) = try await URLSession.shared.data(for: request)
+        let (respData, response) = try await CellularHTTPClient.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let msg = String(data: respData, encoding: .utf8) ?? ""
@@ -716,7 +716,7 @@ final class SupabaseSyncService {
             request.setValue("items", forHTTPHeaderField: "Range-Unit")
             request.timeoutInterval = 30
 
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await CellularHTTPClient.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw NSError(domain: "SupabasePull", code: 500, userInfo: [NSLocalizedDescriptionKey: "Không nhận được phản hồi."])
             }

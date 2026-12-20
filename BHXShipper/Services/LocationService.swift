@@ -95,7 +95,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
                 var request = URLRequest(url: url)
                 request.httpMethod = "GET"
                 request.timeoutInterval = 10
-                let (_, response) = try await URLSession.shared.data(for: request)
+                let (_, response) = try await CellularHTTPClient.shared.data(for: request)
                 if let finalURL = response.url?.absoluteString,
                    let parsed = parseCoordinatesRegex(finalURL) {
                     return parsed

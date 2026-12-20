@@ -232,6 +232,7 @@ final class AppStore: ObservableObject {
             settings.debtReminderMinute != newSettings.debtReminderMinute
         settings = newSettings
         settings.save()
+        CellularHTTPClient.shared.forceCellularOnly = settings.forceCellularOnly
         if syncConfigChanged {
             BackgroundSyncManager.shared.scheduleNightSync(settings: settings)
         }
@@ -2809,7 +2810,7 @@ final class AppStore: ObservableObject {
 
     func triggerIdleWiFiSyncIfEligible() {
         guard settings.isSupabaseConfigured, pendingSyncCount > 0 else { return }
-        if settings.syncWifiOnly && !BackgroundSyncManager.shared.isOnWiFi {
+        if !settings.forceCellularOnly && settings.syncWifiOnly && !BackgroundSyncManager.shared.isOnWiFi {
             return
         }
         Task {

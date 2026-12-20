@@ -2,14 +2,17 @@ import Foundation
 import BackgroundTasks
 import Network
 
-final class BackgroundSyncManager {
+final class BackgroundSyncManager: @unchecked Sendable {
     static let shared = BackgroundSyncManager()
     static let nightSyncTaskIdentifier = "com.bhxshipper.app.nightsync"
+    static let networkPathChangedNotification = Notification.Name("BHXNetworkPathChangedNotification")
 
     private let monitor = NWPathMonitor()
+    private let cellularMonitor = NWPathMonitor(requiredInterfaceType: .cellular)
     private let monitorQueue = DispatchQueue(label: "com.bhxshipper.networkmonitor")
     private(set) var isOnWiFi: Bool = false
     private(set) var isConnected: Bool = false
+    private(set) var hasCellularAvailable: Bool = false
 
     private init() {
         startNetworkMonitoring()
@@ -17,10 +20,30 @@ final class BackgroundSyncManager {
 
     private func startNetworkMonitoring() {
         monitor.pathUpdateHandler = { [weak self] path in
-            self?.isConnected = (path.status == .satisfied)
-            self?.isOnWiFi = path.usesInterfaceType(.wifi)
+            guard let self = self else { return }
+            let wasConnected = self.isConnected
+            let wasWiFi = self.isOnWiFi
+            self.isConnected = (path.status == .satisfied)
+            self.isOnWiFi = path.usesInterfaceType(.wifi)
+            if self.isConnected && (!wasConnected || wasWiFi != self.isOnWiFi) {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: Self.networkPathChangedNotification, object: nil)
+                }
+            }
         }
         monitor.start(queue: monitorQueue)
+
+        cellularMonitor.pathUpdateHandler = { [weak self] path in
+            guard let self = self else { return }
+            let wasAvail = self.hasCellularAvailable
+            self.hasCellularAvailable = (path.status == .satisfied)
+            if self.hasCellularAvailable && !wasAvail {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: Self.networkPathChangedNotification, object: nil)
+                }
+            }
+        }
+        cellularMonitor.start(queue: monitorQueue)
     }
 
     /// Đăng ký BGProcessingTask khi khởi chạy App (gọi trong BHXShipperApp.init)
@@ -73,7 +96,7 @@ final class BackgroundSyncManager {
         scheduleNightSync(settings: settings)
 
         let syncWork = Task {
-            if settings.syncWifiOnly && !self.isOnWiFi {
+            if !settings.forceCellularOnly && settings.syncWifiOnly && !self.isOnWiFi {
                 task.setTaskCompleted(success: true)
                 return
             }

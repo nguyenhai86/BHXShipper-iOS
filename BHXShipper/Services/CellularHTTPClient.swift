@@ -1,0 +1,500 @@
+import Foundation
+import Network
+import Security
+
+/// Bộ truyền HTTPS/HTTP thuần Apple Network.framework (`NWConnection`)
+/// cho phép ép 100% lưu lượng mạng đi qua 4G/5G (`requiredInterfaceType = .cellular`,
+/// `prohibitedInterfaceTypes = [.wifi]`) kể cả khi iPhone đang kết nối Wi-Fi yếu!
+final class CellularHTTPClient: @unchecked Sendable {
+    static let shared = CellularHTTPClient()
+
+    private let lock = NSLock()
+    private var _forceCellularOnly: Bool
+    private let networkQueue = DispatchQueue(label: "com.bhxshipper.cellularhttp", qos: .userInitiated, attributes: .concurrent)
+
+    private init() {
+        let settings = AppSettings.load()
+        self._forceCellularOnly = settings.forceCellularOnly
+    }
+
+    var forceCellularOnly: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _forceCellularOnly
+        }
+        set {
+            lock.lock()
+            _forceCellularOnly = newValue
+            lock.unlock()
+        }
+    }
+
+    /// Thực thi URLRequest — mặc định đi 100% qua 4G/5G (chặn Wi-Fi) khi `forceCellularOnly == true`
+    func data(for request: URLRequest, forceCellularOverride: Bool? = nil) async throws -> (Data, URLResponse) {
+        let useCellularOnly = forceCellularOverride ?? forceCellularOnly
+        if !useCellularOnly {
+            return try await URLSession.shared.data(for: request)
+        }
+        return try await performCellularRequest(request, remainingRedirects: 5)
+    }
+
+    /// Tiện ích tải GET đơn giản theo URL (cho tải ảnh Cloud / ảnh nhà khách)
+    func data(from url: URL, timeout: TimeInterval = 25) async throws -> (Data, URLResponse) {
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = timeout
+        return try await data(for: req)
+    }
+
+    // MARK: - Core Cellular NWConnection HTTP/1.1 Engine
+
+    private func performCellularRequest(_ request: URLRequest, remainingRedirects: Int) async throws -> (Data, URLResponse) {
+        guard let url = request.url, let host = url.host, !host.isEmpty else {
+            throw URLError(.badURL)
+        }
+        let scheme = (url.scheme ?? "https").lowercased()
+        let isHTTPS = (scheme == "https")
+        let defaultPort: UInt16 = isHTTPS ? 443 : 80
+        let portNumber: UInt16 = url.port.flatMap { UInt16(exactly: $0) } ?? defaultPort
+        guard let nwPort = NWEndpoint.Port(rawValue: portNumber) else {
+            throw URLError(.badURL)
+        }
+
+        let wireRequestData = buildHTTP11RequestData(request: request, url: url, host: host, port: portNumber, defaultPort: defaultPort)
+        let totalTimeout = max(8, min(request.timeoutInterval > 0 ? request.timeoutInterval : 25, 60))
+
+        let rawResponseData = try await sendOverCellularConnection(
+            host: host,
+            port: nwPort,
+            isHTTPS: isHTTPS,
+            payload: wireRequestData,
+            timeout: totalTimeout
+        )
+
+        let parsed = try parseHTTP11Response(rawResponseData, url: url)
+
+        // Tự theo chuyển hướng 301/302/303/307/308 (hỗ trợ mở rộng link ngắn Google Maps...)
+        if remainingRedirects > 0,
+           [301, 302, 303, 307, 308].contains(parsed.statusCode),
+           let locStr = parsed.headers["location"],
+           let nextURL = URL(string: locStr, relativeTo: url)?.absoluteURL {
+            var redirected = URLRequest(url: nextURL)
+            redirected.timeoutInterval = request.timeoutInterval
+            if parsed.statusCode == 303 || ((parsed.statusCode == 301 || parsed.statusCode == 302) && (request.httpMethod ?? "GET").uppercased() == "POST") {
+                redirected.httpMethod = "GET"
+            } else {
+                redirected.httpMethod = request.httpMethod
+                redirected.httpBody = request.httpBody
+            }
+            if let origHeaders = request.allHTTPHeaderFields {
+                for (k, v) in origHeaders where k.lowercased() != "host" {
+                    redirected.setValue(v, forHTTPHeaderField: k)
+                }
+            }
+            return try await performCellularRequest(redirected, remainingRedirects: remainingRedirects - 1)
+        }
+
+        let httpResponse: URLResponse = HTTPURLResponse(
+            url: url,
+            statusCode: parsed.statusCode,
+            httpVersion: "HTTP/1.1",
+            headerFields: parsed.originalCaseHeaders
+        ) ?? URLResponse(url: url, mimeType: nil, expectedContentLength: parsed.body.count, textEncodingName: nil)
+
+        return (parsed.body, httpResponse)
+    }
+
+    private func buildHTTP11RequestData(
+        request: URLRequest,
+        url: URL,
+        host: String,
+        port: UInt16,
+        defaultPort: UInt16
+    ) -> Data {
+        let method = (request.httpMethod ?? "GET").uppercased()
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let rawPath = comps?.percentEncodedPath ?? ""
+        let pathPart = rawPath.isEmpty ? "/" : rawPath
+        let queryPart = comps?.percentEncodedQuery.map { "?\($0)" } ?? ""
+        let requestTarget = pathPart + queryPart
+        let hostHeader = (port == defaultPort) ? host : "\(host):\(port)"
+
+        var headerLines: [String] = [
+            "\(method) \(requestTarget) HTTP/1.1",
+            "Host: \(hostHeader)",
+            "Connection: close",
+            "Accept-Encoding: identity"
+        ]
+
+        var hasUserAgent = false
+        if let fields = request.allHTTPHeaderFields {
+            for (k, v) in fields {
+                let low = k.lowercased()
+                if low == "host" || low == "connection" || low == "content-length" || low == "accept-encoding" {
+                    continue
+                }
+                if low == "user-agent" { hasUserAgent = true }
+                headerLines.append("\(k): \(v)")
+            }
+        }
+        if !hasUserAgent {
+            headerLines.append("User-Agent: BHXShipper-iOS/5.0")
+        }
+
+        let body = request.httpBody ?? Data()
+        if !body.isEmpty || method == "POST" || method == "PUT" || method == "PATCH" {
+            headerLines.append("Content-Length: \(body.count)")
+        }
+
+        var data = Data((headerLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+        if !body.isEmpty {
+            data.append(body)
+        }
+        return data
+    }
+
+    private final class ConnectionRunState: @unchecked Sendable {
+        let lock = NSLock()
+        var isFinished = false
+        var hasStartedSend = false
+        var buffer = Data()
+        var waitingTimer: DispatchWorkItem?
+        var timeoutTimer: DispatchWorkItem?
+        var continuation: CheckedContinuation<Data, Error>?
+        var connection: NWConnection?
+
+        func finish(with result: Result<Data, Error>) {
+            lock.lock()
+            guard !isFinished else {
+                lock.unlock()
+                return
+            }
+            isFinished = true
+            let cont = continuation
+            continuation = nil
+            let waitItem = waitingTimer
+            waitingTimer = nil
+            let timeItem = timeoutTimer
+            timeoutTimer = nil
+            let conn = connection
+            connection = nil
+            lock.unlock()
+
+            waitItem?.cancel()
+            timeItem?.cancel()
+            conn?.stateUpdateHandler = nil
+            conn?.cancel()
+
+            if let cont = cont {
+                switch result {
+                case .success(let data): cont.resume(returning: data)
+                case .failure(let err): cont.resume(throwing: err)
+                }
+            }
+        }
+    }
+
+    private func sendOverCellularConnection(
+        host: String,
+        port: NWEndpoint.Port,
+        isHTTPS: Bool,
+        payload: Data,
+        timeout: TimeInterval
+    ) async throws -> Data {
+        let state = ConnectionRunState()
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                state.lock.lock()
+                state.continuation = continuation
+                state.lock.unlock()
+
+                let tcpOptions = NWProtocolTCP.Options()
+                tcpOptions.connectionTimeout = Int(min(12, timeout))
+
+                let parameters: NWParameters
+                if isHTTPS {
+                    let tlsOptions = NWProtocolTLS.Options()
+                    sec_protocol_options_set_tls_server_name(tlsOptions.securityProtocolOptions, host)
+                    sec_protocol_options_add_tls_application_protocol(tlsOptions.securityProtocolOptions, "http/1.1")
+                    parameters = NWParameters(tls: tlsOptions, tcp: tcpOptions)
+                } else {
+                    parameters = NWParameters(tls: nil, tcp: tcpOptions)
+                }
+
+                // ÉP 100% DÙNG 4G/5G (CELLULAR) & CẤM TUYỆT ĐỐI ĐI QUA WI-FI!
+                parameters.requiredInterfaceType = .cellular
+                parameters.prohibitedInterfaceTypes = [.wifi]
+                parameters.prohibitExpensivePaths = false
+                parameters.prohibitConstrainedPaths = false
+
+                let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
+                state.lock.lock()
+                state.connection = connection
+                state.lock.unlock()
+
+                // Timeout tổng cứng (tránh treo vô tận trên mạng chập chờn)
+                let hardTimeoutItem = DispatchWorkItem {
+                    state.finish(with: .failure(NSError(
+                        domain: "CellularHTTPClient",
+                        code: NSURLErrorTimedOut,
+                        userInfo: [NSLocalizedDescriptionKey: "Hết thời gian chờ 4G (\(Int(timeout))s) — bấm Thử lại AI."]
+                    )))
+                }
+                state.lock.lock()
+                state.timeoutTimer = hardTimeoutItem
+                state.lock.unlock()
+                self.networkQueue.asyncAfter(deadline: .now() + timeout, execute: hardTimeoutItem)
+
+                connection.stateUpdateHandler = { [weak self] newState in
+                    guard let self = self else { return }
+                    switch newState {
+                    case .ready:
+                        state.lock.lock()
+                        let waitItem = state.waitingTimer
+                        state.waitingTimer = nil
+                        let alreadySent = state.hasStartedSend
+                        state.hasStartedSend = true
+                        state.lock.unlock()
+                        waitItem?.cancel()
+
+                        guard !alreadySent else { return }
+                        connection.send(content: payload, completion: .contentProcessed { sendError in
+                            if let sendError = sendError {
+                                state.finish(with: .failure(sendError))
+                            } else {
+                                self.receiveLoop(on: connection, state: state)
+                            }
+                        })
+
+                    case .waiting(let nwError):
+                        // Nếu 4G đang tắt hoặc mất sóng di động hoàn toàn -> báo nhanh sau 3.5s thay vì treo!
+                        state.lock.lock()
+                        let alreadyWaiting = (state.waitingTimer != nil)
+                        state.lock.unlock()
+                        if !alreadyWaiting {
+                            let waitItem = DispatchWorkItem {
+                                state.finish(with: .failure(NSError(
+                                    domain: "CellularHTTPClient",
+                                    code: NSURLErrorNotConnectedToInternet,
+                                    userInfo: [NSLocalizedDescriptionKey: "Không có sóng 4G/5G (\(nwError.localizedDescription)) — hãy kiểm tra Dữ liệu di động."]
+                                )))
+                            }
+                            state.lock.lock()
+                            state.waitingTimer = waitItem
+                            state.lock.unlock()
+                            self.networkQueue.asyncAfter(deadline: .now() + 3.5, execute: waitItem)
+                        }
+
+                    case .failed(let nwError):
+                        state.finish(with: .failure(nwError))
+
+                    case .cancelled:
+                        state.finish(with: .failure(CancellationError()))
+
+                    default:
+                        break
+                    }
+                }
+
+                connection.start(queue: self.networkQueue)
+            }
+        } onCancel: {
+            state.finish(with: .failure(CancellationError()))
+        }
+    }
+
+    private func receiveLoop(on conn: NWConnection, state: ConnectionRunState) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+            guard let self = self else { return }
+            if let data = data, !data.isEmpty {
+                state.lock.lock()
+                state.buffer.append(data)
+                let currentCopy = state.buffer
+                state.lock.unlock()
+
+                if Self.isCompleteHTTP11Message(currentCopy) {
+                    state.finish(with: .success(currentCopy))
+                    return
+                }
+            }
+
+            if let error = error {
+                state.lock.lock()
+                let buffered = state.buffer
+                state.lock.unlock()
+                if !buffered.isEmpty && Self.hasHeaderTerminator(buffered) {
+                    state.finish(with: .success(buffered))
+                } else {
+                    state.finish(with: .failure(error))
+                }
+                return
+            }
+
+            if isComplete {
+                state.lock.lock()
+                let buffered = state.buffer
+                state.lock.unlock()
+                if buffered.isEmpty {
+                    state.finish(with: .failure(NSError(
+                        domain: "CellularHTTPClient",
+                        code: NSURLErrorZeroByteResource,
+                        userInfo: [NSLocalizedDescriptionKey: "Máy chủ đóng kết nối 4G không có dữ liệu."]
+                    )))
+                } else {
+                    state.finish(with: .success(buffered))
+                }
+                return
+            }
+
+            self.receiveLoop(on: conn, state: state)
+        }
+    }
+
+    // MARK: - HTTP/1.1 Framing & Response Parser
+
+    private static let headerDelimiter = Data("\r\n\r\n".utf8)
+    private static let chunkedTerminator = Data("\r\n0\r\n\r\n".utf8)
+    private static let chunkedEmptyTerminator = Data("0\r\n\r\n".utf8)
+
+    private static func hasHeaderTerminator(_ data: Data) -> Bool {
+        data.range(of: headerDelimiter) != nil
+    }
+
+    private static func isCompleteHTTP11Message(_ data: Data) -> Bool {
+        guard let sepRange = data.range(of: headerDelimiter) else { return false }
+        let headerData = data[data.startIndex..<sepRange.lowerBound]
+        guard let headerStr = String(data: headerData, encoding: .utf8) ?? String(data: headerData, encoding: .isoLatin1) else {
+            return false
+        }
+        let bodyStart = sepRange.upperBound
+        let bodyCount = data.distance(from: bodyStart, to: data.endIndex)
+
+        let headerLines = headerStr.components(separatedBy: "\r\n")
+        if let firstLine = headerLines.first {
+            let parts = firstLine.split(separator: " ")
+            if parts.count >= 2, let code = Int(parts[1]), code == 204 || code == 304 {
+                return true
+            }
+        }
+
+        var contentLength: Int? = nil
+        var isChunked = false
+        for line in headerLines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces).lowercased()
+            if name == "content-length", let len = Int(val) {
+                contentLength = len
+            } else if name == "transfer-encoding", val.contains("chunked") {
+                isChunked = true
+            }
+        }
+
+        if let expected = contentLength {
+            return bodyCount >= expected
+        }
+        if isChunked {
+            let bodySlice = data[bodyStart..<data.endIndex]
+            return bodySlice.hasSuffix(chunkedTerminator) || bodySlice == chunkedEmptyTerminator
+        }
+        return false
+    }
+
+    private struct ParsedHTTPResponse {
+        let statusCode: Int
+        let headers: [String: String]
+        let originalCaseHeaders: [String: String]
+        let body: Data
+    }
+
+    private func parseHTTP11Response(_ raw: Data, url: URL) throws -> ParsedHTTPResponse {
+        guard let sepRange = raw.range(of: Self.headerDelimiter) else {
+            throw NSError(
+                domain: "CellularHTTPClient",
+                code: NSURLErrorBadServerResponse,
+                userInfo: [NSLocalizedDescriptionKey: "Phản hồi HTTP không hợp lệ từ \(url.host ?? "")."]
+            )
+        }
+
+        let headerData = raw[raw.startIndex..<sepRange.lowerBound]
+        let bodySlice = Data(raw[sepRange.upperBound..<raw.endIndex])
+        guard let headerText = String(data: headerData, encoding: .utf8) ?? String(data: headerData, encoding: .isoLatin1) else {
+            throw URLError(.cannotParseResponse)
+        }
+
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let statusLine = lines.first else {
+            throw URLError(.cannotParseResponse)
+        }
+        let statusParts = statusLine.split(separator: " ")
+        guard statusParts.count >= 2, let statusCode = Int(statusParts[1]) else {
+            throw URLError(.cannotParseResponse)
+        }
+
+        var lowerHeaders: [String: String] = [:]
+        var origHeaders: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
+            let val = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            lowerHeaders[key.lowercased()] = val
+            origHeaders[key] = val
+        }
+
+        let decodedBody: Data
+        if let te = lowerHeaders["transfer-encoding"]?.lowercased(), te.contains("chunked") {
+            decodedBody = decodeChunkedBody(bodySlice)
+        } else if let clStr = lowerHeaders["content-length"], let cl = Int(clStr), cl >= 0, bodySlice.count > cl {
+            decodedBody = Data(bodySlice.prefix(cl))
+        } else {
+            decodedBody = bodySlice
+        }
+
+        return ParsedHTTPResponse(
+            statusCode: statusCode,
+            headers: lowerHeaders,
+            originalCaseHeaders: origHeaders,
+            body: decodedBody
+        )
+    }
+
+    private func decodeChunkedBody(_ data: Data) -> Data {
+        let crlf = Data("\r\n".utf8)
+        var result = Data()
+        var idx = data.startIndex
+
+        while idx < data.endIndex {
+            guard let lineEnd = data.range(of: crlf, in: idx..<data.endIndex) else {
+                break
+            }
+            let sizeLineData = data[idx..<lineEnd.lowerBound]
+            guard let sizeLine = String(data: sizeLineData, encoding: .ascii) else { break }
+            let hexPart = sizeLine.split(separator: ";").first?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard let chunkSize = Int(hexPart, radix: 16) else { break }
+            idx = lineEnd.upperBound
+            if chunkSize == 0 {
+                break
+            }
+            guard let chunkEnd = data.index(idx, offsetBy: chunkSize, limitedBy: data.endIndex) else {
+                result.append(data[idx..<data.endIndex])
+                break
+            }
+            result.append(data[idx..<chunkEnd])
+            idx = chunkEnd
+            if idx < data.endIndex, let nextCRLF = data.range(of: crlf, in: idx..<data.endIndex), nextCRLF.lowerBound == idx {
+                idx = nextCRLF.upperBound
+            }
+        }
+        return result
+    }
+}
+
+private extension Data {
+    func hasSuffix(_ suffix: Data) -> Bool {
+        guard count >= suffix.count else { return false }
+        let start = index(endIndex, offsetBy: -suffix.count)
+        return self[start..<endIndex] == suffix
+    }
+}

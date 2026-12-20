@@ -685,7 +685,8 @@ final class GeminiService {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue(firstKey, forHTTPHeaderField: "x-goog-api-key")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        request.timeoutInterval = 20
+        let (data, response) = try await CellularHTTPClient.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let msg = String(data: data, encoding: .utf8) ?? ""
@@ -898,10 +899,10 @@ final class GeminiService {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(cleanKey, forHTTPHeaderField: "x-goog-api-key")
-        request.timeoutInterval = 60
+        request.timeoutInterval = 25
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await CellularHTTPClient.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw GeminiError.emptyResponse
         }

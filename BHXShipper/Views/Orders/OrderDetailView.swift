@@ -809,7 +809,7 @@ struct OrderDetailView: View {
         isDownloadingCloud = true
         Task {
             defer { isDownloadingCloud = false }
-            if let (data, _) = try? await URLSession.shared.data(from: url),
+            if let (data, _) = try? await CellularHTTPClient.shared.data(from: url),
                let img = UIImage(data: data) {
                 cloudReceiptImage = img
             }
@@ -817,31 +817,22 @@ struct OrderDetailView: View {
     }
 
     private func reScanWithGemini(order: Order, image: UIImage) {
+        guard store.settings.isGeminiConfigured else {
+            store.showToast("Chưa có Gemini API Key — hãy thêm Key trong Cài đặt")
+            return
+        }
         isReScanning = true
         Task {
             defer { isReScanning = false }
-            var result: GeminiImageAnalysisResult?
-            var usedOffline = false
-
-            if store.settings.preferOfflineOCR || !store.settings.isGeminiConfigured {
-                result = await LocalBHXOCRService.shared.analyzeImage(image)
-                usedOffline = true
-            } else {
-                do {
-                    result = try await GeminiService.shared.analyzeImage(image, settings: store.settings)
-                } catch {
-                    if let fallback = await LocalBHXOCRService.shared.analyzeImage(image) {
-                        result = fallback
-                        usedOffline = true
-                    } else {
-                        store.showToast("Lỗi OCR: \(error.localizedDescription)")
-                        return
-                    }
-                }
+            let result: GeminiImageAnalysisResult
+            do {
+                result = try await GeminiService.shared.analyzeImage(image, settings: store.settings)
+            } catch {
+                store.showToast("Lỗi đọc AI: \(error.localizedDescription)")
+                return
             }
 
-            if let res = result,
-               let first = store.buildReviewDrafts(from: res, originalImage: image).first {
+            if let first = store.buildReviewDrafts(from: result, originalImage: image).first {
                 var updated = order
                 updated.invoiceCode = first.invoiceCode
                 updated.deliveryCode = first.deliveryCode
@@ -860,9 +851,9 @@ struct OrderDetailView: View {
                 updated.ocrStatus = .done
                 updated.status = first.status
                 store.saveOrder(updated)
-                store.showToast(usedOffline ? "Đã đọc Offline" : "Đã quét AI")
+                store.showToast("Đã quét lại bằng AI!")
             } else {
-                store.showToast("Không nhận diện được hóa đơn")
+                store.showToast("AI không nhận diện được hóa đơn")
             }
         }
     }
@@ -947,6 +938,26 @@ private struct OrderEditSheet: View {
                     Toggle("Khách đã trả tiền", isOn: $order.customerPaid)
                     DatePicker("Thời gian", selection: $order.deliveryTime)
                         .environment(\.locale, Locale(identifier: "vi_VN"))
+                    if !Calendar.current.isDateInToday(order.deliveryTime) {
+                        Button {
+                            let cal = Calendar.current
+                            let now = Date()
+                            var comps = cal.dateComponents([.year, .month, .day], from: now)
+                            let timeComps = cal.dateComponents([.hour, .minute, .second], from: order.deliveryTime)
+                            comps.hour = timeComps.hour
+                            comps.minute = timeComps.minute
+                            comps.second = timeComps.second
+                            if let merged = cal.date(from: comps) {
+                                order.deliveryTime = merged > now ? now : merged
+                            } else {
+                                order.deliveryTime = now
+                            }
+                        } label: {
+                            Label("Đặt ngày đơn về Hôm nay", systemImage: "calendar.badge.clock")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.orange)
+                        }
+                    }
                 }
 
                 Section("Tiền (VNĐ)") {

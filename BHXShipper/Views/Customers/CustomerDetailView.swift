@@ -709,7 +709,7 @@ struct CustomerDetailView: View {
             guard let urlStr = photo.cloudUrl, !urlStr.isEmpty, cloudHouseImages[urlStr] == nil,
                   let url = URL(string: urlStr) else { continue }
             Task {
-                if let (data, _) = try? await URLSession.shared.data(from: url),
+                if let (data, _) = try? await CellularHTTPClient.shared.data(from: url),
                    let img = UIImage(data: data) {
                     cloudHouseImages[urlStr] = img
                 }

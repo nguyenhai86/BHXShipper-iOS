@@ -3,8 +3,10 @@ import UIKit
 
 struct DashboardView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedDate: Date = Date()
+    @State private var lastActiveDayStart: Date = Calendar.current.startOfDay(for: Date())
     @State private var showHandoverSheet = false
     @State private var handoverAllPending = false
     @State private var showDailyCollageSheet = false
@@ -172,6 +174,25 @@ struct DashboardView: View {
                     ZoomableImageView(image: item.image, title: item.title)
                 }
             }
+            .onAppear {
+                refreshSelectedDateIfNewDay()
+            }
+            .onChange(of: scenePhase) { newPhase in
+                if newPhase == .active {
+                    refreshSelectedDateIfNewDay()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                refreshSelectedDateIfNewDay()
+            }
+        }
+    }
+
+    private func refreshSelectedDateIfNewDay() {
+        let todayStart = Calendar.current.startOfDay(for: Date())
+        if !Calendar.current.isDate(lastActiveDayStart, inSameDayAs: todayStart) {
+            lastActiveDayStart = todayStart
+            selectedDate = Date()
         }
     }
 

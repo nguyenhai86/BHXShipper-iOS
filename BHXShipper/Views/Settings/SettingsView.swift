@@ -36,9 +36,14 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                // 1. AI Đọc Hóa Đơn
-                Section("AI") {
-                    Toggle("Ưu tiên đọc Offline", isOn: $draftSettings.preferOfflineOCR)
+                // 1. Mạng 4G & AI Đọc Hóa Đơn (bắt buộc dùng Gemini AI cho hóa đơn giấy in nhiệt)
+                Section {
+                    Toggle(isOn: $draftSettings.forceCellularOnly) {
+                        Label("Chỉ dùng 4G/5G (chặn Wi-Fi)", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .onChange(of: draftSettings.forceCellularOnly) { _ in
+                        saveSettings()
+                    }
 
                     NavigationLink {
                         GeminiKeysSettingsView(draftSettings: $draftSettings, onSave: saveSettings)
@@ -52,6 +57,12 @@ struct SettingsView: View {
                                 .foregroundColor(activeCount > 0 ? .green : .orange)
                         }
                     }
+                } header: {
+                    Text("Mạng & AI")
+                } footer: {
+                    Text(draftSettings.forceCellularOnly
+                         ? "App luôn đi 100% qua 4G/5G kể cả khi iPhone đang bắt Wi-Fi yếu."
+                         : "Đang dùng mạng mặc định của iPhone (Wi-Fi / 4G).")
                 }
 
                 // 1.5. Thông báo nhắc nợ tiền & hẹn/nợ hàng (hằng ngày trên iPhone)
@@ -656,7 +667,9 @@ private struct AdvancedSyncSettingsView: View {
     var body: some View {
         Form {
             Section("Lịch chạy ngầm") {
-                Toggle("Chỉ qua Wi-Fi", isOn: $draftSettings.syncWifiOnly)
+                if !draftSettings.forceCellularOnly {
+                    Toggle("Chỉ qua Wi-Fi", isOn: $draftSettings.syncWifiOnly)
+                }
                 Toggle("Tự đồng bộ đêm", isOn: $draftSettings.nightSyncEnabled)
                 if draftSettings.nightSyncEnabled {
                     Stepper(

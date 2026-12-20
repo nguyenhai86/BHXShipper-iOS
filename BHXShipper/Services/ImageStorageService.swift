@@ -610,4 +610,67 @@ final class ImageStorageService {
             ))
         }
     }
+
+    // MARK: - Pending Capture Disk Queue (Chống mất ảnh khi mất sóng / thoát màn hình)
+
+    private static let pendingCaptureSavedAtKey = "bhx_pending_capture_saved_at_v1"
+
+    private func pendingCaptureFolderURL() -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let url = docs.appendingPathComponent("PendingCaptureQueue", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// Lưu đệm ngay bộ ảnh vừa chụp xuống ổ đĩa iPhone (chất lượng cao cho AI, không bao giờ mất ảnh khi đổi mạng/thoát màn hình)
+    func savePendingCaptureBatch(_ images: [UIImage]) {
+        clearPendingCaptureBatch()
+        guard !images.isEmpty else { return }
+        let folder = pendingCaptureFolderURL()
+        var savedAny = false
+        for (idx, img) in images.enumerated() {
+            let ready = prepareForOCR(img, maxDimension: 2048)
+            if let data = ready.jpegData(compressionQuality: 0.85) {
+                let fileName = String(format: "%02d.jpg", idx)
+                let fileURL = folder.appendingPathComponent(fileName)
+                if (try? data.write(to: fileURL, options: .atomic)) != nil {
+                    savedAny = true
+                }
+            }
+        }
+        if savedAny {
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.pendingCaptureSavedAtKey)
+        }
+    }
+
+    func pendingCaptureSummary() -> (count: Int, savedAt: Date?) {
+        let folder = pendingCaptureFolderURL()
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.hasSuffix(".jpg") }
+        guard !files.isEmpty else { return (0, nil) }
+        let ts = UserDefaults.standard.double(forKey: Self.pendingCaptureSavedAtKey)
+        let date = ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+        return (files.count, date)
+    }
+
+    func loadPendingCaptureBatch() -> [UIImage] {
+        let folder = pendingCaptureFolderURL()
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.hasSuffix(".jpg") }
+            .sorted()
+        return files.compactMap { name in
+            let url = folder.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return UIImage(data: data)
+        }
+    }
+
+    func clearPendingCaptureBatch() {
+        let folder = pendingCaptureFolderURL()
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for name in files {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+        UserDefaults.standard.removeObject(forKey: Self.pendingCaptureSavedAtKey)
+    }
 }

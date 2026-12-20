@@ -189,7 +189,7 @@ struct ReceiptCollageSheet: View {
                 if ImageStorageService.shared.loadImage(relativePath: order.localImagePath) == nil,
                    let urlStr = order.cloudImageUrl,
                    let url = URL(string: urlStr),
-                   let (data, _) = try? await URLSession.shared.data(from: url),
+                   let (data, _) = try? await CellularHTTPClient.shared.data(from: url),
                    let img = UIImage(data: data) {
                     cloudImages[order.id] = img
                 }
