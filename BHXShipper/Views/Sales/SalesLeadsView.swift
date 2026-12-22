@@ -12,6 +12,7 @@ struct SalesLeadsView: View {
     @State private var showAddSheet: Bool = false
     @State private var editingInterest: CustomerInterest? = nil
     @State private var editingPromise: CustomerPromise? = nil
+    @State private var zaloContext: ZaloTemplateContext? = nil
 
     private var productGroups: [SalesProductGroup] {
         store.salesProductGroups
@@ -126,6 +127,9 @@ struct SalesLeadsView: View {
             }
             .sheet(item: $editingPromise) { promise in
                 PromiseFormSheet(existingPromise: promise)
+            }
+            .sheet(item: $zaloContext) { ctx in
+                ZaloQuickTemplateSheet(context: ctx)
             }
             .onChange(of: store.customerInterests) { _ in
                 if let key = selectedProductKey, !productGroups.contains(where: { $0.productKey == key }) {
@@ -301,6 +305,11 @@ struct SalesLeadsView: View {
                     .textCase(nil)
                 }
             }
+
+            Color.clear
+                .frame(height: 92)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
         }
         .listStyle(.plain)
         .background(Color(.systemGroupedBackground))
@@ -375,9 +384,15 @@ struct SalesLeadsView: View {
                         ExternalAppsHelper.callPhone(phone)
                     }
                     if !hasNoZalo && !zaloURL.isEmpty {
-                        CircleIconButton(systemName: "message.fill", tint: .blue, size: 32, accessibilityLabel: "Mở Zalo") {
-                            ExternalAppsHelper.openZalo(phone: phone, customLink: zaloURL)
-                            store.showToast("Đã copy & mở Zalo")
+                        CircleIconButton(systemName: "message.fill", tint: .blue, size: 32, accessibilityLabel: "Zalo mẫu báo hàng") {
+                            zaloContext = ZaloTemplateContext(
+                                phone: phone,
+                                customZaloLink: zaloURL,
+                                customerName: displayName,
+                                itemName: promise.itemName,
+                                address: linkedCust?.address ?? "",
+                                preferredCategory: .salesOffer
+                            )
                         }
                     }
                 }
@@ -388,12 +403,7 @@ struct SalesLeadsView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(.secondarySystemGroupedBackground))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Color.indigo.opacity(0.24), lineWidth: 1)
-        )
-        .cornerRadius(14)
+        .bhxModernCard(cornerRadius: 15, accentStrip: .indigo)
     }
 
     // MARK: - Row: Khách tiềm năng
@@ -478,9 +488,17 @@ struct SalesLeadsView: View {
                     }
                     if !hasNoZalo && !zaloURL.isEmpty {
                         CircleIconButton(systemName: "message.fill", tint: .blue, size: 32, accessibilityLabel: "Nhắn Zalo mời khách") {
-                            store.markInterestContacted(interest)
-                            ExternalAppsHelper.openZalo(phone: phone, customLink: zaloURL)
-                            store.showToast("Đã copy & mở Zalo")
+                            zaloContext = ZaloTemplateContext(
+                                phone: phone,
+                                customZaloLink: zaloURL,
+                                customerName: displayName,
+                                itemName: interest.productName,
+                                address: linkedCust?.address ?? "",
+                                preferredCategory: .salesOffer,
+                                onOpened: {
+                                    store.markInterestContacted(interest)
+                                }
+                            )
                         }
                     }
                 } else {
@@ -501,8 +519,7 @@ struct SalesLeadsView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(.secondarySystemGroupedBackground))
-        .cornerRadius(14)
+        .bhxModernCard(cornerRadius: 15, accentStrip: interest.isHighPriority && !contactedToday ? .orange : nil)
         .opacity(contactedToday ? 0.65 : 1.0)
     }
 

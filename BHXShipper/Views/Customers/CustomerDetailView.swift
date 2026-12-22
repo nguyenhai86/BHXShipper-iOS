@@ -23,6 +23,7 @@ struct CustomerDetailView: View {
     @State private var zoomTitle: String = "Ảnh"
     @State private var cloudHouseImages: [String: UIImage] = [:]
     @State private var photoSaver = PhotoAlbumSaver()
+    @State private var zaloContext: ZaloTemplateContext? = nil
 
     private var customer: Customer? {
         store.customers.first { $0.id == customerId }
@@ -134,8 +135,16 @@ struct CustomerDetailView: View {
                             ExternalAppsHelper.callPhone(customer.phone)
                         }
                         actionPill(icon: customer.hasNoZalo ? "nosign" : "message.fill", tint: customer.hasNoZalo ? .gray : .blue, disabled: customer.effectiveZaloURL.isEmpty) {
-                            ExternalAppsHelper.openZalo(phone: customer.phone, customLink: customer.effectiveZaloURL)
-                            store.showToast("Đã copy & mở Zalo")
+                            if customer.hasNoZalo {
+                                store.showToast("Khách không dùng Zalo")
+                            } else {
+                                zaloContext = ZaloTemplateContext(
+                                    phone: customer.phone,
+                                    customZaloLink: customer.effectiveZaloURL,
+                                    customerName: customer.name,
+                                    address: customer.address
+                                )
+                            }
                         }
                         actionPill(icon: "map.fill", tint: .orange, disabled: !customer.hasCoordinates && customer.address.isEmpty) {
                             ExternalAppsHelper.openGoogleMaps(latitude: customer.latitude, longitude: customer.longitude, address: customer.address)
@@ -589,9 +598,14 @@ struct CustomerDetailView: View {
                     }
                 }
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 98)
         }
         .background(Color(.systemGroupedBackground))
+        .sheet(item: $zaloContext) { ctx in
+            ZaloQuickTemplateSheet(context: ctx)
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {

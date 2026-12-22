@@ -17,7 +17,10 @@ struct DashboardView: View {
     @State private var showUnpaidDebtSheet = false
     @State private var showPromisesSheet = false
     @State private var showCashReconcileSheet = false
+    @State private var cashReconcileInitialMode: CashReconcileMode = .overview
     @State private var showPeriodAnalyticsSheet = false
+    @State private var showDeliveryCockpit = false
+    @State private var deliveryCockpitInitialTab: DeliveryCockpitTab = .cockpit
     @State private var expandedCashierGroupIds: Set<String> = []
 
     private var dayOrders: [Order] {
@@ -77,10 +80,16 @@ struct DashboardView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 12) {
+                VStack(spacing: 13) {
+                    shiftHeaderBar
                     quickSearchRow
                     dateRow
                     heroCashCard
+                    deliveryMissionCard
+
+                    if Calendar.current.isDateInToday(selectedDate) && store.settings.dailyOrderGoal > 0 {
+                        dailyGoalStripCard
+                    }
 
                     if !store.unpaidCustomerOrders.isEmpty {
                         unpaidCustomerDebtCard
@@ -101,24 +110,18 @@ struct DashboardView: View {
                     dayOrdersSection
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 90)
+                .padding(.top, 6)
+                .padding(.bottom, 108)
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("BHX Shipper")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        showPeriodAnalyticsSheet = true
-                    } label: {
-                        Image(systemName: "chart.bar.xaxis")
-                    }
-                    .accessibilityLabel("Thống kê tuần tháng")
-                }
+            .toolbar(.hidden, for: .navigationBar)
+            .fullScreenCover(isPresented: $showDeliveryCockpit) {
+                DeliveryCockpitView(initialTab: deliveryCockpitInitialTab)
             }
             .sheet(isPresented: $showCashReconcileSheet) {
                 CashReconciliationSheet(
+                    initialMode: cashReconcileInitialMode,
                     onOpenDebts: {
                         showUnpaidDebtSheet = true
                     },
@@ -176,14 +179,17 @@ struct DashboardView: View {
             }
             .onAppear {
                 refreshSelectedDateIfNewDay()
+                store.ensureDeliveryRunIsToday()
             }
             .onChange(of: scenePhase) { newPhase in
                 if newPhase == .active {
                     refreshSelectedDateIfNewDay()
+                    store.ensureDeliveryRunIsToday()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                 refreshSelectedDateIfNewDay()
+                store.ensureDeliveryRunIsToday()
             }
         }
     }
@@ -198,6 +204,68 @@ struct DashboardView: View {
 
     // MARK: - Subviews
 
+    private var shiftHeaderBar: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Image(systemName: BHXTheme.shiftIconName)
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.orange)
+                    Text(BHXTheme.shiftGreeting)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                    if store.settings.forceCellularOnly {
+                        Text("4G")
+                            .font(.system(size: 9, weight: .heavy))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(BHXTheme.emerald.opacity(0.14))
+                            .foregroundColor(BHXTheme.emerald)
+                            .clipShape(Capsule())
+                    }
+                }
+                Text("BHX Shipper")
+                    .font(.title2.weight(.heavy))
+            }
+
+            Spacer()
+
+            HStack(spacing: 8) {
+                Button {
+                    BHXHaptic.light()
+                    deliveryCockpitInitialTab = .map
+                    showDeliveryCockpit = true
+                } label: {
+                    Image(systemName: "map.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 38, height: 38)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .foregroundColor(.blue)
+                        .clipShape(Circle())
+                        .shadow(color: Color.black.opacity(0.05), radius: 4, y: 2)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Bản đồ địa bàn")
+
+                Button {
+                    BHXHaptic.light()
+                    showPeriodAnalyticsSheet = true
+                } label: {
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 38, height: 38)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .foregroundColor(BHXTheme.emerald)
+                        .clipShape(Circle())
+                        .shadow(color: Color.black.opacity(0.05), radius: 4, y: 2)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Thống kê biểu đồ")
+            }
+        }
+        .padding(.top, 2)
+    }
+
     private var quickSearchRow: some View {
         HStack(spacing: 8) {
             Button {
@@ -206,18 +274,17 @@ struct DashboardView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                    Text("Tìm tên, SĐT, OV...")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(BHXTheme.emerald)
+                    Text("Tìm tên, SĐT, mã OV...")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                     Spacer()
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Color(.secondarySystemGroupedBackground))
-                .cornerRadius(11)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 10)
+                .bhxModernCard(cornerRadius: 13)
             }
             .buttonStyle(.plain)
 
@@ -227,10 +294,9 @@ struct DashboardView: View {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "shippingbox.fill")
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 40, height: 38)
-                        .background(Color(.secondarySystemGroupedBackground))
+                        .frame(width: 42, height: 40)
                         .foregroundColor(store.openPromises.isEmpty ? .indigo : .purple)
-                        .cornerRadius(11)
+                        .bhxModernCard(cornerRadius: 13)
                     if !store.openPromises.isEmpty {
                         Text("\(store.openPromises.count)")
                             .font(.system(size: 10, weight: .bold))
@@ -252,10 +318,9 @@ struct DashboardView: View {
             } label: {
                 Image(systemName: "person.text.rectangle")
                     .font(.subheadline.weight(.semibold))
-                    .frame(width: 40, height: 38)
-                    .background(Color(.secondarySystemGroupedBackground))
-                    .foregroundColor(.accentColor)
-                    .cornerRadius(11)
+                    .frame(width: 42, height: 40)
+                    .foregroundColor(BHXTheme.emerald)
+                    .bhxModernCard(cornerRadius: 13)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Tìm khách hàng")
@@ -265,9 +330,11 @@ struct DashboardView: View {
     private var dateRow: some View {
         HStack(spacing: 8) {
             pillDateButton("Hôm nay", active: Calendar.current.isDateInToday(selectedDate)) {
+                BHXHaptic.light()
                 selectedDate = Date()
             }
             pillDateButton("Hôm qua", active: Calendar.current.isDateInYesterday(selectedDate)) {
+                BHXHaptic.light()
                 selectedDate = Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date()
             }
             Spacer()
@@ -280,29 +347,36 @@ struct DashboardView: View {
     private func pillDateButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(active ? Color.accentColor : Color(.secondarySystemGroupedBackground))
+                .font(.caption.weight(.bold))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 7)
+                .background(active ? BHXTheme.emerald : Color(.secondarySystemGroupedBackground))
                 .foregroundColor(active ? .white : .primary)
                 .clipShape(Capsule())
+                .shadow(color: active ? BHXTheme.emerald.opacity(0.25) : .clear, radius: 4, y: 2)
         }
         .buttonStyle(.plain)
     }
 
     private var heroCashCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let totalShiftCash = cashHoldingToday + handedOverToday
+        let handoverRatio: Double = totalShiftCash > 0 ? min(1.0, Double(handedOverToday) / Double(totalShiftCash)) : 1.0
+        let rec = store.shiftCashReconciliation
+
+        return VStack(alignment: .leading, spacing: 11) {
             HStack {
                 HStack(spacing: 5) {
                     Image(systemName: cashHoldingToday > 0 ? "banknote.fill" : "checkmark.seal.fill")
-                    Text(cashHoldingToday > 0 ? "Cần nộp" : "Đã nộp đủ")
+                    Text(cashHoldingToday > 0 ? "Tiền cần nộp shop" : "Đã nộp đủ hôm nay")
                 }
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white.opacity(0.9))
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(.white.opacity(0.94))
 
                 Spacer()
 
                 Button {
+                    BHXHaptic.light()
+                    cashReconcileInitialMode = .overview
                     showCashReconcileSheet = true
                 } label: {
                     HStack(spacing: 4) {
@@ -329,81 +403,279 @@ struct DashboardView: View {
             }
 
             Text(cashHoldingToday.vndFormatted)
-                .font(.system(size: 32, weight: .bold, design: .rounded))
+                .font(.system(size: 34, weight: .heavy, design: .rounded))
                 .monospacedDigit()
                 .foregroundColor(.white)
 
-            let personalCKPending = pendingDayOrders.filter { $0.paymentMethod == .bankTransferShipper }
-            if !personalCKPending.isEmpty {
-                let ckTotal = personalCKPending.reduce(0) { $0 + $1.collectAmount }
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.left.arrow.right.circle.fill")
-                    Text("CK cá nhân (\(personalCKPending.count)): \(ckTotal.vndFormatted)")
-                        .monospacedDigit()
+            // Thanh tiến độ nộp tiền ca hiện tại
+            if totalShiftCash > 0 {
+                VStack(spacing: 4) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.22))
+                            Capsule().fill(Color.white)
+                                .frame(width: max(6, geo.size.width * handoverRatio))
+                        }
+                    }
+                    .frame(height: 5)
+
+                    HStack {
+                        Text("Đã nộp: \(handedOverToday.vndFormatted)")
+                        Spacer()
+                        Text("\(Int((handoverRatio * 100).rounded()))%")
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundColor(.white.opacity(0.88))
                 }
-                .font(.caption2.weight(.semibold))
-                .foregroundColor(Color(red: 1.0, green: 0.94, blue: 0.72))
+            }
+
+            // Dải tách 3 nguồn tiền nhỏ gọn bên trong thẻ Hero
+            if rec.totalPendingToShop > 0 {
+                HStack(spacing: 6) {
+                    heroMiniPill(icon: "banknote", text: "TM \(compactVND(rec.cashInPocketExpected))")
+                    if rec.personalBankExpected > 0 {
+                        heroMiniPill(icon: "building.columns", text: "CK \(compactVND(rec.personalBankExpected))")
+                    }
+                    if rec.unpaidInsidePending > 0 {
+                        heroMiniPill(icon: "exclamationmark.circle", text: "Nợ \(compactVND(rec.unpaidInsidePending))")
+                    }
+                    Spacer(minLength: 0)
+                }
             }
 
             if cashHoldingAll > cashHoldingToday {
                 HStack {
-                    Text("Tổng chờ nộp: \(cashHoldingAll.vndFormatted) (\(allPendingOrders.count))")
-                        .font(.caption2)
+                    Text("Gồm đơn cũ: \(cashHoldingAll.vndFormatted) (\(allPendingOrders.count))")
+                        .font(.caption2.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundColor(.white.opacity(0.92))
+                        .foregroundColor(.white.opacity(0.95))
                     Spacer()
                     Button("Nộp hết") {
                         handoverAllPending = true
                         showHandoverSheet = true
                     }
-                    .font(.caption2.weight(.bold))
+                    .font(.caption2.weight(.heavy))
                     .foregroundColor(.white)
                     .underline()
                 }
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button {
+                    BHXHaptic.medium()
                     handoverAllPending = false
                     showHandoverSheet = true
                 } label: {
-                    Label("Nộp tiền", systemImage: "banknote")
+                    Label("Nộp tiền", systemImage: "banknote.fill")
                         .font(.subheadline.weight(.bold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
+                        .padding(.vertical, 10)
                         .background(Color.white)
-                        .foregroundColor(cashHoldingToday > 0 ? .orange : .gray)
-                        .cornerRadius(10)
+                        .foregroundColor(cashHoldingToday > 0 ? BHXTheme.deepAmber : .gray)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .disabled(pendingDayOrders.isEmpty)
 
                 Button {
-                    showDailyCollageSheet = true
+                    BHXHaptic.light()
+                    cashReconcileInitialMode = .cashCounter
+                    showCashReconcileSheet = true
                 } label: {
-                    Label("\(collageEligibleDayOrders.count)", systemImage: "photo.stack")
+                    Label("Đếm tiền", systemImage: "square.grid.3x3.fill")
                         .font(.subheadline.weight(.bold))
-                        .monospacedDigit()
-                        .frame(width: 84)
-                        .padding(.vertical, 9)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
                         .background(Color.white.opacity(0.22))
                         .foregroundColor(.white)
-                        .cornerRadius(10)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                Button {
+                    showDailyCollageSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "photo.stack")
+                        Text("\(collageEligibleDayOrders.count)")
+                            .monospacedDigit()
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .frame(width: 68)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.22))
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .disabled(collageEligibleDayOrders.isEmpty)
                 .accessibilityLabel("Ghép ảnh tổng hợp")
             }
         }
         .padding(16)
-        .background(
-            LinearGradient(
-                colors: cashHoldingToday > 0
-                    ? [Color.orange, Color(red: 0.86, green: 0.36, blue: 0.12)]
-                    : [Color(red: 0.0, green: 0.56, blue: 0.31), Color(red: 0.0, green: 0.42, blue: 0.24)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-        .cornerRadius(16)
+        .background(cashHoldingToday > 0 ? BHXTheme.amberGradient : BHXTheme.emeraldGradient)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: (cashHoldingToday > 0 ? Color.orange : BHXTheme.emerald).opacity(0.30), radius: 12, y: 6)
+    }
+
+    private func heroMiniPill(icon: String, text: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .bold))
+            Text(text)
+                .font(.system(size: 11, weight: .bold))
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color.white.opacity(0.18))
+        .foregroundColor(.white)
+        .clipShape(Capsule())
+    }
+
+    /// Thẻ Chuyến Đi Giao & Bản đồ Địa bàn V6.0 (lối vào 1 chạm ngay trên Tổng quan)
+    private var deliveryMissionCard: some View {
+        let run = store.activeDeliveryRunOrders
+        let done = run.filter { store.isOrderDeliveredInRun($0.id) }.count
+        let leftOrders = run.filter { !store.isOrderDeliveredInRun($0.id) }
+        let leftCash = leftOrders.reduce(0) { $0 + ($1.status == .paidOnline ? 0 : $1.collectAmount) }
+        let gpsCustomersCount = store.customers.filter { $0.hasCoordinates }.count
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                ZStack {
+                    BHXTheme.cockpitGradient
+                    Image(systemName: "bicycle")
+                        .font(.title3.weight(.bold))
+                        .foregroundColor(.white)
+                }
+                .frame(width: 42, height: 42)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(run.isEmpty ? "Buồng lái Đi giao & Bản đồ" : "Chuyến giao hôm nay")
+                            .font(.subheadline.weight(.bold))
+                        if !run.isEmpty {
+                            Text("\(done)/\(run.count)")
+                                .font(.caption2.weight(.heavy))
+                                .monospacedDigit()
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(leftOrders.isEmpty ? Color.green.opacity(0.16) : BHXTheme.emerald.opacity(0.14))
+                                .foregroundColor(leftOrders.isEmpty ? .green : BHXTheme.emerald)
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    if run.isEmpty {
+                        Text("Địa bàn có \(gpsCustomersCount) nhà đã lưu GPS • Chạm để mở bản đồ")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    } else if leftOrders.isEmpty {
+                        Text("Đã giao xong toàn bộ \(run.count) điểm — sẵn sàng nộp thu ngân!")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.green)
+                    } else {
+                        Text("Còn \(leftOrders.count) điểm • Thu thêm \(leftCash.vndFormatted)")
+                            .font(.caption.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            if !run.isEmpty {
+                ProgressView(value: Double(done), total: Double(max(1, run.count)))
+                    .tint(leftOrders.isEmpty ? .green : BHXTheme.emerald)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    BHXHaptic.medium()
+                    deliveryCockpitInitialTab = .cockpit
+                    showDeliveryCockpit = true
+                } label: {
+                    Label(leftOrders.isEmpty && !run.isEmpty ? "Xem chuyến giao" : "Vào Buồng lái", systemImage: "play.fill")
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(BHXTheme.emerald)
+                        .foregroundColor(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    BHXHaptic.light()
+                    deliveryCockpitInitialTab = .map
+                    showDeliveryCockpit = true
+                } label: {
+                    Label("Bản đồ tuyến", systemImage: "map.fill")
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color.blue.opacity(0.14))
+                        .foregroundColor(.blue)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(13)
+        .bhxModernCard(cornerRadius: 18, accentStrip: BHXTheme.emerald)
+    }
+
+    /// Thanh tiến độ Mục tiêu đơn trong ngày & Ước tính thưởng
+    private var dailyGoalStripCard: some View {
+        let count = store.todayActiveOrdersCount
+        let goal = max(1, store.settings.dailyOrderGoal)
+        let ratio = min(1.0, Double(count) / Double(goal))
+        let reached = count >= goal
+        let bonus = store.todayEstimatedBonusAmount
+
+        return VStack(spacing: 7) {
+            HStack {
+                Label(
+                    reached ? "Đạt mục tiêu ngày!" : "Mục tiêu hôm nay",
+                    systemImage: reached ? "trophy.fill" : "flag.checkered"
+                )
+                .font(.caption.weight(.bold))
+                .foregroundColor(reached ? BHXTheme.emerald : .primary)
+
+                Spacer()
+
+                if bonus > 0 {
+                    Text("+\(bonus.vndFormatted)")
+                        .font(.caption2.weight(.bold))
+                        .monospacedDigit()
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(BHXTheme.emerald.opacity(0.14))
+                        .foregroundColor(BHXTheme.emerald)
+                        .clipShape(Capsule())
+                }
+
+                Text("\(count)/\(goal) đơn")
+                    .font(.caption.weight(.heavy))
+                    .monospacedDigit()
+                    .foregroundColor(reached ? BHXTheme.emerald : .orange)
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color(.systemGray5))
+                    Capsule()
+                        .fill(reached ? BHXTheme.emeraldGradient : BHXTheme.amberGradient)
+                        .frame(width: max(6, geo.size.width * ratio))
+                }
+            }
+            .frame(height: 6)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .bhxModernCard(cornerRadius: 14)
     }
 
     /// Cảnh báo gom toàn bộ đơn khách chưa trả tiền (cả hôm nay + những ngày hôm trước)
@@ -858,6 +1130,8 @@ struct UnpaidCustomerOrdersSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
+    @State private var zaloContext: ZaloTemplateContext? = nil
+
     var body: some View {
         NavigationStack {
             Group {
@@ -914,6 +1188,9 @@ struct UnpaidCustomerOrdersSheet: View {
                     Button { dismiss() } label: { Image(systemName: "xmark") }
                 }
             }
+            .sheet(item: $zaloContext) { ctx in
+                ZaloQuickTemplateSheet(context: ctx)
+            }
         }
     }
 
@@ -969,9 +1246,21 @@ struct UnpaidCustomerOrdersSheet: View {
                         ExternalAppsHelper.callPhone(phone)
                     }
                     if cust?.hasNoZalo != true {
-                        CircleIconButton(systemName: "message.fill", tint: .blue, size: 30, accessibilityLabel: "Zalo") {
-                            ExternalAppsHelper.openZalo(phone: phone, customLink: cust?.effectiveZaloURL)
-                            store.showToast("Đã copy & mở Zalo")
+                        CircleIconButton(systemName: "message.fill", tint: .blue, size: 30, accessibilityLabel: "Zalo mẫu nhắc nợ") {
+                            zaloContext = ZaloTemplateContext(
+                                phone: phone,
+                                customZaloLink: cust?.effectiveZaloURL,
+                                customerName: title,
+                                amountText: order.customerOwedAmount.vndFormatted,
+                                totalAmountText: (order.totalAmount > 0 ? order.totalAmount : order.customerOwedAmount).vndFormatted,
+                                dateText: order.deliveryTime.shortDateVN,
+                                slotText: order.deliverySlot,
+                                itemName: order.summary,
+                                address: !order.deliveryAddress.isEmpty ? order.deliveryAddress : (cust?.address ?? ""),
+                                invoiceCode: order.invoiceCode,
+                                deliveryCode: order.deliveryCode,
+                                preferredCategory: .debtReminder
+                            )
                         }
                     }
                 }

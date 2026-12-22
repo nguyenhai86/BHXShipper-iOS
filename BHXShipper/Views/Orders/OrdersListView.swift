@@ -47,6 +47,8 @@ struct OrdersListView: View {
     @State private var quickGPSConfirmCustomer: Customer? = nil
     @State private var quickPickerTargetOrder: Order? = nil
     @State private var quickPendingGPSAction: Bool = false
+    @State private var showCockpitForSelected: Bool = false
+    @State private var cockpitSelectedOrderIds: [String]? = nil
 
     private let quickStatuses: [OrderStatus] = [
         .pendingHandover, .handedOver, .paidOnline, .recordedOnly
@@ -349,6 +351,11 @@ struct OrdersListView: View {
                                 .listRowBackground(Color.clear)
                             }
                         }
+
+                        Color.clear
+                            .frame(height: isBatchMode ? 16 : 92)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
                     .listStyle(.plain)
                     .background(Color(.systemGroupedBackground))
@@ -375,10 +382,23 @@ struct OrdersListView: View {
                                 .foregroundColor(.secondary)
                             Text(totalCash.vndFormatted)
                                 .font(.subheadline.weight(.bold))
+                                .monospacedDigit()
                                 .foregroundColor(.orange)
                         }
 
                         Spacer()
+
+                        Button {
+                            BHXHaptic.medium()
+                            cockpitSelectedOrderIds = chosenOrders.map { $0.id }
+                            showCockpitForSelected = true
+                        } label: {
+                            Image(systemName: "bicycle")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(BHXTheme.emerald)
+                        .disabled(chosenOrders.isEmpty)
+                        .accessibilityLabel("Đi giao các đơn đã chọn")
 
                         Button {
                             openMultiStopRoute(for: chosenOrders)
@@ -410,6 +430,7 @@ struct OrdersListView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
+                    .padding(.bottom, 74)
                     .background(Color(.systemBackground).shadow(color: .black.opacity(0.08), radius: 5, y: -2))
                 }
             }
@@ -438,6 +459,9 @@ struct OrdersListView: View {
                         Image(systemName: hasExtraFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                     }
                 }
+            }
+            .fullScreenCover(isPresented: $showCockpitForSelected) {
+                DeliveryCockpitView(initialTab: .cockpit, initialOrderIds: cockpitSelectedOrderIds)
             }
             .sheet(isPresented: $showFilterSheet) {
                 OrderFilterSheet(
@@ -736,10 +760,15 @@ struct OrderRowCard: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .padding(.leading, 14)
+        .padding(.trailing, 11)
+        .padding(.vertical, 9)
+        .bhxModernCard(
+            cornerRadius: 15,
+            accentStrip: order.isCustomerOwing
+                ? .red
+                : (order.needsCashHandover ? (order.paymentMethod == .bankTransferShipper ? .purple : .orange) : order.status.color)
+        )
     }
 }
 

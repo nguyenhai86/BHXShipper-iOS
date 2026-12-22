@@ -65,6 +65,63 @@ struct SettingsView: View {
                          : "Đang dùng mạng mặc định của iPhone (Wi-Fi / 4G).")
                 }
 
+                // 1.2. Buồng lái, Mục tiêu ca & Mẫu tin nhắn Zalo công thức (V6.0)
+                Section {
+                    NavigationLink {
+                        ZaloTemplatesEditorView(draftSettings: $draftSettings, onSave: saveSettings)
+                    } label: {
+                        HStack {
+                            Label("Mẫu tin nhắn Zalo", systemImage: "text.bubble.fill")
+                            Spacer()
+                            Text("\(draftSettings.zaloTemplates.count) mẫu")
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundColor(BHXTheme.emerald)
+                        }
+                    }
+
+                    Stepper(value: $draftSettings.dailyOrderGoal, in: 0...80, step: 5) {
+                        HStack {
+                            Label("Mục tiêu đơn / ngày", systemImage: "flag.checkered")
+                            Spacer()
+                            Text(draftSettings.dailyOrderGoal == 0 ? "Tắt" : "\(draftSettings.dailyOrderGoal) đơn")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundColor(draftSettings.dailyOrderGoal == 0 ? .secondary : BHXTheme.emerald)
+                        }
+                    }
+
+                    HStack {
+                        Label("Thưởng ước tính / đơn", systemImage: "sparkles")
+                        Spacer()
+                        TextField("0", value: $draftSettings.estimatedBonusPerOrder, format: .number)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 96)
+                        Text("đ")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
+                    HStack {
+                        Label("Quỹ tiền lẻ đầu ca", systemImage: "wallet.pass.fill")
+                        Spacer()
+                        TextField("0", value: $draftSettings.openingChangeFund, format: .number)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 110)
+                        Text("đ")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                } header: {
+                    Text("Buồng lái & Mẫu Zalo")
+                } footer: {
+                    Text("Tự soạn mẫu Zalo dùng công thức {ten}, {tien}, {dia_chi}, {mon}...; Quỹ tiền lẻ đầu ca tự trừ ra khi đếm tờ tiền nộp thu ngân.")
+                }
+
                 // 1.5. Thông báo nhắc nợ tiền & hẹn/nợ hàng (hằng ngày trên iPhone)
                 Section("Nhắc hằng ngày") {
                     Toggle(isOn: $draftSettings.debtReminderEnabled) {
@@ -289,6 +346,12 @@ struct SettingsView: View {
                     } label: {
                         Label("Nhập từ JSON", systemImage: "square.and.arrow.down")
                     }
+                }
+
+                Section {
+                    Color.clear
+                        .frame(height: 76)
+                        .listRowBackground(Color.clear)
                 }
             }
             .navigationTitle("Cài đặt")

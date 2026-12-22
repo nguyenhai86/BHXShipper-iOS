@@ -1,14 +1,24 @@
 import SwiftUI
+import Charts
 
-/// Sheet Đối soát túi tiền cuối ca: kiểm tra chéo Tiền mặt trong túi + TK cá nhân + Khách nợ == Tổng phải nộp shop
+enum CashReconcileMode: String, CaseIterable, Identifiable {
+    case overview = "Tổng quan đối soát"
+    case cashCounter = "Đếm tờ tiền"
+
+    var id: String { rawValue }
+}
+
+/// Sheet Đối soát túi tiền cuối ca: kiểm tra chéo Tiền mặt trong túi + TK cá nhân + Khách nợ == Tổng phải nộp shop + Máy đếm tờ tiền
 struct CashReconciliationSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
+    var initialMode: CashReconcileMode = .overview
     var onOpenDebts: () -> Void
     var onOpenPromises: () -> Void = {}
     var onHandoverAll: () -> Void
 
+    @State private var selectedMode: CashReconcileMode = .overview
     @State private var showUnlinkedOrders: Bool = false
     @State private var pickerTargetOrder: Order? = nil
 
@@ -24,39 +34,99 @@ struct CashReconciliationSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    // 1. Tổng phải nộp shop (Hero tối giản)
-                    VStack(spacing: 8) {
-                        HStack {
-                            Text("Tổng phải nộp shop")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            if rec.isBalanced {
-                                Label("Khớp 100%", systemImage: "checkmark.seal.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(Color(red: 0.0, green: 0.56, blue: 0.31))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Color(red: 0.0, green: 0.56, blue: 0.31).opacity(0.12))
-                                    .clipShape(Capsule())
-                            }
-                        }
-
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(rec.totalPendingToShop.vndFormatted)
-                                .font(.system(size: 32, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundColor(rec.totalPendingToShop > 0 ? .primary : .secondary)
-                            Spacer()
-                            Text("\(rec.pendingOrderCount) đơn chờ nộp")
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundColor(.secondary)
+                    Picker("Chế độ đối soát", selection: $selectedMode) {
+                        ForEach(CashReconcileMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
                         }
                     }
-                    .padding(16)
-                    .background(Color(.systemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .pickerStyle(.segmented)
+
+                    if selectedMode == .cashCounter {
+                        CashDenominationCounterView(expectedCashInPocket: rec.cashInPocketExpected)
+                    } else {
+                        overviewContent
+                    }
+
+                    // 5. Nút nộp hết 1 chạm
+                    if rec.pendingOrderCount > 0 {
+                        Button {
+                            BHXHaptic.medium()
+                            dismiss()
+                            onHandoverAll()
+                        } label: {
+                            Label("Nộp ngay (\(rec.pendingOrderCount) đơn • \(rec.totalPendingToShop.vndFormatted))", systemImage: "checkmark.circle.fill")
+                                .font(.headline)
+                                .monospacedDigit()
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .background(BHXTheme.emeraldGradient)
+                                .foregroundColor(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .padding(.top, 4)
+                    }
+                }
+                .padding(16)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Đối soát & Đếm tiền")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                    }
+                }
+            }
+            .onAppear {
+                selectedMode = initialMode
+            }
+            .sheet(item: $pickerTargetOrder) { ord in
+                OrderCustomerPickerSheet(
+                    order: ord,
+                    selectedCustomerId: ord.customerId,
+                    onSelect: { cust in
+                        store.assignCustomer(cust, to: ord)
+                    }
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var overviewContent: some View {
+        // 1. Tổng phải nộp shop (Hero tối giản)
+        VStack(spacing: 8) {
+            HStack {
+                Text("Tổng phải nộp shop")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.secondary)
+                Spacer()
+                if rec.isBalanced {
+                    Label("Khớp 100%", systemImage: "checkmark.seal.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(BHXTheme.emerald)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(BHXTheme.emerald.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+            }
+
+            HStack(alignment: .firstTextBaseline) {
+                Text(rec.totalPendingToShop.vndFormatted)
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(rec.totalPendingToShop > 0 ? .primary : .secondary)
+                Spacer()
+                Text("\(rec.pendingOrderCount) đơn chờ nộp")
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(16)
+        .bhxModernCard(cornerRadius: 16)
 
                     // 2. Chi tiết 3 nguồn tiền cấu thành Tổng phải nộp
                     VStack(spacing: 0) {
@@ -265,47 +335,6 @@ struct CashReconciliationSheet: View {
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                     }
-
-                    // 5. Nút nộp hết 1 chạm
-                    if rec.pendingOrderCount > 0 {
-                        Button {
-                            dismiss()
-                            onHandoverAll()
-                        } label: {
-                            Label("Nộp ngay (\(rec.pendingOrderCount) đơn • \(rec.totalPendingToShop.vndFormatted))", systemImage: "checkmark.circle.fill")
-                                .font(.headline)
-                                .monospacedDigit()
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 14)
-                                .background(Color.accentColor)
-                                .foregroundColor(.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-                        .padding(.top, 4)
-                    }
-                }
-                .padding(16)
-            }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("Đối soát túi tiền")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                    }
-                }
-            }
-            .sheet(item: $pickerTargetOrder) { ord in
-                OrderCustomerPickerSheet(
-                    order: ord,
-                    selectedCustomerId: ord.customerId,
-                    onSelect: { cust in
-                        store.assignCustomer(cust, to: ord)
-                    }
-                )
-            }
-        }
     }
 
     private func checklistRow(icon: String, color: Color, title: String, detail: String) -> some View {
@@ -441,12 +470,116 @@ struct PeriodAnalyticsSheet: View {
 
                     // Phân bổ loại đơn
                     HStack(spacing: 8) {
-                        miniStatChip(icon: "bicycle", label: "Giao", count: stats.deliveryCount, color: .accentColor)
+                        miniStatChip(icon: "bicycle", label: "Giao", count: stats.deliveryCount, color: BHXTheme.emerald)
                         miniStatChip(icon: "storefront", label: "Tại ST", count: stats.storePickupCount, color: .secondary)
                         miniStatChip(icon: "creditcard", label: "CK 0đ", count: stats.bankTransferStoreCount, color: .blue)
                         if stats.cancelledCount > 0 {
                             miniStatChip(icon: "xmark.circle", label: "Hủy", count: stats.cancelledCount, color: .red)
                         }
+                    }
+
+                    // Ước tính thưởng theo đơn (nếu bật trong Cài đặt)
+                    if store.settings.estimatedBonusPerOrder > 0 {
+                        let estimatedBonus = stats.deliveryCount * store.settings.estimatedBonusPerOrder
+                        HStack(spacing: 12) {
+                            ZStack {
+                                BHXTheme.emerald.opacity(0.14)
+                                Image(systemName: "sparkles")
+                                    .font(.title3)
+                                    .foregroundColor(BHXTheme.emerald)
+                            }
+                            .frame(width: 38, height: 38)
+                            .clipShape(Circle())
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Ước tính thưởng đơn giao (\(selectedPeriod.rawValue))")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                                Text("\(stats.deliveryCount) đơn × \(store.settings.estimatedBonusPerOrder.vndFormatted)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Text(estimatedBonus.vndFormatted)
+                                .font(.headline.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundColor(BHXTheme.emerald)
+                        }
+                        .padding(14)
+                        .bhxModernCard(cornerRadius: 16, accentStrip: BHXTheme.emerald)
+                    }
+
+                    // Biểu đồ Swift Charts 1: Số đơn từng ngày (kèm đường mục tiêu ngày)
+                    if !stats.dailyPoints.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Label("Số đơn theo ngày", systemImage: "chart.bar.fill")
+                                    .font(.subheadline.weight(.bold))
+                                Spacer()
+                                if store.settings.dailyOrderGoal > 0 {
+                                    Text("Mục tiêu: \(store.settings.dailyOrderGoal)/ngày")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(.orange)
+                                }
+                            }
+
+                            Chart {
+                                ForEach(stats.dailyPoints) { pt in
+                                    BarMark(
+                                        x: .value("Ngày", pt.label),
+                                        y: .value("Đơn", pt.orderCount)
+                                    )
+                                    .foregroundStyle(
+                                        store.settings.dailyOrderGoal > 0 && pt.orderCount >= store.settings.dailyOrderGoal
+                                            ? BHXTheme.emerald
+                                            : BHXTheme.emerald.opacity(0.65)
+                                    )
+                                    .cornerRadius(4)
+                                }
+
+                                if store.settings.dailyOrderGoal > 0 {
+                                    RuleMark(y: .value("Mục tiêu", store.settings.dailyOrderGoal))
+                                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                                        .foregroundStyle(Color.orange.opacity(0.85))
+                                }
+                            }
+                            .frame(height: 168)
+                            .chartXAxis {
+                                AxisMarks(values: .automatic(desiredCount: selectedPeriod == .thisWeek ? 7 : 8)) { _ in
+                                    AxisValueLabel()
+                                        .font(.system(size: 10, weight: .medium))
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .bhxModernCard(cornerRadius: 16)
+                    }
+
+                    // Biểu đồ Swift Charts 2: Phân bổ theo khung ca (Sáng / Chiều / Tối)
+                    if stats.totalOrders > 0 {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("Khung giờ cao điểm", systemImage: "clock.fill")
+                                .font(.subheadline.weight(.bold))
+
+                            Chart(stats.shiftBuckets) { bucket in
+                                BarMark(
+                                    x: .value("Số đơn", bucket.orderCount),
+                                    y: .value("Ca", bucket.label)
+                                )
+                                .foregroundStyle(bucket.color)
+                                .cornerRadius(6)
+                                .annotation(position: .trailing) {
+                                    Text("\(bucket.orderCount)")
+                                        .font(.caption2.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            .frame(height: 118)
+                            .chartXAxis(.hidden)
+                        }
+                        .padding(14)
+                        .bhxModernCard(cornerRadius: 16)
                     }
 
                     // Nộp theo từng thu ngân

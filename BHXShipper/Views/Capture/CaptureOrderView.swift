@@ -1037,15 +1037,53 @@ private struct CompactDraftOrderCard: View {
     @State private var isRescanningAI: Bool = false
     @State private var showCustomerPicker: Bool = false
 
-    /// Tính số tiền thu khách lý thuyết từ hóa đơn giấy để kiểm tra chéo toán học
+    /// Tính số tiền thu khách lý thuyết từ hóa đơn giấy để kiểm tra chéo toán học:
+    /// Hỗ trợ cả 2 cách in của bill BHX (Tổng tiền CHƯA trừ điểm vs Tổng tiền ĐÃ trừ điểm/Quà Tặng VIP sẵn)
     private var expectedCollectAmount: Int {
-        max(0, draft.totalAmount - draft.pointsUsed - draft.transferAmount)
+        let netWithPoints = max(0, draft.totalAmount - draft.pointsUsed - draft.transferAmount)
+        if draft.pointsUsed > 0 {
+            let netAlreadyDeducted = max(0, draft.totalAmount - draft.transferAmount)
+            if abs(netAlreadyDeducted - draft.collectAmount) <= 1000 {
+                return netAlreadyDeducted
+            }
+            // Trường hợp AI trả số điểm thô (<1000) quy đổi 1 điểm = 1.000đ
+            if draft.pointsUsed < 1000 {
+                let netScaledPoints = max(0, draft.totalAmount - (draft.pointsUsed * 1000) - draft.transferAmount)
+                if abs(netScaledPoints - draft.collectAmount) <= 1000 {
+                    return netScaledPoints
+                }
+            }
+        }
+        return netWithPoints
     }
 
     private var hasMoneyMismatch: Bool {
-        draft.sourceType == .receiptPhoto &&
-        draft.totalAmount > 0 &&
-        abs(expectedCollectAmount - draft.collectAmount) > 1000
+        guard draft.sourceType == .receiptPhoto, draft.totalAmount > 0 else { return false }
+        // Nếu chênh lệch <= 1.000đ (làm tròn tiền mặt) -> hợp lệ
+        if abs(expectedCollectAmount - draft.collectAmount) <= 1000 {
+            return false
+        }
+        // Trường hợp bill có trừ điểm / Quà Tặng VIP (collectAmount > 0 và nhỏ hơn totalAmount một khoản chẵn 1.000đ hợp lý)
+        // nhưng AI chưa tách hết vào `pointsUsed` — tránh báo đỏ nhầm nếu có dấu hiệu trừ điểm trong text Vision!
+        let diff = (draft.totalAmount - draft.transferAmount) - draft.collectAmount
+        if draft.pointsUsed == 0 && diff > 0 && diff < draft.totalAmount && (diff % 500 == 0) {
+            let normVision = draft.visionRawText.vietnameseNormalized
+            let hasPointDeductionKeyword = normVision.contains("diem su dung") ||
+                normVision.contains("su dung diem") ||
+                normVision.contains("tru diem") ||
+                normVision.contains("tieu diem") ||
+                normVision.contains("doi diem") ||
+                normVision.contains("quet diem") ||
+                normVision.contains("qua tang vip") ||
+                normVision.contains("phieu mua") ||
+                normVision.contains("voucher") ||
+                normVision.contains("giam gia") ||
+                normVision.contains("chiet khau")
+            if hasPointDeductionKeyword {
+                return false
+            }
+        }
+        return true
     }
 
     var body: some View {
@@ -1442,7 +1480,7 @@ private struct CompactDraftOrderCard: View {
                         draft.status = draft.orderType == .storePickup ? .recordedOnly : .paidOnline
                     } else {
                         if draft.collectAmount == 0 && draft.totalAmount > 0 {
-                            draft.collectAmount = draft.totalAmount
+                            draft.collectAmount = max(0, draft.totalAmount - draft.pointsUsed - draft.transferAmount)
                         }
                         draft.status = Order.defaultStatus(
                             orderType: draft.orderType,
@@ -1507,6 +1545,10 @@ private struct CompactDraftOrderCard: View {
                         HStack(spacing: 8) {
                             miniField("Mã ĐGH", text: $draft.deliveryCode)
                             miniNumberField("Tổng đơn", value: $draft.totalAmount)
+                        }
+                        HStack(spacing: 8) {
+                            miniNumberField("Điểm sử dụng", value: $draft.pointsUsed)
+                            miniNumberField("Đã CK", value: $draft.transferAmount)
                         }
                         miniField("Nội dung chính", text: $draft.summary)
                         HStack(spacing: 8) {

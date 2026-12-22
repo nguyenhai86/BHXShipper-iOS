@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct MainTabView: View {
     @EnvironmentObject private var store: AppStore
@@ -6,78 +7,86 @@ struct MainTabView: View {
     @State private var selectedTab: Int = 0
     @State private var showCaptureSheet: Bool = false
 
+    init() {
+        // Ẩn TabBar mặc định để dùng thanh Floating Glass Dock V6.0 mà vẫn giữ nguyên trạng thái NavigationStack từng tab
+        UITabBar.appearance().isHidden = true
+    }
+
+    private var pendingHandoverCount: Int {
+        store.orders.filter { $0.needsCashHandover }.count
+    }
+
+    private var openSalesAttentionCount: Int {
+        store.openRestockPromises.count
+    }
+
+    private var dockItems: [BHXDockTabItem] {
+        [
+            BHXDockTabItem(tag: 0, title: "Tổng quan", icon: "chart.pie.fill", badgeCount: store.unpaidCustomerOrders.count),
+            BHXDockTabItem(tag: 1, title: "Đơn hàng", icon: "doc.text.fill", badgeCount: pendingHandoverCount),
+            BHXDockTabItem(tag: 2, title: "Chào hàng", icon: "megaphone.fill", badgeCount: openSalesAttentionCount),
+            BHXDockTabItem(tag: 3, title: "Khách", icon: "person.2.fill", badgeCount: 0),
+            BHXDockTabItem(tag: 4, title: "Cài đặt", icon: "gearshape.fill", badgeCount: 0)
+        ]
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             TabView(selection: $selectedTab) {
                 DashboardView()
-                    .tabItem {
-                        Label("Tổng quan", systemImage: "chart.pie.fill")
-                    }
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(0)
 
                 OrdersListView()
-                    .tabItem {
-                        Label("Đơn hàng", systemImage: "doc.text.fill")
-                    }
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(1)
 
                 SalesLeadsView()
-                    .tabItem {
-                        Label("Chào hàng", systemImage: "megaphone.fill")
-                    }
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(2)
 
                 CustomersListView()
-                    .tabItem {
-                        Label("Khách hàng", systemImage: "person.2.fill")
-                    }
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(3)
 
                 SettingsView()
-                    .tabItem {
-                        Label("Cài đặt", systemImage: "gearshape.fill")
-                    }
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(4)
             }
 
-            // Nút tròn tối giản Chụp đơn ở góc dưới phải (chỉ hiện trên Tổng quan & Đơn hàng)
-            if selectedTab == 0 || selectedTab == 1 {
-                HStack {
-                    Spacer()
-                    Button {
-                        showCaptureSheet = true
-                    } label: {
-                        Image(systemName: "camera.viewfinder")
-                            .font(.title2.weight(.semibold))
-                            .frame(width: 56, height: 56)
-                            .background(Color.accentColor)
-                            .foregroundColor(.white)
-                            .clipShape(Circle())
-                            .shadow(color: Color.accentColor.opacity(0.38), radius: 8, y: 4)
-                    }
-                    .accessibilityLabel("Chụp đơn mới")
-                    .padding(.trailing, 18)
-                    .padding(.bottom, 74)
+            // Thanh điều hướng kính mờ nổi + nút Chụp AI đồng bộ cùng hàng
+            FloatingGlassDock(
+                selectedTab: $selectedTab,
+                items: dockItems,
+                onCaptureTap: {
+                    showCaptureSheet = true
                 }
-                .ignoresSafeArea(.keyboard)
-            }
+            )
+            .ignoresSafeArea(.keyboard)
 
-            // Global Toast Banner
+            // Global Toast Banner hiện đại (nổi phía trên, kính mờ sắc nét)
             if let toast = store.toastMessage {
                 VStack {
-                    Text(toast)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color.black.opacity(0.82))
-                        .clipShape(Capsule())
-                        .shadow(radius: 6)
-                        .padding(.top, 12)
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(BHXTheme.mintHighlight)
+                        Text(toast)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(2)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.86))
+                    .clipShape(Capsule())
+                    .shadow(color: Color.black.opacity(0.22), radius: 10, y: 4)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
                     Spacer()
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
-                .animation(.easeInOut(duration: 0.2), value: store.toastMessage)
+                .animation(.spring(response: 0.28, dampingFraction: 0.8), value: store.toastMessage)
             }
         }
         .sheet(isPresented: $showCaptureSheet) {

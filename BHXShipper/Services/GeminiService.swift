@@ -249,7 +249,7 @@ final class GeminiService {
              * is_store_pickup: true nếu has_shipping_fee_line == false; ngược lại false.
              * delivery_slot: Tên khung giao nếu có (VD: "Siêu tốc", "Khung dài 4h", "Khung ngắn 30 phút", "Tiết kiệm 24h").
              * total_amount: Số tiền ở dòng "Tổng tiền:" (số nguyên VNĐ, VD 469500).
-             * points_used: Số tiền ở dòng "Điểm sử dụng:" (số nguyên VNĐ, mặc định 0).
+             * points_used: Số tiền khấu trừ điểm / Quà Tặng VIP / Phiếu mua hàng (số nguyên dương VNĐ, mặc định 0) từ các dòng như "Điểm sử dụng", "Trừ điểm", "Tiêu điểm", "Đổi điểm", "Quà tặng VIP", "Phiếu mua hàng / PMH / Voucher". Nếu in dấu âm (VD "-15.000") thì trả số dương 15000; nếu in theo số điểm kèm quy đổi tiền thì lấy số tiền VNĐ (1 điểm = 1.000đ). Nếu KHÔNG có dòng trừ điểm/voucher nào -> trả 0.
              * has_bank_transfer_line: true nếu trên hóa đơn có chữ "Chuyển khoản" (VD: "Chuyển khoản (Tiết kiệm: ...) 446.000" hoặc "Chuyển khoản 183.000"); ngược lại false.
              * transfer_amount: Số tiền ở dòng "Chuyển khoản" (số nguyên VNĐ, mặc định 0).
              * collect_amount: Số tiền ở dòng "Tổng tiền thu khách hàng:" (số nguyên VNĐ, VD 10000 hoặc 0 hoặc 101000). ĐẶC BIỆT: nếu dòng "Tổng tiền thu khách hàng:" ghi 0 -> BẮT BUỘC trả về 0! Nếu hóa đơn không có dòng "Tổng tiền thu khách hàng:" (đơn mua trực tiếp tại siêu thị), lấy theo dòng "Tiền mặt làm tròn" (hoặc total_amount).
@@ -467,11 +467,11 @@ final class GeminiService {
         - is_store_pickup: !has_shipping_fee_line.
         - delivery_slot: Khung giao nếu có ("Siêu tốc", "Khung dài 4h", "Khung ngắn 30 phút", "Tiết kiệm 24h").
         - total_amount: Số nguyên VNĐ ở dòng "Tổng tiền:".
-        - points_used: CHỈ lấy số nguyên VNĐ ở đúng dòng "Điểm sử dụng:" (nếu KHÔNG có dòng "Điểm sử dụng:" -> BẮT BUỘC trả 0! Tuyệt đối KHÔNG lấy nhầm Tổng tiền hay Tiền thu khách).
+        - points_used: Lấy tổng số tiền khấu trừ (số nguyên dương VNĐ) ở các dòng trừ điểm / Quà Tặng VIP / Phiếu mua hàng nằm trong khối thanh toán (VD: "Điểm sử dụng", "Trừ điểm", "Tiêu điểm", "Đổi điểm", "Quà tặng VIP", "Phiếu mua hàng / PMH / Voucher"). Nếu in dấu âm "-15.000" thì trả 15000; nếu ghi số điểm (VD "15 điểm" giảm 15.000đ) thì trả 15000 VNĐ. Nếu KHÔNG có dòng trừ điểm/voucher nào -> trả 0 (tuyệt đối KHÔNG lấy nhầm Tổng tiền hay Tiền thu khách).
         - has_bank_transfer_line: true nếu có chữ "Chuyển khoản"; ngược lại false.
         - transfer_amount: Số nguyên VNĐ ở dòng "Chuyển khoản" (mặc định 0).
         - collect_amount: Số nguyên VNĐ ở dòng "Tổng tiền thu khách hàng:" (nếu ghi 0 -> BẮT BUỘC trả 0! Nếu không có dòng này thì lấy "Tiền mặt làm tròn" hoặc total_amount).
-        - KIỂM TRA TOÁN HỌC BẮT BUỘC: total_amount - points_used - transfer_amount phải xấp xỉ collect_amount (làm tròn đến 1.000đ).
+        - KIỂM TRA TOÁN HỌC BẮT BUỘC: Đọc ĐÚNG số in trên dòng "Tổng tiền thu khách hàng:" làm chuẩn tuyệt đối. Thông thường (total_amount - points_used - transfer_amount) ≈ collect_amount, HOẶC nếu "Tổng tiền:" trên phiếu đã trừ sẵn điểm rồi thì (total_amount - transfer_amount) ≈ collect_amount (làm tròn đến 1.000đ).
         - payment_method: "CHUYEN_KHOAN_ST" nếu has_bank_transfer_line == true hoặc (transfer_amount > 0 && collect_amount == 0); ngược lại "TIEN_MAT".
         - customer_name: Tên khách từ dòng cuối "Hóa đơn tích điểm cho A/C <Tên> ***<4 số>".
         - customer_phone_last4: Đúng 4 chữ số cuối sau dấu ***.
@@ -543,6 +543,7 @@ final class GeminiService {
     }
 
     /// Bộ tự kiểm toán học & chuẩn hóa sau khi AI/OCR trả về:
+    /// - Quy đổi `points_used` nếu AI đọc theo đơn vị điểm (VD 15 -> 15.000đ)
     /// - Chặn `points_used` vô lý (VD bằng đúng Tổng tiền / Tiền thu khách khi khách vẫn trả tiền)
     /// - Tự bù `total_amount` nếu bị 0 nhưng `collect_amount` > 0
     /// - Chuẩn hóa mã NV 6 số (bỏ số 1 thừa do đọc nhầm dấu ':')
@@ -554,6 +555,13 @@ final class GeminiService {
 
         if total == 0 && (collect > 0 || transfer > 0) {
             total = collect + transfer
+        }
+        // Nếu AI đọc nhầm số điểm (VD 15 điểm) thay vì tiền VNĐ (15.000đ) mà nhân 1.000 khớp đúng tiền thu -> tự quy đổi!
+        if total > 0 && points > 0 && points < 1000 {
+            let scaled = points * 1000
+            if abs((total - scaled - transfer) - collect) <= 1000 {
+                points = scaled
+            }
         }
         if total > 0 && points > 0 {
             if (collect > 0 && points >= total) ||

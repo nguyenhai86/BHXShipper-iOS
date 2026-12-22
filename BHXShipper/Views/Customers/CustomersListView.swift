@@ -16,6 +16,7 @@ struct CustomersListView: View {
     @State private var quickBarcodePreview: (image: UIImage, title: String)? = nil
     @State private var quickCameraCustomer: Customer? = nil
     @State private var quickGPSOverwriteCustomer: Customer? = nil
+    @State private var zaloContext: ZaloTemplateContext? = nil
 
     private var filteredCustomers: [Customer] {
         let normQuery = searchText.vietnameseNormalized
@@ -123,8 +124,12 @@ struct CustomersListView: View {
                                         store.showToast("Đã copy \(customer.normalizedPhone)")
                                     },
                                     onZaloTap: {
-                                        ExternalAppsHelper.openZalo(phone: customer.phone, customLink: customer.effectiveZaloURL)
-                                        store.showToast("Đã copy & mở Zalo")
+                                        zaloContext = ZaloTemplateContext(
+                                            phone: customer.phone,
+                                            customZaloLink: customer.effectiveZaloURL,
+                                            customerName: customer.name,
+                                            address: customer.address
+                                        )
                                     },
                                     onNoZaloTap: {
                                         store.showToast("Khách không dùng Zalo")
@@ -168,6 +173,11 @@ struct CustomersListView: View {
                             .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
                             .listRowBackground(Color.clear)
                         }
+
+                        Color.clear
+                            .frame(height: 92)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
                     .listStyle(.plain)
                     .background(Color(.systemGroupedBackground))
@@ -215,6 +225,9 @@ struct CustomersListView: View {
             }
             .sheet(isPresented: $showAddCustomer) {
                 CustomerFormView(existingCustomer: nil)
+            }
+            .sheet(item: $zaloContext) { ctx in
+                ZaloQuickTemplateSheet(context: ctx)
             }
             .sheet(isPresented: Binding(
                 get: { quickBarcodePreview != nil },
@@ -377,9 +390,12 @@ private struct CustomerRowCard: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color(.secondarySystemGroupedBackground))
-        .cornerRadius(12)
+        .padding(.leading, customer.severity == .neutral ? 10 : 14)
+        .padding(.trailing, 10)
+        .padding(.vertical, 9)
+        .bhxModernCard(
+            cornerRadius: 15,
+            accentStrip: customer.severity == .neutral ? nil : customer.severity.color
+        )
     }
 }

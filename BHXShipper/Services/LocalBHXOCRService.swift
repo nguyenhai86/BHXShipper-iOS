@@ -676,9 +676,16 @@ final class LocalBHXOCRService {
                 collectAmount = extractAmountFromLine(line, fallbackNext: nextLine)
             } else if norm.hasPrefix("tong tien") && !norm.contains("thu khach") {
                 totalAmount = extractAmountFromLine(line, fallbackNext: nextLine)
-            } else if norm.contains("diem su dung") {
-                // CHỈ lấy số tiền trên CHÍNH DÒNG "Điểm sử dụng" (không fallback sang dòng kế tiếp kẻo bốc nhầm Tổng tiền / Thu khách!)
-                pointsUsed = extractAmountFromLine(line, fallbackNext: "") ?? 0
+            } else if norm.contains("diem su dung") ||
+                        norm.contains("tru diem") ||
+                        norm.contains("tieu diem") ||
+                        norm.contains("doi diem") ||
+                        norm.contains("qua tang vip") ||
+                        norm.contains("phieu mua hang") {
+                // CHỈ lấy số tiền trên CHÍNH DÒNG trừ điểm/VIP (không fallback sang dòng kế tiếp kẻo bốc nhầm Tổng tiền / Thu khách!)
+                if let val = extractAmountFromLine(line, fallbackNext: "") {
+                    pointsUsed += val
+                }
             } else if norm.contains("chuyen khoan") {
                 hasBankTransferLine = true
                 transferAmount = extractAmountFromLine(line, fallbackNext: nextLine) ?? 0

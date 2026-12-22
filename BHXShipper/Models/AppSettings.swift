@@ -113,6 +113,12 @@ struct AppSettings: Codable, Equatable {
     // Danh sách nhãn khách hàng tự thêm
     var customCustomerTags: [String] = []
 
+    // V6.0: Buồng lái & Công cụ ca làm việc (Lưu cục bộ, tương thích ngược 100%)
+    var dailyOrderGoal: Int = 20
+    var estimatedBonusPerOrder: Int = 0
+    var openingChangeFund: Int = 0
+    var zaloTemplates: [ZaloQuickTemplate] = ZaloQuickTemplate.defaults
+
     init() {}
 
     /// Decoder tương thích ngược: tự động chuyển đổi API Key cũ sang danh sách `geminiKeyEntries` mà KHÔNG mất key đã lưu!
@@ -138,6 +144,14 @@ struct AppSettings: Codable, Equatable {
         phoneContactsSyncEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .phoneContactsSyncEnabled)) ?? true
         savedCashierNames = (try? c.decodeIfPresent([String].self, forKey: .savedCashierNames)) ?? []
         customCustomerTags = (try? c.decodeIfPresent([String].self, forKey: .customCustomerTags)) ?? []
+        dailyOrderGoal = (try? c.decodeIfPresent(Int.self, forKey: .dailyOrderGoal)) ?? 20
+        estimatedBonusPerOrder = (try? c.decodeIfPresent(Int.self, forKey: .estimatedBonusPerOrder)) ?? 0
+        openingChangeFund = (try? c.decodeIfPresent(Int.self, forKey: .openingChangeFund)) ?? 0
+        if let decodedTemplates = try? c.decodeIfPresent([ZaloQuickTemplate].self, forKey: .zaloTemplates) {
+            zaloTemplates = decodedTemplates
+        } else {
+            zaloTemplates = ZaloQuickTemplate.defaults
+        }
 
         // Tự động di chuyển các Key cũ (nếu chưa có trong danh sách mới)
         if geminiKeyEntries.isEmpty && !geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

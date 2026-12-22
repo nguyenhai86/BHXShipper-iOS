@@ -24,6 +24,30 @@ enum ExternalAppsHelper {
         }
     }
 
+    /// Copy sẵn nội dung tin nhắn mẫu vào Clipboard rồi mở thẳng khung chat Zalo của khách (shipper chỉ cần Dán -> Gửi)
+    static func openZaloWithMessage(phone: String, customLink: String? = nil, message: String) {
+        let cleanPhone = phone.normalizedVNPhone
+        let trimmedMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedMsg.isEmpty {
+            UIPasteboard.general.string = trimmedMsg
+        } else if !cleanPhone.isEmpty {
+            UIPasteboard.general.string = cleanPhone
+        }
+
+        let targetURLString: String
+        if let custom = customLink?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            targetURLString = custom
+        } else if !cleanPhone.isEmpty {
+            targetURLString = "https://zalo.me/\(cleanPhone)"
+        } else {
+            return
+        }
+
+        if let url = URL(string: targetURLString) {
+            UIApplication.shared.open(url)
+        }
+    }
+
     /// Gọi điện thoại 1 chạm
     static func callPhone(_ phone: String) {
         let clean = phone.normalizedVNPhone

@@ -31,6 +31,8 @@ struct OrderDetailView: View {
     @State private var gpsOverwriteConfirmCustomer: Customer? = nil
     @State private var houseCameraCustomer: Customer? = nil
     @State private var pendingQuickAction: PendingCustomerQuickAction? = nil
+    @State private var showChangeCalculator: Bool = false
+    @State private var zaloContext: ZaloTemplateContext? = nil
 
     private var order: Order? {
         store.orders.first { $0.id == orderId }
@@ -330,8 +332,24 @@ struct OrderDetailView: View {
                         Text(order.paymentMethod == .bankTransferShipper ? "Đưa két" : "Thu khách")
                             .font(.subheadline.weight(.bold))
                         Spacer()
+                        if order.status != .paidOnline && order.collectAmount > 0 {
+                            Button {
+                                BHXHaptic.light()
+                                showChangeCalculator = true
+                            } label: {
+                                Label("Thối", systemImage: "plus.forwardslash.minus")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.orange.opacity(0.14))
+                                    .foregroundColor(.orange)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
                         Text(order.status == .paidOnline ? "0đ (CK ST)" : order.collectAmount.vndFormatted)
                             .font(.title3.weight(.bold))
+                            .monospacedDigit()
                             .foregroundColor(order.status == .paidOnline ? .blue : (order.paymentMethod == .bankTransferShipper ? .purple : .orange))
                     }
                 }
@@ -423,7 +441,10 @@ struct OrderDetailView: View {
                             label: "SĐT",
                             phone: displayPhone,
                             zaloLink: linkedCustomer?.effectiveZaloURL,
-                            hasNoZalo: linkedCustomer?.hasNoZalo ?? false
+                            hasNoZalo: linkedCustomer?.hasNoZalo ?? false,
+                            order: order,
+                            customerName: displayName,
+                            address: displayAddress
                         )
                     } else if !order.customerPhoneLast4.isEmpty {
                         infoRow("SĐT", value: "•••\(order.customerPhoneLast4)")
@@ -435,7 +456,15 @@ struct OrderDetailView: View {
                             infoRow("Người nhận", value: order.receiverName, bold: true)
                         }
                         if !order.receiverPhone.isEmpty {
-                            contactActionRow(label: "SĐT nhận", phone: order.receiverPhone, zaloLink: nil, hasNoZalo: false)
+                            contactActionRow(
+                                label: "SĐT nhận",
+                                phone: order.receiverPhone,
+                                zaloLink: nil,
+                                hasNoZalo: false,
+                                order: order,
+                                customerName: order.receiverName.isEmpty ? displayName : order.receiverName,
+                                address: displayAddress
+                            )
                         }
                     }
 
@@ -519,9 +548,20 @@ struct OrderDetailView: View {
                 .background(Color(.secondarySystemGroupedBackground))
                 .cornerRadius(14)
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 98)
         }
         .background(Color(.systemGroupedBackground))
+        .sheet(isPresented: $showChangeCalculator) {
+            QuickChangeCalculatorSheet(
+                collectAmount: order.collectAmount,
+                customerName: linkedCustomer?.name.isEmpty == false ? linkedCustomer!.name : order.customerNameHint
+            )
+        }
+        .sheet(item: $zaloContext) { ctx in
+            ZaloQuickTemplateSheet(context: ctx)
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
@@ -744,7 +784,15 @@ struct OrderDetailView: View {
         }
     }
 
-    private func contactActionRow(label: String, phone: String, zaloLink: String?, hasNoZalo: Bool) -> some View {
+    private func contactActionRow(
+        label: String,
+        phone: String,
+        zaloLink: String?,
+        hasNoZalo: Bool,
+        order: Order,
+        customerName: String,
+        address: String
+    ) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(label).font(.caption2).foregroundColor(.secondary)
@@ -763,9 +811,22 @@ struct OrderDetailView: View {
                     store.showToast("Khách không dùng Zalo")
                 }
             } else {
-                CircleIconButton(systemName: "message.fill", tint: .blue, size: 34, accessibilityLabel: "Zalo") {
-                    ExternalAppsHelper.openZalo(phone: phone, customLink: zaloLink)
-                    store.showToast("Đã copy & mở Zalo")
+                CircleIconButton(systemName: "message.fill", tint: .blue, size: 34, accessibilityLabel: "Zalo mẫu") {
+                    let isZeroCK = order.status == .paidOnline || (order.paymentMethod == .bankTransferStore && order.collectAmount == 0)
+                    zaloContext = ZaloTemplateContext(
+                        phone: phone,
+                        customZaloLink: zaloLink,
+                        customerName: customerName,
+                        amountText: isZeroCK ? "0đ (đã chuyển khoản)" : order.collectAmount.vndFormatted,
+                        totalAmountText: (order.totalAmount > 0 ? order.totalAmount : order.collectAmount).vndFormatted,
+                        dateText: order.deliveryTime.shortDateVN,
+                        slotText: order.deliverySlot,
+                        itemName: order.summary,
+                        address: address,
+                        invoiceCode: order.invoiceCode,
+                        deliveryCode: order.deliveryCode,
+                        preferredCategory: order.isCustomerOwing ? .debtReminder : (isZeroCK ? .paidOnline : .arriving)
+                    )
                 }
             }
         }
