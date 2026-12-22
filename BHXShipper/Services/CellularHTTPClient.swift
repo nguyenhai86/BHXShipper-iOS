@@ -50,6 +50,7 @@ final class CellularHTTPClient: @unchecked Sendable {
     // MARK: - Core Cellular NWConnection HTTP/1.1 Engine
 
     private func performCellularRequest(_ request: URLRequest, remainingRedirects: Int) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
         guard let url = request.url, let host = url.host, !host.isEmpty else {
             throw URLError(.badURL)
         }
@@ -164,6 +165,47 @@ final class CellularHTTPClient: @unchecked Sendable {
         var continuation: CheckedContinuation<Data, Error>?
         var connection: NWConnection?
 
+        /// Gắn continuation an toàn: nếu task đã bị hủy hoặc state đã kết thúc trước đó -> resume ngay CancellationError để tuyệt đối không leak/treo!
+        func installContinuation(_ cont: CheckedContinuation<Data, Error>) -> Bool {
+            lock.lock()
+            if isFinished || Task.isCancelled {
+                isFinished = true
+                let waitItem = waitingTimer
+                waitingTimer = nil
+                let timeItem = timeoutTimer
+                timeoutTimer = nil
+                let conn = connection
+                connection = nil
+                lock.unlock()
+
+                waitItem?.cancel()
+                timeItem?.cancel()
+                conn?.stateUpdateHandler = nil
+                conn?.cancel()
+                cont.resume(throwing: CancellationError())
+                return false
+            }
+            continuation = cont
+            lock.unlock()
+            return true
+        }
+
+        /// Gắn connection & timer tổng an toàn: nếu state đã kết thúc trong lúc khởi tạo -> hủy connection ngay, không start!
+        func installConnection(_ conn: NWConnection, timeoutItem: DispatchWorkItem) -> Bool {
+            lock.lock()
+            if isFinished {
+                lock.unlock()
+                timeoutItem.cancel()
+                conn.stateUpdateHandler = nil
+                conn.cancel()
+                return false
+            }
+            connection = conn
+            timeoutTimer = timeoutItem
+            lock.unlock()
+            return true
+        }
+
         func finish(with result: Result<Data, Error>) {
             lock.lock()
             guard !isFinished else {
@@ -202,13 +244,12 @@ final class CellularHTTPClient: @unchecked Sendable {
         payload: Data,
         timeout: TimeInterval
     ) async throws -> Data {
+        try Task.checkCancellation()
         let state = ConnectionRunState()
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                state.lock.lock()
-                state.continuation = continuation
-                state.lock.unlock()
+                guard state.installContinuation(continuation) else { return }
 
                 let tcpOptions = NWProtocolTCP.Options()
                 tcpOptions.connectionTimeout = Int(min(12, timeout))
@@ -230,9 +271,6 @@ final class CellularHTTPClient: @unchecked Sendable {
                 parameters.prohibitConstrainedPaths = false
 
                 let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
-                state.lock.lock()
-                state.connection = connection
-                state.lock.unlock()
 
                 // Timeout tổng cứng (tránh treo vô tận trên mạng chập chờn)
                 let hardTimeoutItem = DispatchWorkItem {
@@ -242,10 +280,6 @@ final class CellularHTTPClient: @unchecked Sendable {
                         userInfo: [NSLocalizedDescriptionKey: "Hết thời gian chờ 4G (\(Int(timeout))s) — bấm Thử lại AI."]
                     )))
                 }
-                state.lock.lock()
-                state.timeoutTimer = hardTimeoutItem
-                state.lock.unlock()
-                self.networkQueue.asyncAfter(deadline: .now() + timeout, execute: hardTimeoutItem)
 
                 connection.stateUpdateHandler = { [weak self] newState in
                     guard let self = self else { return }
@@ -255,11 +289,12 @@ final class CellularHTTPClient: @unchecked Sendable {
                         let waitItem = state.waitingTimer
                         state.waitingTimer = nil
                         let alreadySent = state.hasStartedSend
+                        let finished = state.isFinished
                         state.hasStartedSend = true
                         state.lock.unlock()
                         waitItem?.cancel()
 
-                        guard !alreadySent else { return }
+                        guard !alreadySent && !finished else { return }
                         connection.send(content: payload, completion: .contentProcessed { sendError in
                             if let sendError = sendError {
                                 state.finish(with: .failure(sendError))
@@ -272,8 +307,9 @@ final class CellularHTTPClient: @unchecked Sendable {
                         // Nếu 4G đang tắt hoặc mất sóng di động hoàn toàn -> báo nhanh sau 3.5s thay vì treo!
                         state.lock.lock()
                         let alreadyWaiting = (state.waitingTimer != nil)
+                        let finished = state.isFinished
                         state.lock.unlock()
-                        if !alreadyWaiting {
+                        if !alreadyWaiting && !finished {
                             let waitItem = DispatchWorkItem {
                                 state.finish(with: .failure(NSError(
                                     domain: "CellularHTTPClient",
@@ -282,6 +318,11 @@ final class CellularHTTPClient: @unchecked Sendable {
                                 )))
                             }
                             state.lock.lock()
+                            if state.isFinished {
+                                state.lock.unlock()
+                                waitItem.cancel()
+                                return
+                            }
                             state.waitingTimer = waitItem
                             state.lock.unlock()
                             self.networkQueue.asyncAfter(deadline: .now() + 3.5, execute: waitItem)
@@ -298,6 +339,8 @@ final class CellularHTTPClient: @unchecked Sendable {
                     }
                 }
 
+                guard state.installConnection(connection, timeoutItem: hardTimeoutItem) else { return }
+                self.networkQueue.asyncAfter(deadline: .now() + timeout, execute: hardTimeoutItem)
                 connection.start(queue: self.networkQueue)
             }
         } onCancel: {
@@ -309,13 +352,20 @@ final class CellularHTTPClient: @unchecked Sendable {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
             guard let self = self else { return }
             if let data = data, !data.isEmpty {
+                var completedPayload: Data? = nil
                 state.lock.lock()
+                if state.isFinished {
+                    state.lock.unlock()
+                    return
+                }
                 state.buffer.append(data)
-                let currentCopy = state.buffer
+                if Self.isCompleteHTTP11Message(state.buffer) {
+                    completedPayload = state.buffer
+                }
                 state.lock.unlock()
 
-                if Self.isCompleteHTTP11Message(currentCopy) {
-                    state.finish(with: .success(currentCopy))
+                if let finishedData = completedPayload {
+                    state.finish(with: .success(finishedData))
                     return
                 }
             }
@@ -347,6 +397,11 @@ final class CellularHTTPClient: @unchecked Sendable {
                 }
                 return
             }
+
+            state.lock.lock()
+            let finished = state.isFinished
+            state.lock.unlock()
+            guard !finished else { return }
 
             self.receiveLoop(on: conn, state: state)
         }

@@ -28,6 +28,7 @@ final class LocalBHXOCRService {
     static let shared = LocalBHXOCRService()
 
     private let ciContext = CIContext()
+    private let visionQueue = DispatchQueue(label: "com.bhxshipper.vision.ocr", qos: .userInitiated, attributes: .concurrent)
 
     private let bhxCustomWords: [String] = [
         "PHIẾU THANH TOÁN", "BÁCH HÓA XANH", "Số CT", "OV", "NV",
@@ -105,16 +106,21 @@ final class LocalBHXOCRService {
             }
 
             let allBoxes = validItems.compactMap { $0.boundingBox }.filter { $0.count == 4 }
+            let maxCropConcurrency = 2
 
             let units: [PreCroppedReceiptUnit] = await withTaskGroup(of: (Int, PreCroppedReceiptUnit).self) { group in
-                for (idx, item) in validItems.enumerated() {
+                var nextIdx = 0
+                func enqueueCrop(_ idx: Int) {
+                    let item = validItems[idx]
                     group.addTask(priority: .userInitiated) {
-                        let cropped = ImageStorageService.shared.cropAndRotateReceipt(
-                            from: normalized,
-                            boundingBox: item.boundingBox,
-                            rotationDegrees: item.rotationDegrees ?? 0,
-                            siblingBoxes: allBoxes
-                        )
+                        let cropped: UIImage = autoreleasepool {
+                            ImageStorageService.shared.cropAndRotateReceipt(
+                                from: normalized,
+                                boundingBox: item.boundingBox,
+                                rotationDegrees: item.rotationDegrees ?? 0,
+                                siblingBoxes: allBoxes
+                            )
+                        }
                         let (refinedOffline, rawVisionText) = await self.parseSingleUprightReceiptWithText(cropped)
                         return (idx, PreCroppedReceiptUnit(
                             croppedImage: cropped,
@@ -124,8 +130,21 @@ final class LocalBHXOCRService {
                         ))
                     }
                 }
+
+                let initial = min(maxCropConcurrency, validItems.count)
+                while nextIdx < initial {
+                    enqueueCrop(nextIdx)
+                    nextIdx += 1
+                }
+
                 var indexed: [(Int, PreCroppedReceiptUnit)] = []
-                for await pair in group { indexed.append(pair) }
+                for await pair in group {
+                    indexed.append(pair)
+                    if !Task.isCancelled && nextIdx < validItems.count {
+                        enqueueCrop(nextIdx)
+                        nextIdx += 1
+                    }
+                }
                 return indexed.sorted { $0.0 < $1.0 }.map { $0.1 }
             }
 
@@ -193,32 +212,32 @@ final class LocalBHXOCRService {
     /// Phát hiện toàn bộ mã QR trong ảnh (đặc điểm đặc trưng góc trên phải của MỌI hóa đơn giấy BHX)
     private func detectAllQRCodes(cgImage: CGImage) async -> [DetectedQRCode] {
         await withCheckedContinuation { continuation in
-            let request = VNDetectBarcodesRequest { req, _ in
-                guard let results = req.results as? [VNBarcodeObservation] else {
-                    continuation.resume(returning: [])
-                    return
-                }
-                let mapped: [DetectedQRCode] = results.compactMap { obs in
-                    guard obs.confidence >= 0.5,
-                          obs.boundingBox.width > 0.015,
-                          obs.boundingBox.height > 0.015,
-                          let payload = obs.payloadStringValue,
-                          !payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        return nil
+            visionQueue.async {
+                let mapped: [DetectedQRCode] = autoreleasepool {
+                    let request = VNDetectBarcodesRequest()
+                    request.symbologies = [.qr]
+                    let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                    do {
+                        try handler.perform([request])
+                    } catch {
+                        return []
                     }
-                    return DetectedQRCode(
-                        payload: payload,
-                        box: obs.boundingBox
-                    )
+                    guard let results = request.results else { return [] }
+                    return results.compactMap { obs in
+                        guard obs.confidence >= 0.5,
+                              obs.boundingBox.width > 0.015,
+                              obs.boundingBox.height > 0.015,
+                              let payload = obs.payloadStringValue,
+                              !payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            return nil
+                        }
+                        return DetectedQRCode(
+                            payload: payload,
+                            box: obs.boundingBox
+                        )
+                    }
                 }
                 continuation.resume(returning: mapped)
-            }
-            request.symbologies = [.qr]
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            do {
-                try handler.perform([request])
-            } catch {
-                continuation.resume(returning: [])
             }
         }
     }
@@ -226,27 +245,27 @@ final class LocalBHXOCRService {
     /// Quét mã QR / Code128 góc trên phải hóa đơn giấy BHX bằng Apple Vision để cứu & đối chiếu chéo mã OV khi chữ in bị mờ/nhòe
     private func detectOVCodeFromBarcodes(cgImage: CGImage) async -> String? {
         await withCheckedContinuation { continuation in
-            let request = VNDetectBarcodesRequest { req, _ in
-                guard let results = req.results as? [VNBarcodeObservation] else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                for obs in results {
-                    if let payload = obs.payloadStringValue,
-                       let ov = self.extractSanitizedOVCode(from: payload),
-                       ov.isValidBHXInvoiceCode {
-                        continuation.resume(returning: ov)
-                        return
+            visionQueue.async {
+                let foundOV: String? = autoreleasepool {
+                    let request = VNDetectBarcodesRequest()
+                    request.symbologies = [.qr, .code128]
+                    let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                    do {
+                        try handler.perform([request])
+                    } catch {
+                        return nil
                     }
+                    guard let results = request.results else { return nil }
+                    for obs in results {
+                        if let payload = obs.payloadStringValue,
+                           let ov = self.extractSanitizedOVCode(from: payload),
+                           ov.isValidBHXInvoiceCode {
+                            return ov
+                        }
+                    }
+                    return nil
                 }
-                continuation.resume(returning: nil)
-            }
-            request.symbologies = [.qr, .code128]
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            do {
-                try handler.perform([request])
-            } catch {
-                continuation.resume(returning: nil)
+                continuation.resume(returning: foundOV)
             }
         }
     }
@@ -374,33 +393,33 @@ final class LocalBHXOCRService {
 
     private func recognizeLinesWithBoxes(cgImage: CGImage, accurate: Bool) async -> [RecognizedLine] {
         await withCheckedContinuation { continuation in
-            let request = VNRecognizeTextRequest { req, _ in
-                guard let observations = req.results as? [VNRecognizedTextObservation] else {
-                    continuation.resume(returning: [])
-                    return
-                }
-                let sorted = observations.sorted { a, b in
-                    if abs(a.boundingBox.midY - b.boundingBox.midY) > 0.015 {
-                        return a.boundingBox.midY > b.boundingBox.midY
+            visionQueue.async {
+                let mapped: [RecognizedLine] = autoreleasepool {
+                    let request = VNRecognizeTextRequest()
+                    request.recognitionLevel = accurate ? .accurate : .fast
+                    request.usesLanguageCorrection = true
+                    request.recognitionLanguages = ["vi-VN", "en-US"]
+                    request.customWords = self.bhxCustomWords
+
+                    let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                    do {
+                        try handler.perform([request])
+                    } catch {
+                        return []
                     }
-                    return a.boundingBox.minX < b.boundingBox.minX
-                }
-                let mapped: [RecognizedLine] = sorted.compactMap { obs in
-                    guard let str = obs.topCandidates(1).first?.string else { return nil }
-                    return RecognizedLine(text: str, box: obs.boundingBox)
+                    guard let observations = request.results else { return [] }
+                    let sorted = observations.sorted { a, b in
+                        if abs(a.boundingBox.midY - b.boundingBox.midY) > 0.015 {
+                            return a.boundingBox.midY > b.boundingBox.midY
+                        }
+                        return a.boundingBox.minX < b.boundingBox.minX
+                    }
+                    return sorted.compactMap { obs in
+                        guard let str = obs.topCandidates(1).first?.string else { return nil }
+                        return RecognizedLine(text: str, box: obs.boundingBox)
+                    }
                 }
                 continuation.resume(returning: mapped)
-            }
-            request.recognitionLevel = accurate ? .accurate : .fast
-            request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["vi-VN", "en-US"]
-            request.customWords = bhxCustomWords
-
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            do {
-                try handler.perform([request])
-            } catch {
-                continuation.resume(returning: [])
             }
         }
     }

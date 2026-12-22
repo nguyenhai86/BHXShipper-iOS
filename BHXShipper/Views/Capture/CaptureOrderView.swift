@@ -533,7 +533,8 @@ struct CaptureOrderView: View {
     private func handleNetworkChangedForAutoRetry() {
         guard !pickedImages.isEmpty, store.settings.isGeminiConfigured else { return }
         let shouldAutoRetryError = (!isAnalyzing && drafts.isEmpty && analysisError != nil)
-        let shouldAutoRetryHanging = (isAnalyzing && showQuickRetryWhileAnalyzing)
+        // Chỉ tự chạy lại khi đang kẹt ở 0/N quá lâu (sau khi Stage 2 thực sự bắt đầu), tuyệt đối không hủy đợt đang chạy có tiến độ!
+        let shouldAutoRetryHanging = (isAnalyzing && showQuickRetryWhileAnalyzing && batchCurrentIndex == 0)
         guard shouldAutoRetryError || shouldAutoRetryHanging else { return }
 
         let targets = pickedImages
@@ -549,21 +550,24 @@ struct CaptureOrderView: View {
 
     private func handlePickedMultipleImages(_ images: [UIImage]) {
         guard !images.isEmpty else { return }
-        let normalizedList = images.map { ImageStorageService.shared.normalizeOrientation($0) }
-        // Lưu đệm ngay xuống máy trước khi gọi AI để tuyệt đối không mất ảnh khi mất sóng / đóng màn hình!
-        ImageStorageService.shared.savePendingCaptureBatch(normalizedList)
-        refreshPendingCaptureSummary()
+        // Lưu đệm xuống ổ đĩa ở nền để không đơ giao diện khi chọn 8–10 ảnh
+        Task.detached(priority: .utility) {
+            ImageStorageService.shared.savePendingCaptureBatch(images)
+            await MainActor.run {
+                self.refreshPendingCaptureSummary()
+            }
+        }
 
-        capturedImage = normalizedList[0]
-        pickedImages = normalizedList
-        batchTotalImages = normalizedList.count
-        batchCurrentIndex = 1
+        capturedImage = images[0]
+        pickedImages = images
+        batchTotalImages = images.count
+        batchCurrentIndex = 0
         analysisError = nil
         partialAIErrorMessage = nil
         drafts = []
 
         // Bắt buộc dùng AI cho hóa đơn giấy in nhiệt (tuyệt đối không chạy Offline OCR cho bill giấy!)
-        runBatchGeminiAnalysis(on: normalizedList)
+        runBatchGeminiAnalysis(on: images)
     }
 
     private func runBatchGeminiAnalysis(on images: [UIImage]) {
@@ -574,32 +578,49 @@ struct CaptureOrderView: View {
         batchTotalImages = images.count
         batchCurrentIndex = 0
         analysisStatusText = images.count > 1
-            ? "Apple Vision đang tách & xoay thẳng \(images.count) ảnh (đa luồng)..."
+            ? "Apple Vision đang tách & xoay ảnh (0/\(images.count))..."
             : "Apple Vision đang tách & xoay thẳng hóa đơn..."
 
         let settings = store.settings
 
         analysisTask = Task {
-            // Sau 5 giây nếu mạng vẫn đang xoay -> hiện nút "Thử lại AI ngay" để chủ động cắt request treo
-            let retryRevealTask = Task {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                if !Task.isCancelled && self.isAnalyzing {
-                    self.showQuickRetryWhileAnalyzing = true
-                }
-            }
-            defer { retryRevealTask.cancel() }
-            // GIAI ĐOẠN 1: Apple Vision chạy ĐA LUỒNG trên Neural Engine iPhone 13 để tách từng tờ bill + cắt nền + xoay đứng trước!
-            let preSplitResults: [(Int, VisionPreSplitOutput)] = await withTaskGroup(of: (Int, VisionPreSplitOutput).self) { group in
-                for (idx, img) in images.enumerated() {
+            // GIAI ĐOẠN 1: Giới hạn tối đa 2 ảnh Vision chạy song song để tránh quá tải RAM / Neural Engine khi quét 8–10 hóa đơn!
+            let maxVisionConcurrency = 2
+            var visionCompletedCount = 0
+            var preSplitResults: [(Int, VisionPreSplitOutput)] = await withTaskGroup(of: (Int, VisionPreSplitOutput).self) { group in
+                var nextVisionIdx = 0
+
+                func enqueueVision(_ idx: Int) {
+                    let img = images[idx]
                     group.addTask(priority: .userInitiated) {
                         let out = await LocalBHXOCRService.shared.preSplitImageForParallelAI(img)
                         return (idx, out)
                     }
                 }
+
+                let initialVision = min(maxVisionConcurrency, images.count)
+                while nextVisionIdx < initialVision {
+                    enqueueVision(nextVisionIdx)
+                    nextVisionIdx += 1
+                }
+
                 var out: [(Int, VisionPreSplitOutput)] = []
-                for await pair in group { out.append(pair) }
+                for await pair in group {
+                    out.append(pair)
+                    visionCompletedCount += 1
+                    batchCurrentIndex = visionCompletedCount
+                    if images.count > 1 {
+                        analysisStatusText = "Apple Vision đang tách & xoay ảnh (\(visionCompletedCount)/\(images.count))..."
+                    }
+                    if !Task.isCancelled && nextVisionIdx < images.count {
+                        enqueueVision(nextVisionIdx)
+                        nextVisionIdx += 1
+                    }
+                }
                 return out.sorted { $0.0 < $1.0 }
             }
+
+            if Task.isCancelled { return }
 
             enum ParallelAIJob {
                 case preCropped(PreCroppedReceiptUnit)
@@ -640,6 +661,8 @@ struct CaptureOrderView: View {
                     jobs.append(.wholeImage(img))
                 }
             }
+            // Giải phóng ngay mảng kết quả Giai đoạn 1 trước khi sang Giai đoạn 2 để giảm RAM
+            preSplitResults.removeAll()
 
             // GIAI ĐOẠN 2: Bắt buộc đọc 100% hóa đơn giấy in nhiệt bằng Gemini AI (tuyệt đối KHÔNG fallback Offline!)
             struct JobOutcome {
@@ -664,7 +687,29 @@ struct CaptureOrderView: View {
                     ? "AI đang đọc song song \(totalJobs) hóa đơn (0/\(totalJobs))..."
                     : "AI đang đọc chi tiết tiền & mã hóa đơn..."
 
-                let maxConcurrency = 4
+                // Chỉ bật bộ đếm "Thử lại AI ngay" khi thực sự ở Giai đoạn 2 và đứng yên >= 12s không có hóa đơn nào hoàn tất
+                var stallWatchTask: Task<Void, Never>? = nil
+                func resetStallWatch() {
+                    stallWatchTask?.cancel()
+                    showQuickRetryWhileAnalyzing = false
+                    stallWatchTask = Task {
+                        try? await Task.sleep(nanoseconds: 12_000_000_000)
+                        if !Task.isCancelled && self.isAnalyzing {
+                            self.showQuickRetryWhileAnalyzing = true
+                        }
+                    }
+                }
+                defer { stallWatchTask?.cancel() }
+                resetStallWatch()
+
+                // Điều chỉnh số luồng AI an toàn cho 4G & hạn mức RPM: đợt nhiều (>4 hóa đơn) chạy 2 luồng qua 4G để tránh nghẽn uplink & dính 429 dồn dập!
+                let keyCount = max(1, settings.activeGeminiKeyEntries.count)
+                let maxConcurrency: Int
+                if settings.forceCellularOnly {
+                    maxConcurrency = totalJobs > 4 ? 2 : min(3, max(2, keyCount))
+                } else {
+                    maxConcurrency = min(totalJobs > 4 ? 3 : 4, max(2, keyCount))
+                }
                 var completedCount = 0
 
                 await withTaskGroup(of: JobOutcome.self) { group in
@@ -733,6 +778,16 @@ struct CaptureOrderView: View {
                                         }
                                         reason = "AI không đọc được mã OV hợp lệ"
                                     }
+                                } catch is CancellationError {
+                                    return JobOutcome(
+                                        index: jobIdx,
+                                        sourceType: .receiptPhoto,
+                                        result: nil,
+                                        originalImage: unit.originalImage,
+                                        preCroppedImage: unit.croppedImage,
+                                        visionRawText: unit.visionRawText,
+                                        errorMessage: nil
+                                    )
                                 } catch {
                                     reason = shortAIReason(error)
                                 }
@@ -759,6 +814,16 @@ struct CaptureOrderView: View {
                                         visionRawText: "",
                                         errorMessage: nil
                                     )
+                                } catch is CancellationError {
+                                    return JobOutcome(
+                                        index: jobIdx,
+                                        sourceType: .receiptPhoto,
+                                        result: nil,
+                                        originalImage: img,
+                                        preCroppedImage: nil,
+                                        visionRawText: "",
+                                        errorMessage: nil
+                                    )
                                 } catch {
                                     let reason = shortAIReason(error)
                                     // Tuyệt đối KHÔNG fallback sang Offline OCR cho hóa đơn giấy!
@@ -778,17 +843,24 @@ struct CaptureOrderView: View {
 
                     let initialBatch = min(maxConcurrency, jobs.count)
                     while nextIdx < initialBatch {
+                        if nextIdx > 0 {
+                            // Giãn nhịp nhẹ 250ms để các kết nối TLS 4G không dồn tải cùng 1 mili-giây
+                            try? await Task.sleep(nanoseconds: 250_000_000)
+                            if Task.isCancelled { break }
+                        }
                         enqueue(nextIdx)
                         nextIdx += 1
                     }
 
                     for await outcome in group {
+                        if Task.isCancelled { break }
                         outcomes.append(outcome)
                         completedCount += 1
                         batchCurrentIndex = completedCount
                         analysisStatusText = totalJobs > 1
                             ? "AI đang đọc song song (\(completedCount)/\(totalJobs) hóa đơn)..."
                             : "Đang hoàn tất kết quả..."
+                        resetStallWatch()
                         if nextIdx < jobs.count {
                             enqueue(nextIdx)
                             nextIdx += 1

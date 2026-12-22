@@ -764,14 +764,14 @@ final class GeminiService {
 
         func markCooldown(model: String, key: String, statusCode: Int) {
             let slot = "\(model)|\(key.suffix(8))"
-            // 429 hết quota -> né trong 10 phút; 404 model không tồn tại -> né trong 6 giờ; 503 quá tải -> né 45 giây
+            // 429 thường là giới hạn RPM/phút -> né 65s để hồi lượt thay vì khóa cứng 10 phút; 404 né 6 giờ; 503 né 30s
             let duration: TimeInterval
             if statusCode == 404 {
                 duration = 6 * 3600
             } else if statusCode == 429 {
-                duration = 10 * 60
+                duration = 65
             } else {
-                duration = 45
+                duration = 30
             }
             cooldownUntil[slot] = Date().addingTimeInterval(duration)
         }
@@ -797,8 +797,12 @@ final class GeminiService {
         body: [String: Any],
         preferHighAccuracy: Bool = false
     ) async throws -> (text: String, model: String, keyLabel: String) {
+        try Task.checkCancellation()
         let entries = settings.activeGeminiKeyEntries
         guard !entries.isEmpty else { throw GeminiError.missingApiKey }
+
+        // Giới hạn tổng thời gian cho 1 hóa đơn (tối đa 45s qua mọi lượt fallback) để tuyệt đối không treo mãi ở 0/N!
+        let jobDeadline = Date().addingTimeInterval(45)
 
         // Chia đều lượt khởi điểm qua tất cả API Key để các luồng song song không dồn vào cùng 1 key!
         let startIdx = await keyModelPool.nextStartIndex(keyCount: entries.count)
@@ -818,6 +822,10 @@ final class GeminiService {
 
         // Lượt 1: Ưu tiên chạy ĐÚNG Model mà người dùng đã gán cho từng Key!
         for entry in rotatedEntries {
+            try Task.checkCancellation()
+            let remaining = jobDeadline.timeIntervalSinceNow
+            if remaining < 6 { break }
+
             let model = entry.effectiveModel
             let key = entry.cleanedKey
             let slot = "\(model)|\(key.suffix(8))"
@@ -827,7 +835,12 @@ final class GeminiService {
                 continue
             }
             do {
-                let reply = try await sendGeminiRequest(model: model, apiKey: key, body: body)
+                let reply = try await sendGeminiRequest(
+                    model: model,
+                    apiKey: key,
+                    body: body,
+                    timeoutInterval: min(22, remaining)
+                )
                 return (reply, model, entry.displayName)
             } catch let err as GeminiError {
                 lastError = err
@@ -854,8 +867,12 @@ final class GeminiService {
         } else {
             backupModels = rawBackups
         }
-        for model in backupModels {
+        outerBackup: for model in backupModels {
             for entry in rotatedEntries {
+                try Task.checkCancellation()
+                let remaining = jobDeadline.timeIntervalSinceNow
+                if remaining < 6 { break outerBackup }
+
                 let key = entry.cleanedKey
                 let slot = "\(model)|\(key.suffix(8))"
                 if triedSlots.contains(slot) { continue }
@@ -865,7 +882,12 @@ final class GeminiService {
                     continue
                 }
                 do {
-                    let reply = try await sendGeminiRequest(model: model, apiKey: key, body: body)
+                    let reply = try await sendGeminiRequest(
+                        model: model,
+                        apiKey: key,
+                        body: body,
+                        timeoutInterval: min(20, remaining)
+                    )
                     return (reply, model, entry.displayName)
                 } catch let err as GeminiError {
                     lastError = err
@@ -885,7 +907,13 @@ final class GeminiService {
         throw lastError
     }
 
-    private func sendGeminiRequest(model: String, apiKey: String, body: [String: Any]) async throws -> String {
+    private func sendGeminiRequest(
+        model: String,
+        apiKey: String,
+        body: [String: Any],
+        timeoutInterval: TimeInterval = 25
+    ) async throws -> String {
+        try Task.checkCancellation()
         let cleanModel = model
             .components(separatedBy: .whitespacesAndNewlines).joined()
             .replacingOccurrences(of: "models/", with: "")
@@ -899,7 +927,7 @@ final class GeminiService {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(cleanKey, forHTTPHeaderField: "x-goog-api-key")
-        request.timeoutInterval = 25
+        request.timeoutInterval = max(8, timeoutInterval)
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await CellularHTTPClient.shared.data(for: request)

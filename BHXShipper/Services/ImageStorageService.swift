@@ -170,19 +170,23 @@ final class ImageStorageService {
 
     /// Chuẩn bị ảnh sắc nét (~220-350KB) để gửi lên Gemini Vision khi chưa tách từng tờ
     func prepareJPEGForGemini(_ image: UIImage) -> Data? {
-        let normalized = normalizeOrientation(image)
-        let resized = resizeImage(normalized, maxDimension: 2048)
-        return resized.jpegData(compressionQuality: 0.85)
+        autoreleasepool {
+            let normalized = normalizeOrientation(image)
+            let resized = resizeImage(normalized, maxDimension: 2048)
+            return resized.jpegData(compressionQuality: 0.85)
+        }
     }
 
     /// Chuẩn bị ảnh ĐÃ CẮT NỀN & XOAY THẲNG ĐỨNG giữ độ nét cao (~180-260KB, ngang ~900-1200px) để Gemini AI đọc cực chuẩn chữ số in nhiệt!
     /// - Tự động tăng sáng & tương phản nhẹ CÓ KIỂM SOÁT nếu ảnh chụp thiếu sáng/mờ (chỉ kích hoạt khi độ sáng trung bình < 0.45, giữ nguyên màu gốc)
     /// - (Sau khi AI đọc xong mới nén về 1280px / 0.68 khi lưu máy & lên Supabase Cloud)
     func prepareCompactJPEGForSingleReceipt(_ image: UIImage) -> Data? {
-        let normalized = normalizeOrientation(image)
-        let resized = resizeImage(normalized, maxDimension: 2048)
-        let enhanced = enhanceLowLightReceiptIfNeeded(resized)
-        return enhanced.jpegData(compressionQuality: 0.85)
+        autoreleasepool {
+            let normalized = normalizeOrientation(image)
+            let resized = resizeImage(normalized, maxDimension: 2048)
+            let enhanced = enhanceLowLightReceiptIfNeeded(resized)
+            return enhanced.jpegData(compressionQuality: 0.85)
+        }
     }
 
     /// Tăng tương phản & làm nét nhẹ CÓ KIỂM SOÁT chỉ cho ảnh hóa đơn tối/nhòe để AI đọc chính xác số tiền
@@ -629,12 +633,14 @@ final class ImageStorageService {
         let folder = pendingCaptureFolderURL()
         var savedAny = false
         for (idx, img) in images.enumerated() {
-            let ready = prepareForOCR(img, maxDimension: 2048)
-            if let data = ready.jpegData(compressionQuality: 0.85) {
-                let fileName = String(format: "%02d.jpg", idx)
-                let fileURL = folder.appendingPathComponent(fileName)
-                if (try? data.write(to: fileURL, options: .atomic)) != nil {
-                    savedAny = true
+            autoreleasepool {
+                let ready = prepareForOCR(img, maxDimension: 2048)
+                if let data = ready.jpegData(compressionQuality: 0.85) {
+                    let fileName = String(format: "%02d.jpg", idx)
+                    let fileURL = folder.appendingPathComponent(fileName)
+                    if (try? data.write(to: fileURL, options: .atomic)) != nil {
+                        savedAny = true
+                    }
                 }
             }
         }
