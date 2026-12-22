@@ -1,0 +1,376 @@
+import type { GeminiAPIKeyEntry, GeminiExtractedItem, GeminiImageAnalysisResult } from '../types/models'
+
+const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
+
+let roundRobinCursor = 0
+
+export interface MoneyCheckResult {
+  isMatched: boolean
+  expectedCollect: number
+  difference: number
+  explanation: string
+}
+
+/**
+ * Kiểm tra khớp tiền giống iOS V6.0:
+ * Hỗ trợ cả 2 trường hợp trên phiếu BHX khi có trừ điểm Quà Tặng VIP / PMH:
+ * - Case A (Gross): totalAmount chưa trừ điểm -> total - points - transfer ≈ collect
+ * - Case B (Net): totalAmount là dòng "Cần thanh toán / Thành tiền" đã trừ điểm sẵn -> total - transfer ≈ collect
+ */
+export function evaluateOrderMoneyCheck(params: {
+  totalAmount: number
+  pointsUsed: number
+  transferAmount: number
+  collectAmount: number
+}): MoneyCheckResult {
+  const { totalAmount, pointsUsed, transferAmount, collectAmount } = params
+  if (totalAmount <= 0 && collectAmount <= 0) {
+    return { isMatched: true, expectedCollect: 0, difference: 0, explanation: 'Khớp số tiền' }
+  }
+
+  const expectedAfterPoints = Math.max(0, totalAmount - pointsUsed - transferAmount)
+  const diffAfterPoints = Math.abs(expectedAfterPoints - collectAmount)
+  if (diffAfterPoints <= 1000) {
+    return {
+      isMatched: true,
+      expectedCollect: expectedAfterPoints,
+      difference: diffAfterPoints,
+      explanation: pointsUsed > 0 ? 'Khớp (đã trừ điểm / PMH)' : 'Khớp số tiền',
+    }
+  }
+
+  if (pointsUsed > 0) {
+    const expectedNet = Math.max(0, totalAmount - transferAmount)
+    const diffNet = Math.abs(expectedNet - collectAmount)
+    if (diffNet <= 1000) {
+      return {
+        isMatched: true,
+        expectedCollect: expectedNet,
+        difference: diffNet,
+        explanation: 'Khớp (tổng phiếu đã trừ điểm Quà Tặng VIP)',
+      }
+    }
+  }
+
+  return {
+    isMatched: false,
+    expectedCollect: expectedAfterPoints,
+    difference: diffAfterPoints,
+    explanation: `Lệch ${diffAfterPoints.toLocaleString('vi-VN')}đ so với dự tính (${expectedAfterPoints.toLocaleString('vi-VN')}đ)`,
+  }
+}
+
+export async function compressImageToJpegBase64(
+  file: Blob,
+  maxDimension = 2048,
+  quality = 0.85
+): Promise<{ base64: string; dataUrl: string; blob: Blob }> {
+  const bitmapUrl = URL.createObjectURL(file)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('Không thể đọc ảnh này.'))
+      el.src = bitmapUrl
+    })
+
+    let w = img.naturalWidth || img.width
+    let h = img.naturalHeight || img.height
+    if (w > maxDimension || h > maxDimension) {
+      const ratio = Math.min(maxDimension / w, maxDimension / h)
+      w = Math.round(w * ratio)
+      h = Math.round(h * ratio)
+    }
+
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, w)
+    canvas.height = Math.max(1, h)
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('Trình duyệt không hỗ trợ canvas nén ảnh.')
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+
+    const dataUrl = canvas.toDataURL('image/jpeg', quality)
+    const base64 = dataUrl.split(',')[1] || ''
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('Không thể tạo JPEG blob.'))),
+        'image/jpeg',
+        quality
+      )
+    })
+    return { base64, dataUrl, blob }
+  } finally {
+    URL.revokeObjectURL(bitmapUrl)
+  }
+}
+
+const BHX_RECEIPT_PROMPT = `Bạn là chuyên gia OCR hóa đơn Bách Hóa Xanh (BHX) và ảnh chụp màn hình App giao hàng BHX tại Việt Nam.
+Phân tích ảnh và trả về DUY NHẤT một JSON hợp lệ (KHÔNG kèm markdown \`\`\`json, KHÔNG giải thích) theo cấu trúc:
+{
+  "source_type": "receipt_photo" | "app_screenshot",
+  "items": [
+    {
+      "invoice_code": "Mã OV gồm 17 ký tự bắt đầu bằng OV + 15 chữ số, vd OV214355611103957, nếu không có để chuỗi rỗng",
+      "delivery_code": "Mã ĐGH (12 chữ số) nếu có, vd 127154490310",
+      "delivery_slot": "Khung giờ giao hàng nếu có, vd 14:00 - 16:00",
+      "delivery_time_text": "dd/MM/yyyy HH:mm lấy trên hóa đơn nếu có",
+      "summary": "Tóm tắt ngắn 2-5 món chính cách nhau bởi dấu phẩy",
+      "has_shipping_fee_line": true/false,
+      "has_bank_transfer_line": true/false,
+      "is_store_pickup": true/false,
+      "total_amount": 0,
+      "collect_amount": 0,
+      "transfer_amount": 0,
+      "points_used": 0,
+      "payment_method": "TIEN_MAT" | "CHUYEN_KHOAN_ST",
+      "customer_name": "Tên khách hàng (chỉ tên, bỏ Mr/Ms/Anh/Chị thừa nếu rõ)",
+      "customer_phone": "SĐT đầy đủ 10 số nếu hiện đủ, nếu bị che dấu * thì để chuỗi rỗng",
+      "customer_phone_last4": "4 số cuối SĐT khách hàng nếu có",
+      "receiver_name": "Tên người nhận nếu khác khách hàng",
+      "receiver_phone": "SĐT người nhận nếu có",
+      "delivery_address": "Địa chỉ giao hàng đầy đủ nếu thấy",
+      "note": "Ghi chú giao hàng nếu thấy",
+      "staff_code": "Mã nhân viên / thu ngân in trên phiếu nếu thấy"
+    }
+  ]
+}
+
+QUY TẮC SỐ TIỀN CỰC KỲ QUAN TRỌNG CHO PHIẾU BHX:
+1. Tất cả số tiền là SỐ NGUYÊN VNĐ (ví dụ 155000, KHÔNG phải 155 hay 155.000).
+2. Khi khách dùng ĐIỂM TÍCH LŨY / QUÀ TẶNG VIP / TRỪ ĐIỂM / PMH / PHIẾU MUA HÀNG / ĐỔI ĐIỂM:
+   - Phải trích xuất giá trị VNĐ đã trừ vào "points_used" (lưu ý: nếu phiếu ghi "Trừ điểm: -20 điểm (20.000đ)" hoặc "Sử dụng 15 điểm = 15.000đ" thì points_used = 20000 hoặc 15000 VNĐ; nếu ghi "20" điểm thì 1 điểm Quà Tặng VIP = 1.000đ -> 20000).
+   - "total_amount" là TỔNG TIỀN HÀNG TRƯỚC KHI TRỪ ĐIỂM & CHUYỂN KHOẢN (dòng "Tổng tiền hàng" / "Tổng cộng" gốc trước khi trừ điểm).
+   - "collect_amount" là số tiền CUỐI CÙNG Shipper phải thu của khách (dòng "Tiền phải thu" / "Cần thanh toán" / "Còn lại phải thu" / "Khách phải trả"). Nếu khách đã chuyển khoản toàn bộ hoặc dùng điểm hết -> collect_amount = 0.
+3. Nếu thấy dòng "Đã thanh toán online" / "Chuyển khoản" / "VNPay" / "Momo" / "ZaloPay" / "OnePay":
+   - Ghi số tiền đã chuyển vào "transfer_amount", đặt has_bank_transfer_line = true.
+   - Nếu collect_amount = 0 và có chuyển khoản -> payment_method = "CHUYEN_KHOAN_ST".
+4. Nếu là hóa đơn nhận tại siêu thị (không giao hàng, không có phí ship và ghi "Nhận tại siêu thị"): is_store_pickup = true.
+5. Nếu ảnh chụp nhiều đơn trong danh sách App giao hàng, trả về từng đơn trong mảng "items".`
+
+function normalizeMoney(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, Math.round(val))
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/[^\d-]/g, '')
+    const parsed = Number(cleaned)
+    return Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : 0
+  }
+  return 0
+}
+
+function sanitizeExtractedItem(raw: Record<string, unknown>): GeminiExtractedItem {
+  let total = normalizeMoney(raw.total_amount)
+  let collect = normalizeMoney(raw.collect_amount)
+  const transfer = normalizeMoney(raw.transfer_amount)
+  let points = normalizeMoney(raw.points_used)
+
+  // Tự động quy đổi điểm raw (< 1000 điểm) sang VNĐ (1 điểm Quà Tặng VIP = 1.000đ) nếu khớp chênh lệch
+  if (points > 0 && points < 1000) {
+    const scaled = points * 1000
+    const gap = total - transfer - collect
+    if (Math.abs(gap - scaled) <= 1000 || total >= scaled) {
+      points = scaled
+    }
+  }
+
+  // Nếu total_amount == 0 nhưng collect + transfer + points > 0 -> suy ra total
+  if (total === 0 && (collect > 0 || transfer > 0 || points > 0)) {
+    total = collect + transfer + points
+  }
+
+  const hasBankLine = Boolean(raw.has_bank_transfer_line) || transfer > 0
+  let paymentMethod: 'TIEN_MAT' | 'CHUYEN_KHOAN_ST' =
+    raw.payment_method === 'CHUYEN_KHOAN_ST' ? 'CHUYEN_KHOAN_ST' : 'TIEN_MAT'
+
+  if (collect === 0 && (hasBankLine || transfer > 0)) {
+    paymentMethod = 'CHUYEN_KHOAN_ST'
+  }
+  // Tránh trường hợp collect > total vô lý do OCR đọc nhầm
+  if (collect > total && total > 0 && points === 0 && transfer === 0) {
+    total = collect
+  }
+
+  const invoiceCode = String(raw.invoice_code ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+  const deliveryCode = String(raw.delivery_code ?? '').replace(/\D/g, '')
+  const rawPhone = String(raw.customer_phone ?? '').replace(/\D/g, '')
+  const phone = rawPhone.length >= 9 && rawPhone.length <= 12 ? rawPhone : ''
+  const last4Raw = String(raw.customer_phone_last4 ?? '').replace(/\D/g, '')
+  const last4 = last4Raw.length >= 4 ? last4Raw.slice(-4) : phone.length >= 4 ? phone.slice(-4) : ''
+
+  return {
+    invoice_code: invoiceCode,
+    delivery_code: deliveryCode,
+    delivery_slot: String(raw.delivery_slot ?? '').trim(),
+    delivery_time_text: String(raw.delivery_time_text ?? '').trim(),
+    summary: String(raw.summary ?? '').trim(),
+    has_shipping_fee_line: Boolean(raw.has_shipping_fee_line),
+    has_bank_transfer_line: hasBankLine,
+    is_store_pickup: Boolean(raw.is_store_pickup),
+    total_amount: total,
+    collect_amount: collect,
+    transfer_amount: transfer,
+    points_used: points,
+    payment_method: paymentMethod,
+    customer_name: String(raw.customer_name ?? '').trim(),
+    customer_phone: phone,
+    customer_phone_last4: last4,
+    receiver_name: String(raw.receiver_name ?? '').trim(),
+    receiver_phone: String(raw.receiver_phone ?? '').replace(/\D/g, ''),
+    delivery_address: String(raw.delivery_address ?? '').trim(),
+    note: String(raw.note ?? '').trim(),
+    staff_code: String(raw.staff_code ?? '').trim(),
+  }
+}
+
+function extractJsonText(rawText: string): string {
+  const trimmed = rawText.trim()
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  if (fenceMatch && fenceMatch[1]) return fenceMatch[1].trim()
+  const start = trimmed.indexOf('{')
+  const end = trimmed.lastIndexOf('}')
+  if (start >= 0 && end > start) return trimmed.slice(start, end + 1)
+  return trimmed
+}
+
+async function callGeminiVisionOnce(
+  apiKey: string,
+  model: string,
+  base64Jpeg: string,
+  timeoutMs = 38_000
+): Promise<GeminiImageAnalysisResult> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(apiKey.trim())}`
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: BHX_RECEIPT_PROMPT },
+              {
+                inlineData: {
+                  mimeType: 'image/jpeg',
+                  data: base64Jpeg,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
+        },
+      }),
+    })
+
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const errJson = await res.json()
+        msg = errJson?.error?.message || msg
+      } catch {
+        // ignore
+      }
+      const err = new Error(msg) as Error & { status?: number }
+      err.status = res.status
+      throw err
+    }
+
+    const data = await res.json()
+    const candidateText: string =
+      data?.candidates?.[0]?.content?.parts
+        ?.map((p: { text?: string }) => p.text || '')
+        .join('\n') || ''
+
+    if (!candidateText.trim()) {
+      throw new Error('Gemini trả về nội dung rỗng.')
+    }
+
+    const parsed = JSON.parse(extractJsonText(candidateText)) as {
+      source_type?: string
+      items?: Record<string, unknown>[]
+    }
+
+    const items = Array.isArray(parsed.items) ? parsed.items.map(sanitizeExtractedItem) : []
+    return {
+      source_type: parsed.source_type === 'app_screenshot' ? 'app_screenshot' : 'receipt_photo',
+      items,
+    }
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+export async function analyzeReceiptWithGemini(
+  base64Jpeg: string,
+  keyEntries: GeminiAPIKeyEntry[]
+): Promise<{ result: GeminiImageAnalysisResult; usedKeyName: string; usedModel: string }> {
+  const activeKeys = keyEntries.filter((k) => k.isEnabled && k.apiKey.trim().length > 0)
+  if (activeKeys.length === 0) {
+    throw new Error('Chưa có Gemini API Key nào được bật. Vui lòng vào Cài đặt để thêm API Key.')
+  }
+
+  // Round-robin điểm bắt đầu để chia tải giữa các key khi quét hàng loạt
+  const startIdx = roundRobinCursor % activeKeys.length
+  roundRobinCursor = (roundRobinCursor + 1) % 100_000
+  const orderedKeys = [...activeKeys.slice(startIdx), ...activeKeys.slice(0, startIdx)]
+
+  const errors: string[] = []
+  for (const entry of orderedKeys) {
+    const modelsToTry = Array.from(new Set([entry.model || 'gemini-2.5-flash', ...FALLBACK_MODELS]))
+    for (const model of modelsToTry) {
+      try {
+        const result = await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg)
+        return { result, usedKeyName: entry.name || 'Key', usedModel: model }
+      } catch (err) {
+        const status = (err as { status?: number })?.status
+        const msg = err instanceof Error ? err.message : String(err)
+        errors.push(`${entry.name}/${model}: ${msg}`)
+        // Nếu key sai/hết hạn mức (401/403/429), chuyển sang key kế tiếp thay vì thử thêm model cùng key
+        if (status === 401 || status === 403 || status === 429) {
+          break
+        }
+      }
+    }
+  }
+
+  throw new Error(`Tất cả Gemini Key đều thất bại: ${errors[0] || 'Lỗi không xác định'}`)
+}
+
+export async function testGeminiKey(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'model'>): Promise<{
+  ok: boolean
+  message: string
+}> {
+  const key = entry.apiKey.trim()
+  const model = (entry.model || 'gemini-2.5-flash').trim()
+  if (!key) return { ok: false, message: 'Chưa nhập API Key.' }
+
+  try {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(key)}`
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: 'Trả lời đúng 1 chữ: OK' }] }],
+        generationConfig: { maxOutputTokens: 16 },
+      }),
+    })
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null)
+      return { ok: false, message: errJson?.error?.message || `HTTP ${res.status}` }
+    }
+    return { ok: true, message: `API Key hợp lệ! Model ${model} phản hồi tốt.` }
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+  }
+}

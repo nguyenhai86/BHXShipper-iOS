@@ -1,0 +1,514 @@
+import React, { useMemo, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowRight,
+  Calculator,
+  CalendarClock,
+  CheckCircle2,
+  Cloud,
+  Database,
+  MessageCircle,
+  ScanLine,
+  Target,
+  TrendingUp,
+  Upload,
+  Wallet,
+} from 'lucide-react'
+import { useShipperStore } from '../store/useShipperStore'
+import { customerOwedAmount, isCustomerOwing, needsCashHandover } from '../types/models'
+import {
+  compactVND,
+  formatVND,
+  isToday,
+  shiftGreeting,
+  shortDateTimeVN,
+  shortDateVN,
+  toLocalDateKey,
+} from '../utils/format'
+import type { ZaloModalContext } from '../components/Modals'
+
+interface DashboardPageProps {
+  onNavigate: (tab: string) => void
+  onOpenOrder: (orderId: string) => void
+  onOpenHandover: (orderIds: string[]) => void
+  onOpenChangeCalc: (amount: number, title: string) => void
+  onOpenZalo: (ctx: ZaloModalContext) => void
+}
+
+export const DashboardPage: React.FC<DashboardPageProps> = ({
+  onNavigate,
+  onOpenOrder,
+  onOpenHandover,
+  onOpenChangeCalc,
+  onOpenZalo,
+}) => {
+  const {
+    db,
+    settings,
+    reconciliation,
+    resolveOrderCustomerName,
+    toggleOrderCustomerPaid,
+    togglePromiseCompleted,
+    loadSampleData,
+    importIPhoneBackupJSON,
+    notify,
+  } = useShipperStore()
+
+  const [chartDays, setChartDays] = useState<7 | 14>(7)
+
+  const todayOrders = useMemo(
+    () => db.orders.filter((o) => isToday(o.deliveryTime) && o.status !== 'HUY_HOAN'),
+    [db.orders]
+  )
+  const todayHandedOverAmount = useMemo(
+    () =>
+      db.handoverBatches
+        .filter((b) => isToday(b.handoverTime))
+        .reduce((s, b) => s + b.totalAmount, 0),
+    [db.handoverBatches]
+  )
+  const pendingOrders = useMemo(() => db.orders.filter(needsCashHandover), [db.orders])
+  const unpaidOrders = useMemo(() => db.orders.filter(isCustomerOwing), [db.orders])
+  const openPromises = useMemo(() => db.customerPromises.filter((p) => !p.isCompleted), [db.customerPromises])
+
+  const totalCashTodayFlow = todayHandedOverAmount + reconciliation.totalPendingToShop
+  const handoverProgressPct =
+    totalCashTodayFlow > 0 ? Math.min(100, Math.round((todayHandedOverAmount / totalCashTodayFlow) * 100)) : 100
+
+  const goalPct =
+    settings.dailyOrderGoal > 0 ? Math.min(100, Math.round((todayOrders.length / settings.dailyOrderGoal) * 100)) : 0
+  const estimatedBonus = todayOrders.length * settings.estimatedBonusPerOrder
+
+  // Daily Bar Chart data
+  const dailySeries = useMemo(() => {
+    const countsByKey = new Map<string, { count: number; money: number }>()
+    for (const o of db.orders) {
+      if (o.status === 'HUY_HOAN') continue
+      const k = toLocalDateKey(o.deliveryTime)
+      const prev = countsByKey.get(k) || { count: 0, money: 0 }
+      prev.count += 1
+      prev.money += o.totalAmount
+      countsByKey.set(k, prev)
+    }
+    const list: Array<{ key: string; label: string; count: number; money: number; isToday: boolean }> = []
+    const now = new Date()
+    for (let i = chartDays - 1; i >= 0; i--) {
+      const d = new Date(now)
+      d.setDate(now.getDate() - i)
+      const key = toLocalDateKey(d)
+      const val = countsByKey.get(key) || { count: 0, money: 0 }
+      list.push({
+        key,
+        label: `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`,
+        count: val.count,
+        money: val.money,
+        isToday: i === 0,
+      })
+    }
+    return list
+  }, [chartDays, db.orders])
+
+  const maxDayCount = Math.max(...dailySeries.map((d) => d.count), 5)
+
+  // Shift distribution (Sáng / Trưa / Chiều / Tối)
+  const shiftStats = useMemo(() => {
+    const buckets = [
+      { label: 'Sáng (5h–11h)', count: 0 },
+      { label: 'Trưa (11h–14h)', count: 0 },
+      { label: 'Chiều (14h–18h)', count: 0 },
+      { label: 'Tối (18h–23h)', count: 0 },
+    ]
+    const target = todayOrders.length > 0 ? todayOrders : db.orders.filter((o) => o.status !== 'HUY_HOAN').slice(0, 60)
+    for (const o of target) {
+      const h = new Date(o.deliveryTime).getHours()
+      if (h < 11) buckets[0].count++
+      else if (h < 14) buckets[1].count++
+      else if (h < 18) buckets[2].count++
+      else buckets[3].count++
+    }
+    const total = Math.max(1, target.length)
+    return { buckets, total, isTodayOnly: todayOrders.length > 0 }
+  }, [db.orders, todayOrders])
+
+  // Today cashier breakdown
+  const todayBatches = useMemo(
+    () => db.handoverBatches.filter((b) => isToday(b.handoverTime)),
+    [db.handoverBatches]
+  )
+
+  const handleQuickJsonImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    try {
+      const text = await file.text()
+      importIPhoneBackupJSON(text)
+    } catch (err) {
+      notify(`Lỗi đọc file backup: ${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+    e.target.value = ''
+  }
+
+  const isEmptyState = db.orders.length === 0 && db.customers.length === 0
+
+  return (
+    <div className="col-stack" style={{ gap: 18 }}>
+      {/* Onboarding banner when empty */}
+      {isEmptyState && (
+        <div className="welcome-banner">
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--brand)' }}>
+              Chào mừng đến BHX Shipper bản Web Laptop!
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 3 }}>
+              Bạn chưa có dữ liệu trên máy này. Hãy kết nối Supabase để đồng bộ 2 chiều trực tiếp từ iPhone, nhập file JSON backup từ iPhone, hoặc nạp dữ liệu mẫu để trải nghiệm ngay.
+            </div>
+          </div>
+          <div className="row-stack">
+            <button className="btn btn-primary" onClick={() => onNavigate('settings')}>
+              <Cloud size={14} /> Kết nối Supabase / API Key
+            </button>
+            <label className="btn" style={{ cursor: 'pointer' }}>
+              <Upload size={14} /> Nhập Backup iPhone (.json)
+              <input type="file" accept=".json,application/json" hidden onChange={handleQuickJsonImport} />
+            </label>
+            <button className="btn" onClick={loadSampleData}>
+              <Database size={14} /> Nạp dữ liệu mẫu
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Dual-Layer Hero Cash Card */}
+      <div className="hero-cash-card">
+        <div className="hero-top">
+          <div>
+            <div className="hero-label">
+              {shiftGreeting()} · Tiền cần bàn giao siêu thị ({reconciliation.pendingOrderCount} đơn)
+            </div>
+            <div className="hero-amount">{formatVND(reconciliation.totalPendingToShop)}</div>
+          </div>
+          <div className="row-stack">
+            <button
+              className="btn btn-white"
+              disabled={pendingOrders.length === 0}
+              onClick={() => onOpenHandover(pendingOrders.map((o) => o.id))}
+            >
+              <Wallet size={15} /> Nộp tiền ({pendingOrders.length} đơn)
+            </button>
+            <button className="btn btn-glass" onClick={() => onOpenChangeCalc(0, 'Máy tính tiền thối nhanh')}>
+              <Calculator size={15} /> Tính tiền thối
+            </button>
+            <button className="btn btn-glass" onClick={() => onNavigate('scan')}>
+              <ScanLine size={15} /> Quét AI hóa đơn
+            </button>
+          </div>
+        </div>
+
+        <div className="hero-pills">
+          <div className="hero-pill">
+            <div className="hero-pill-label">Tiền mặt đang cầm ({reconciliation.cashInPocketOrderCount} đơn)</div>
+            <div className="hero-pill-val">{formatVND(reconciliation.cashInPocketExpected)}</div>
+          </div>
+          <div className="hero-pill">
+            <div className="hero-pill-label">CK cá nhân Shipper ({reconciliation.personalBankOrderCount} đơn)</div>
+            <div className="hero-pill-val">{formatVND(reconciliation.personalBankExpected)}</div>
+          </div>
+          <div className="hero-pill">
+            <div className="hero-pill-label">Khách nợ trong đợt chờ nộp ({reconciliation.unpaidInsidePendingCount} đơn)</div>
+            <div className="hero-pill-val">{formatVND(reconciliation.unpaidInsidePending)}</div>
+          </div>
+        </div>
+
+        <div>
+          <div
+            className="row-stack"
+            style={{ justifyContent: 'space-between', fontSize: 12, opacity: 0.9, marginBottom: 6 }}
+          >
+            <span>Tiến độ bàn giao thu ngân hôm nay</span>
+            <span className="mono">
+              Đã nộp {formatVND(todayHandedOverAmount)} ({handoverProgressPct}%)
+            </span>
+          </div>
+          <div className="hero-progress-track">
+            <div className="hero-progress-fill" style={{ width: `${handoverProgressPct}%` }} />
+          </div>
+        </div>
+      </div>
+
+      {/* 4 KPI Cards */}
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <div className="kpi-label">
+            <span>Đơn giao hôm nay</span>
+            <Target size={15} color="var(--brand)" />
+          </div>
+          <div className="kpi-value">
+            {todayOrders.length}{' '}
+            <span style={{ fontSize: 14, color: 'var(--text-muted)', fontWeight: 600 }}>
+              / {settings.dailyOrderGoal}
+            </span>
+          </div>
+          <div className="progress-track">
+            <div className="progress-fill" style={{ width: `${goalPct}%` }} />
+          </div>
+          <div className="kpi-sub">
+            Thưởng dự kiến: <strong className="mono">{formatVND(estimatedBonus)}</strong>
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">
+            <span>Đã bàn giao hôm nay</span>
+            <CheckCircle2 size={15} color="var(--brand)" />
+          </div>
+          <div className="kpi-value">{formatVND(todayHandedOverAmount)}</div>
+          <div className="kpi-sub">{todayBatches.length} đợt nộp thu ngân / đưa két</div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">
+            <span>Tổng khách đang nợ</span>
+            <AlertTriangle size={15} color="var(--red)" />
+          </div>
+          <div className="kpi-value" style={{ color: unpaidOrders.length > 0 ? 'var(--red)' : 'var(--text)' }}>
+            {formatVND(reconciliation.totalCustomerDebtAll)}
+          </div>
+          <div className="kpi-sub">
+            {unpaidOrders.length} đơn · Ứng nộp trước: {compactVND(reconciliation.advancedForHandedOverDebts)}
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">
+            <span>Hẹn hàng &amp; Khách chào hàng</span>
+            <CalendarClock size={15} color="var(--amber)" />
+          </div>
+          <div className="kpi-value">{openPromises.length}</div>
+          <div className="kpi-sub">{db.customerInterests.length} khách tiềm năng theo món</div>
+        </div>
+      </div>
+
+      {/* Charts & Shift Analytics */}
+      <div className="grid-asymmetric">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title">
+                <TrendingUp size={16} color="var(--brand)" /> Biểu đồ sản lượng đơn hàng
+              </h3>
+              <div className="card-subtitle">
+                Mục tiêu ngày: <span className="mono">{settings.dailyOrderGoal}</span> đơn · Tổng {chartDays} ngày:{' '}
+                <strong className="mono">{dailySeries.reduce((s, x) => s + x.count, 0)} đơn</strong>
+              </div>
+            </div>
+            <div className="row-stack">
+              <button className={`chip ${chartDays === 7 ? 'active' : ''}`} onClick={() => setChartDays(7)}>
+                7 ngày
+              </button>
+              <button className={`chip ${chartDays === 14 ? 'active' : ''}`} onClick={() => setChartDays(14)}>
+                14 ngày
+              </button>
+            </div>
+          </div>
+
+          <div className="bar-chart">
+            {dailySeries.map((d) => {
+              const hPct = d.count > 0 ? Math.max(12, Math.round((d.count / maxDayCount) * 86)) : 0
+              const fillClass = d.count === 0 ? 'zero' : d.isToday ? '' : 'past'
+              return (
+                <div className="bar-col" key={d.key} title={`${d.label}: ${d.count} đơn (${formatVND(d.money)})`}>
+                  <div className="bar-track">
+                    {d.count > 0 && <div className="bar-val">{d.count}</div>}
+                    <div className={`bar-fill ${fillClass}`} style={{ height: `${hPct}%` }} />
+                  </div>
+                  <div className="bar-label">{d.label}</div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title">Phân bổ theo khung giờ ca</h3>
+              <div className="card-subtitle">
+                {shiftStats.isTodayOnly ? 'Dữ liệu hôm nay' : 'Dữ liệu 60 đơn gần nhất'}
+              </div>
+            </div>
+          </div>
+
+          <div className="col-stack" style={{ gap: 12 }}>
+            {shiftStats.buckets.map((b) => {
+              const pct = Math.round((b.count / shiftStats.total) * 100)
+              return (
+                <div key={b.label}>
+                  <div className="row-stack" style={{ justifyContent: 'space-between', marginBottom: 4, fontSize: 13 }}>
+                    <span>{b.label}</span>
+                    <span className="mono" style={{ fontWeight: 700 }}>
+                      {b.count} đơn ({pct}%)
+                    </span>
+                  </div>
+                  <div className="progress-track">
+                    <div className="progress-fill" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          {todayBatches.length > 0 && (
+            <>
+              <div className="divider" style={{ margin: '14px 0 10px' }} />
+              <div className="field-label" style={{ marginBottom: 8 }}>
+                Đợt nộp tiền hôm nay
+              </div>
+              <div className="col-stack" style={{ gap: 6 }}>
+                {todayBatches.map((b) => (
+                  <div
+                    key={b.id}
+                    className="row-stack"
+                    style={{ justifyContent: 'space-between', fontSize: 13 }}
+                  >
+                    <span>
+                      <strong>{b.cashierName}</strong> · {b.orderCount} đơn
+                    </span>
+                    <span className="mono" style={{ fontWeight: 700, color: 'var(--brand)' }}>
+                      {formatVND(b.totalAmount)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Actionable Panels: Unpaid Debts + Open Promises */}
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title">Khách đang nợ tiền ({unpaidOrders.length})</h3>
+              <div className="card-subtitle">Bấm nhắn Zalo nhắc nợ hoặc đánh dấu đã thu ngay</div>
+            </div>
+            <button className="btn btn-sm" onClick={() => onNavigate('orders')}>
+              Xem tất cả <ArrowRight size={13} />
+            </button>
+          </div>
+
+          {unpaidOrders.length === 0 ? (
+            <div className="empty-state" style={{ padding: '22px 12px' }}>
+              <CheckCircle2 size={24} color="var(--brand)" />
+              <div>Tuyệt vời! Không có đơn nào khách đang nợ tiền.</div>
+            </div>
+          ) : (
+            <div className="col-stack" style={{ gap: 8 }}>
+              {unpaidOrders.slice(0, 6).map((o) => {
+                const name = resolveOrderCustomerName(o)
+                const linked = o.customerId ? db.customers.find((c) => c.id === o.customerId) : null
+                return (
+                  <div
+                    key={o.id}
+                    className="row-stack"
+                    style={{
+                      justifyContent: 'space-between',
+                      padding: '10px 12px',
+                      borderRadius: 11,
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg)',
+                    }}
+                  >
+                    <div style={{ cursor: 'pointer', minWidth: 0, flex: 1 }} onClick={() => onOpenOrder(o.id)}>
+                      <div style={{ fontWeight: 700 }}>{name}</div>
+                      <div className="field-hint">
+                        {shortDateTimeVN(o.deliveryTime)} ·{' '}
+                        <span className="mono" style={{ color: 'var(--red)', fontWeight: 700 }}>
+                          {formatVND(customerOwedAmount(o))}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="row-stack">
+                      <button
+                        className="btn btn-sm"
+                        onClick={() =>
+                          onOpenZalo({
+                            customerName: name,
+                            phone: linked?.phone || o.customerPhone || o.customerPhoneHint,
+                            zaloLink: linked?.zaloLink,
+                            amountText: formatVND(customerOwedAmount(o)),
+                            totalAmountText: formatVND(o.totalAmount),
+                            dateText: shortDateVN(o.deliveryTime),
+                            address: o.deliveryAddress || linked?.address,
+                            invoiceCode: o.invoiceCode,
+                            deliveryCode: o.deliveryCode,
+                          })
+                        }
+                      >
+                        <MessageCircle size={13} /> Nhắc Zalo
+                      </button>
+                      <button className="btn btn-sm btn-primary" onClick={() => toggleOrderCustomerPaid(o.id)}>
+                        Đã thu
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title">Hẹn có hàng &amp; Nợ hàng mở ({openPromises.length})</h3>
+              <div className="card-subtitle">Theo dõi các món đã hứa báo khách hoặc giao bù</div>
+            </div>
+            <button className="btn btn-sm" onClick={() => onNavigate('sales')}>
+              Quản lý <ArrowRight size={13} />
+            </button>
+          </div>
+
+          {openPromises.length === 0 ? (
+            <div className="empty-state" style={{ padding: '22px 12px' }}>
+              <CalendarClock size={24} />
+              <div>Chưa có lời hẹn hoặc món nợ hàng nào đang mở.</div>
+            </div>
+          ) : (
+            <div className="col-stack" style={{ gap: 8 }}>
+              {openPromises.slice(0, 6).map((p) => (
+                <div
+                  key={p.id}
+                  className="row-stack"
+                  style={{
+                    justifyContent: 'space-between',
+                    padding: '10px 12px',
+                    borderRadius: 11,
+                    border: '1px solid var(--border)',
+                    background: 'var(--bg)',
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="row-stack">
+                      <span className={`badge ${p.kind === 'NO_HANG' ? 'red' : 'amber'}`}>
+                        {p.kind === 'NO_HANG' ? 'Nợ hàng' : 'Hẹn có hàng'}
+                      </span>
+                      <strong>{p.itemName}</strong>
+                    </div>
+                    <div className="field-hint" style={{ marginTop: 2 }}>
+                      {p.customerNameSnapshot || 'Khách hàng'}
+                      {p.note ? ` · ${p.note}` : ''}
+                    </div>
+                  </div>
+                  <button className="btn btn-sm" onClick={() => togglePromiseCompleted(p.id)}>
+                    <CheckCircle2 size={13} /> Xong
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

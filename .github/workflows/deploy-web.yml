@@ -1,0 +1,51 @@
+name: Build BHXShipper Web Laptop
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'web/**'
+      - '.github/workflows/deploy-web.yml'
+  workflow_dispatch:
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Web Bundle (dist/)
+        run: npm run build
+
+      - name: Build Standalone Single-File HTML
+        run: npm run build:standalone
+
+      - name: Package Laptop Web Artifact
+        run: |
+          mkdir -p release
+          cp dist-standalone/index.html release/BHXShipper-Web.html
+          cp -R dist release/dist
+          cp README.md release/README.md
+          ls -lh release/
+
+      - name: Upload BHXShipper-Web-Laptop Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BHXShipper-Web-Laptop
+          path: web/release
+          retention-days: 30
