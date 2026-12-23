@@ -49,7 +49,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
   } = useShipperStore()
 
   const [query, setQuery] = useState('')
-  const [dateFilter, setDateFilter] = useState<DateFilter>('all')
+  const [dateFilter, setDateFilter] = useState<DateFilter>('today')
   const [statusFilter, setStatusFilter] = useState<'ALL' | OrderStatus>('ALL')
   const [paymentFilter, setPaymentFilter] = useState<'ALL' | PaymentMethod>('ALL')
   const [onlyUnpaid, setOnlyUnpaid] = useState(false)
@@ -394,8 +394,17 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
       {/* Orders Table */}
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         {filteredOrders.length === 0 ? (
-          <div className="empty-state">
-            <div>Không có đơn hàng nào khớp bộ lọc hiện tại.</div>
+          <div className="empty-state" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+            <div>
+              {dateFilter === 'today' && !query && statusFilter === 'ALL' && paymentFilter === 'ALL' && !onlyUnpaid
+                ? 'Hôm nay chưa có đơn hàng nào.'
+                : 'Không có đơn hàng nào khớp bộ lọc hiện tại.'}
+            </div>
+            {dateFilter !== 'all' && db.orders.length > 0 && (
+              <button className="btn btn-sm" onClick={() => setDateFilter('all')}>
+                Xem tất cả ({db.orders.length} đơn)
+              </button>
+            )}
           </div>
         ) : (
           <div className="table-wrap">

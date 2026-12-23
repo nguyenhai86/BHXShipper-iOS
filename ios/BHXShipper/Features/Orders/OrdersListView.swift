@@ -2,10 +2,10 @@ import SwiftUI
 import UIKit
 
 enum QuickDatePreset: String, CaseIterable, Identifiable {
-    case all = "Tất cả"
     case today = "Hôm nay"
     case yesterday = "Hôm qua"
     case last7Days = "7 ngày"
+    case all = "Tất cả"
     case custom = "Chọn ngày"
 
     var id: String { rawValue }
@@ -30,7 +30,7 @@ struct OrdersListView: View {
     @State private var filterOrderType: OrderType? = nil
     @State private var filterPayment: PaymentMethod? = nil
 
-    @State private var datePreset: QuickDatePreset = .all
+    @State private var datePreset: QuickDatePreset = .today
     @State private var startDate: Date = Calendar.current.startOfDay(for: Date())
     @State private var endDate: Date = Date()
     @State private var shiftPreset: QuickShiftPreset = .allDay
@@ -50,36 +50,47 @@ struct OrdersListView: View {
     @State private var showCockpitForSelected: Bool = false
     @State private var cockpitSelectedOrderIds: [String]? = nil
 
+    private let quickDateTabs: [QuickDatePreset] = [
+        .today, .yesterday, .last7Days, .all
+    ]
+
     private let quickStatuses: [OrderStatus] = [
         .pendingHandover, .handedOver, .paidOnline, .recordedOnly
     ]
+
+    private func matchesDatePreset(_ order: Order) -> Bool {
+        let cal = Calendar.current
+        switch datePreset {
+        case .all:
+            return true
+        case .today:
+            return cal.isDateInToday(order.deliveryTime)
+        case .yesterday:
+            return cal.isDateInYesterday(order.deliveryTime)
+        case .last7Days:
+            let s = cal.date(byAdding: .day, value: -6, to: cal.startOfDay(for: Date())) ?? Date()
+            return order.deliveryTime >= s
+        case .custom:
+            let sDay = cal.startOfDay(for: startDate)
+            let eDay = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: endDate)) ?? endDate
+            return order.deliveryTime >= sDay && order.deliveryTime < eDay
+        }
+    }
+
+    private var dateScopedOrders: [Order] {
+        store.orders.filter { matchesDatePreset($0) }
+    }
 
     private var filteredOrders: [Order] {
         let normQuery = searchText.vietnameseNormalized
         let digitsOnly = searchText.filter { $0.isNumber }
         let cal = Calendar.current
 
-        return store.orders.filter { order in
+        return dateScopedOrders.filter { order in
             if filterOnlyUnpaidByCustomer && !order.isCustomerOwing { return false }
             if let st = filterStatus, order.status != st { return false }
             if let ot = filterOrderType, order.orderType != ot { return false }
             if let pm = filterPayment, order.paymentMethod != pm { return false }
-
-            switch datePreset {
-            case .all:
-                break
-            case .today:
-                if !cal.isDateInToday(order.deliveryTime) { return false }
-            case .yesterday:
-                if !cal.isDateInYesterday(order.deliveryTime) { return false }
-            case .last7Days:
-                let s = cal.date(byAdding: .day, value: -6, to: cal.startOfDay(for: Date())) ?? Date()
-                if order.deliveryTime < s { return false }
-            case .custom:
-                let sDay = cal.startOfDay(for: startDate)
-                let eDay = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: endDate)) ?? endDate
-                if order.deliveryTime < sDay || order.deliveryTime >= eDay { return false }
-            }
 
             let hour = cal.component(.hour, from: order.deliveryTime)
             switch shiftPreset {
@@ -133,20 +144,51 @@ struct OrdersListView: View {
     }
 
     private var hasExtraFilters: Bool {
-        filterOrderType != nil || filterPayment != nil || datePreset != .all || shiftPreset != .allDay || filterStatus == .cancelled
+        filterOrderType != nil || filterPayment != nil || datePreset == .custom || shiftPreset != .allDay || filterStatus == .cancelled
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                // Quick Date Tabs (Mặc định: Hôm nay)
+                HStack(spacing: 4) {
+                    ForEach(quickDateTabs) { tab in
+                        let isActive = datePreset == tab
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                datePreset = tab
+                            }
+                        } label: {
+                            Text(tab.rawValue)
+                                .font(.caption.weight(isActive ? .bold : .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(isActive ? Color.accentColor : Color.clear)
+                                )
+                                .foregroundColor(isActive ? .white : .primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color(.secondarySystemBackground))
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+
                 // Status chips (Icon-first)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        statusChip("Tất cả (\(store.orders.count))", icon: nil, active: filterStatus == nil && !filterOnlyUnpaidByCustomer) {
+                        statusChip("Tất cả (\(dateScopedOrders.count))", icon: nil, active: filterStatus == nil && !filterOnlyUnpaidByCustomer) {
                             filterStatus = nil
                             filterOnlyUnpaidByCustomer = false
                         }
-                        let unpaidCount = store.unpaidCustomerOrders.count
+                        let unpaidCount = dateScopedOrders.filter { $0.isCustomerOwing }.count
                         Button {
                             filterOnlyUnpaidByCustomer.toggle()
                             if filterOnlyUnpaidByCustomer { filterStatus = nil }
@@ -198,14 +240,30 @@ struct OrdersListView: View {
 
                 let shownList = isBatchMode ? batchEligibleOrders : filteredOrders
                 if shownList.isEmpty {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 10) {
                         Spacer()
                         Image(systemName: "doc.text.magnifyingglass")
                             .font(.system(size: 38))
                             .foregroundColor(.secondary)
-                        Text(isBatchMode ? "Không có đơn chờ nộp" : "Chưa có đơn hàng")
+                        Text(
+                            isBatchMode
+                                ? "Không có đơn chờ nộp"
+                                : (datePreset == .today ? "Hôm nay chưa có đơn hàng" : "Chưa có đơn hàng")
+                        )
                             .font(.subheadline.weight(.medium))
                             .foregroundColor(.secondary)
+                        if !isBatchMode && datePreset != .all && !store.orders.isEmpty {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    datePreset = .all
+                                }
+                            } label: {
+                                Label("Xem tất cả (\(store.orders.count) đơn)", systemImage: "tray.full")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.accentColor)
+                        }
                         Spacer()
                     }
                 } else {
@@ -620,8 +678,8 @@ struct OrdersListView: View {
 
     private var filterSummaryText: String {
         var parts: [String] = []
-        if datePreset != .all {
-            parts.append(datePreset == .custom ? "\(startDate.shortDateVN)–\(endDate.shortDateVN)" : datePreset.rawValue)
+        if datePreset == .custom {
+            parts.append("\(startDate.shortDateVN)–\(endDate.shortDateVN)")
         }
         if shiftPreset != .allDay {
             parts.append(shiftPreset == .custom ? "\(startHour)h–\(endHour)h" : shiftPreset.rawValue)
@@ -636,7 +694,7 @@ struct OrdersListView: View {
         filterStatus = nil
         filterOrderType = nil
         filterPayment = nil
-        datePreset = .all
+        datePreset = .today
         shiftPreset = .allDay
     }
 }
@@ -847,7 +905,7 @@ private struct OrderFilterSheet: View {
                         filterStatus = nil
                         filterOrderType = nil
                         filterPayment = nil
-                        datePreset = .all
+                        datePreset = .today
                         shiftPreset = .allDay
                     }
                 }
