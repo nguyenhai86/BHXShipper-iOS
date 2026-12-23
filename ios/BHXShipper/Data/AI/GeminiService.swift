@@ -665,9 +665,16 @@ final class GeminiService {
         let points = roiCheck?.pointsUsed ?? aiItem.pointsUsed ?? 0
         let transfer = roiCheck?.transferAmount ?? aiItem.transferAmount ?? 0
         let lineSum = aiItem.lineItemsSum ?? 0
-        var last4 = (roiCheck?.customerPhoneLast4?.filter { $0.isNumber }).flatMap { $0.count == 4 ? $0 : nil }
-            ?? (aiItem.customerPhoneLast4?.filter { $0.isNumber }).flatMap { $0.count == 4 ? $0 : nil }
-            ?? visionItem?.customerPhoneLast4
+        let roiDigits = (roiCheck?.customerPhoneLast4 ?? "").filter { $0.isNumber }
+        let aiDigits = (aiItem.customerPhoneLast4 ?? "").filter { $0.isNumber }
+        let last4: String?
+        if roiDigits.count == 4 {
+            last4 = roiDigits
+        } else if aiDigits.count == 4 {
+            last4 = aiDigits
+        } else {
+            last4 = visionItem?.customerPhoneLast4
+        }
 
         // 3. Kiểm tra toán học Cấp độ 4: Bắt lỗi sọc trắng đầu in nhiệt làm tiền thu bị lẻ không phải bội số 500đ (VD 192.100 hoặc 192.008)
         let expectedCollect = max(0, total - points - transfer)
