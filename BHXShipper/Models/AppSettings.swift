@@ -325,7 +325,7 @@ struct AppSettings: Codable, Equatable {
     }
 
     /// Tạo Link 1 chạm `#setup=BHXCFG1:...` mở thẳng Web Laptop và nạp toàn bộ Key tự động
-    func makeWebMagicLink(baseURL: String = "https://bhx-shipper.cloud.run") -> String? {
+    func makeWebMagicLink(baseURL: String = "https://bhx-hai86-ship.pages.dev") -> String? {
         guard let code = makeWebTransferCode() else { return nil }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.~:"))
         let encoded = code.addingPercentEncoding(withAllowedCharacters: allowed) ?? code

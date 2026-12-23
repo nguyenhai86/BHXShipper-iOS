@@ -1,6 +1,7 @@
 import type { GeminiAPIKeyEntry, GeminiExtractedItem, GeminiImageAnalysisResult } from '../types/models'
 
-const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-2.5-flash']
+let geminiProxyDisabled = false
 
 let roundRobinCursor = 0
 
@@ -245,29 +246,13 @@ async function fetchGeminiGenerate(
 ): Promise<Response> {
   const cleanKey = apiKey.replace(/[\s"'`]+/g, '')
   const body = JSON.stringify(payload)
-  const controller = new AbortController()
-  const timer = window.setTimeout(() => controller.abort(), Math.min(timeoutMs, 15_000))
 
-  try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': cleanKey,
-      },
-      signal: controller.signal,
-      body,
-    })
-    window.clearTimeout(timer)
-    return res
-  } catch (directErr) {
-    window.clearTimeout(timer)
-    if (!canUseGeminiServerProxy()) throw directErr
+  // Ưu tiên đi qua Cloudflare Edge / Server Proxy trước để vượt mọi mạng chặn Google ở Việt Nam
+  if (canUseGeminiServerProxy() && !geminiProxyDisabled) {
     const proxyController = new AbortController()
     const proxyTimer = window.setTimeout(() => proxyController.abort(), timeoutMs)
     try {
-      return await fetch('/api/gemini-proxy', {
+      const proxyRes = await fetch('/api/gemini-proxy', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -277,9 +262,33 @@ async function fetchGeminiGenerate(
         signal: proxyController.signal,
         body,
       })
-    } finally {
       window.clearTimeout(proxyTimer)
+      if (proxyRes.headers.has('X-Proxy-Mode')) {
+        return proxyRes
+      }
+      // Host tĩnh không có /api/gemini-proxy -> tắt proxy cho phiên này và gọi trực tiếp
+      geminiProxyDisabled = true
+    } catch {
+      window.clearTimeout(proxyTimer)
+      // Fallback sang gọi trực tiếp nếu proxy lỗi mạng cục bộ
     }
+  }
+
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
+    return await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey,
+      },
+      signal: controller.signal,
+      body,
+    })
+  } finally {
+    window.clearTimeout(timer)
   }
 }
 
@@ -328,10 +337,11 @@ async function callGeminiVisionOnce(
   }
 
   const data = await res.json()
-  const candidateText: string =
-    data?.candidates?.[0]?.content?.parts
-      ?.map((p: { text?: string }) => p.text || '')
-      .join('\n') || ''
+  const rawParts: Array<{ text?: string; thought?: boolean }> = data?.candidates?.[0]?.content?.parts || []
+  // Lọc bỏ các phần "thought: true" của Gemini 2.5/3/3.5 để không làm hỏng JSON kết quả
+  const nonThoughtParts = rawParts.filter((p) => p && p.thought !== true)
+  const effectiveParts = nonThoughtParts.length > 0 ? nonThoughtParts : rawParts
+  const candidateText: string = effectiveParts.map((p) => p.text || '').join('\n')
 
   if (!candidateText.trim()) {
     throw new Error('Gemini trả về nội dung rỗng.')
@@ -365,7 +375,7 @@ export async function analyzeReceiptWithGemini(
 
   const errors: string[] = []
   for (const entry of orderedKeys) {
-    const modelsToTry = Array.from(new Set([entry.model || 'gemini-2.5-flash', ...FALLBACK_MODELS]))
+    const modelsToTry = Array.from(new Set([entry.model || 'gemini-3.5-flash-lite', ...FALLBACK_MODELS]))
     for (const model of modelsToTry) {
       try {
         const result = await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg)
@@ -390,7 +400,7 @@ export async function testGeminiKey(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'm
   message: string
 }> {
   const key = entry.apiKey.trim()
-  const model = (entry.model || 'gemini-2.5-flash').trim()
+  const model = (entry.model || 'gemini-3.5-flash-lite').trim()
   if (!key) return { ok: false, message: 'Chưa nhập API Key.' }
 
   try {
@@ -399,7 +409,7 @@ export async function testGeminiKey(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'm
       model,
       {
         contents: [{ parts: [{ text: 'Trả lời đúng 1 chữ: OK' }] }],
-        generationConfig: { maxOutputTokens: 16 },
+        generationConfig: { maxOutputTokens: 32 },
       },
       20_000
     )

@@ -74,40 +74,50 @@ function buildHeaders(anonKey: string, extra: Record<string, string> = {}): Reco
   return headers
 }
 
+let supabaseProxyDisabled = false
+
 function canUseServerProxy(): boolean {
   return typeof window !== 'undefined' && (window.location.protocol === 'https:' || window.location.protocol === 'http:')
 }
 
 /**
- * Gọi Supabase: thử gọi trực tiếp từ trình duyệt trước; nếu dính lỗi mạng/chặn ISP Việt Nam/CORS
- * sẽ tự động chuyển qua cầu nối `/api/supabase-proxy` trên máy chủ Singapore!
+ * Gọi Supabase: ưu tiên đi qua Cloudflare Edge `/api/supabase-proxy` (ổn định tại Việt Nam, không bị nhà mạng chặn / CORS);
+ * nếu chạy local/static host không có route proxy thì tự động chuyển sang gọi trực tiếp Supabase.
  */
 async function supabaseFetch(
   targetUrl: string,
   init: RequestInit & { headers: Record<string, string> }
 ): Promise<{ res: Response; viaProxy: boolean }> {
+  if (canUseServerProxy() && !supabaseProxyDisabled) {
+    const proxyController = new AbortController()
+    const proxyTimer = window.setTimeout(() => proxyController.abort(), 16_000)
+    try {
+      const proxyRes = await fetch('/api/supabase-proxy', {
+        method: init.method || 'GET',
+        headers: {
+          ...init.headers,
+          'x-supabase-target': targetUrl,
+        },
+        body: init.body,
+        signal: proxyController.signal,
+      })
+      window.clearTimeout(proxyTimer)
+      if (proxyRes.headers.has('X-Proxy-Mode')) {
+        return { res: proxyRes, viaProxy: true }
+      }
+      supabaseProxyDisabled = true
+    } catch {
+      window.clearTimeout(proxyTimer)
+    }
+  }
+
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), 14_000)
-
   try {
     const directRes = await fetch(targetUrl, { ...init, signal: controller.signal })
-    window.clearTimeout(timer)
     return { res: directRes, viaProxy: false }
-  } catch (directErr) {
+  } finally {
     window.clearTimeout(timer)
-    if (!canUseServerProxy()) {
-      throw directErr
-    }
-    // Tự động thử lại qua máy chủ cầu nối Singapore
-    const proxyRes = await fetch('/api/supabase-proxy', {
-      method: init.method || 'GET',
-      headers: {
-        ...init.headers,
-        'x-supabase-target': targetUrl,
-      },
-      body: init.body,
-    })
-    return { res: proxyRes, viaProxy: true }
   }
 }
 
@@ -189,7 +199,7 @@ export async function testSupabaseConnection(cfg: SupabaseConfig): Promise<{ ok:
       ok: true,
       normalizedUrl: base,
       message: viaProxy
-        ? `Kết nối Supabase thành công qua máy chủ Singapore (${base})!`
+        ? `Kết nối Supabase thành công qua Cloudflare Edge (${base})!`
         : `Kết nối Supabase thành công (${base})! Đã nhận diện bảng BHX Shipper V4/V6.`,
     }
   } catch (err) {

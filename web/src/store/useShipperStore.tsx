@@ -36,6 +36,7 @@ import {
   testSupabaseConnection,
 } from '../services/supabaseSync'
 import { consumeSetupCodeFromUrlHash, decodeTransferCode } from '../utils/configTransfer'
+import { clearCloudflareConfig, fetchCloudflareConfig, saveCloudflareConfig } from '../services/cloudConfig'
 
 const DB_STORAGE_KEY = 'bhx_shipper_web_db_v6'
 const SETTINGS_STORAGE_KEY = 'bhx_shipper_web_settings_v6'
@@ -62,7 +63,7 @@ function readEnvPresetConfig(): EnvPresetConfig {
   const env = (import.meta.env || {}) as Record<string, string | undefined>
   const supabaseUrl = normalizeSupabaseUrl(env.VITE_SUPABASE_URL || '')
   const supabaseAnonKey = cleanSupabaseKey(env.VITE_SUPABASE_ANON_KEY || '')
-  const defaultModel = (env.VITE_GEMINI_MODEL || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash'
+  const defaultModel = (env.VITE_GEMINI_MODEL || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite'
   const rawKeys = [env.VITE_GEMINI_API_KEYS || '', env.VITE_GEMINI_API_KEY || '']
     .join(',')
     .split(/[\n,;]+/)
@@ -223,7 +224,13 @@ interface ShipperStoreValue {
   pendingSyncCount: number
   reconciliation: ShiftCashReconciliation
   hasEnvPreconfigured: boolean
+  kvAvailable: boolean
+  kvLoading: boolean
+  kvSavedAt: string | null
+  isSavingKv: boolean
 
+  saveConfigToCloudflareKV: (overrideSettings?: WebAppSettings, silent?: boolean) => Promise<boolean>
+  clearCloudflareKV: () => Promise<boolean>
   applyTransferCode: (rawCode: string) => Promise<boolean>
   notify: (text: string, tone?: ToastMessage['tone']) => void
   dismissToast: (id: string) => void
@@ -304,11 +311,17 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const [toasts, setToasts] = useState<ToastMessage[]>([])
   const [isSyncing, setIsSyncing] = useState(false)
+  const [kvAvailable, setKvAvailable] = useState(false)
+  const [kvLoading, setKvLoading] = useState(true)
+  const [kvSavedAt, setKvSavedAt] = useState<string | null>(null)
+  const [isSavingKv, setIsSavingKv] = useState(false)
 
   const dbRef = useRef(db)
   dbRef.current = db
   const settingsRef = useRef(settings)
   settingsRef.current = settings
+  const kvAvailableRef = useRef(kvAvailable)
+  kvAvailableRef.current = kvAvailable
   const bootSyncedRef = useRef(false)
 
   useEffect(() => {
@@ -348,6 +361,49 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }, 4500)
   }, [])
 
+  const saveConfigToCloudflareKV = useCallback(
+    async (overrideSettings?: WebAppSettings, silent = false): Promise<boolean> => {
+      const target = overrideSettings || settingsRef.current
+      setIsSavingKv(true)
+      try {
+        const res = await saveCloudflareConfig(target)
+        if (res.ok) {
+          if (res.updatedAt) setKvSavedAt(res.updatedAt)
+          if (!silent) {
+            notify(
+              'Đã lưu toàn bộ Key & Mẫu Zalo lên Cloudflare! Từ sau mở bất kỳ máy nào cũng tự có sẵn không cần đăng nhập.',
+              'success'
+            )
+          }
+          return true
+        }
+        if (!silent) {
+          notify(`Không lưu được lên Cloudflare KV: ${res.message || 'Chưa kết nối KV'}`, 'error')
+        }
+        return false
+      } finally {
+        setIsSavingKv(false)
+      }
+    },
+    [notify]
+  )
+
+  const clearCloudflareKV = useCallback(async (): Promise<boolean> => {
+    setIsSavingKv(true)
+    try {
+      const res = await clearCloudflareConfig()
+      if (res.ok) {
+        setKvSavedAt(null)
+        notify('Đã xóa cấu hình lưu trên Cloudflare KV.', 'info')
+        return true
+      }
+      notify(`Không xóa được Cloudflare KV: ${res.message || 'Lỗi'}`, 'error')
+      return false
+    } finally {
+      setIsSavingKv(false)
+    }
+  }, [notify])
+
   const triggerSupabaseSyncWithCreds = useCallback(
     async (supabaseUrl: string, supabaseAnonKey: string, silentIfEmpty = true) => {
       const url = normalizeSupabaseUrl(supabaseUrl)
@@ -379,26 +435,58 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     [notify]
   )
 
-  // Khi mở web: tự đọc Link 1 chạm (#setup=BHXCFG2:... hoặc BHXCFG1:...), hoặc tự đồng bộ Supabase nếu đã cài sẵn Env Var / localStorage
+  // Khi mở web trên BẤT KỲ máy nào:
+  // 1. Kiểm tra Link 1 chạm (#setup=BHXCFG...) nếu có
+  // 2. Tự động nạp cấu hình từ Cloudflare KV (/api/cloud-config) — 0 cần đăng nhập, 0 cần nhập lại Key!
+  // 3. Tự động kéo đơn hàng 2 chiều từ Supabase ngay lập tức
   useEffect(() => {
     if (bootSyncedRef.current) return
     bootSyncedRef.current = true
     void (async () => {
-      const fromHash = await consumeSetupCodeFromUrlHash()
-      if (fromHash) {
-        setSettings((prev) => ({ ...prev, ...fromHash }))
-        notify('Đã tự động nạp toàn bộ Key & Mẫu Zalo từ Link 1 chạm — không cần đăng nhập!', 'success')
-        if (fromHash.supabaseUrl && fromHash.supabaseAnonKey) {
-          await triggerSupabaseSyncWithCreds(fromHash.supabaseUrl, fromHash.supabaseAnonKey, true)
+      try {
+        const [fromHash, kvRes] = await Promise.all([
+          consumeSetupCodeFromUrlHash(),
+          fetchCloudflareConfig(),
+        ])
+
+        setKvAvailable(kvRes.available)
+        kvAvailableRef.current = kvRes.available
+        if (kvRes.updatedAt) setKvSavedAt(kvRes.updatedAt)
+
+        if (fromHash) {
+          const mergedFromHash: WebAppSettings = { ...settingsRef.current, ...fromHash }
+          setSettings(mergedFromHash)
+          notify('Đã tự động nạp toàn bộ Key & Mẫu Zalo từ Link 1 chạm — không cần đăng nhập!', 'success')
+          if (kvRes.available) {
+            await saveConfigToCloudflareKV(mergedFromHash, true)
+          }
+          if (mergedFromHash.supabaseUrl && mergedFromHash.supabaseAnonKey) {
+            await triggerSupabaseSyncWithCreds(mergedFromHash.supabaseUrl, mergedFromHash.supabaseAnonKey, true)
+          }
+          return
         }
-        return
-      }
-      const cur = settingsRef.current
-      if (cur.supabaseUrl.trim() && cur.supabaseAnonKey.trim()) {
-        await triggerSupabaseSyncWithCreds(cur.supabaseUrl, cur.supabaseAnonKey, true)
+
+        if (kvRes.available && kvRes.exists && kvRes.config) {
+          const mergedFromKv: WebAppSettings = {
+            ...settingsRef.current,
+            ...kvRes.config,
+          }
+          setSettings(mergedFromKv)
+          if (mergedFromKv.supabaseUrl && mergedFromKv.supabaseAnonKey) {
+            await triggerSupabaseSyncWithCreds(mergedFromKv.supabaseUrl, mergedFromKv.supabaseAnonKey, true)
+          }
+          return
+        }
+
+        const cur = settingsRef.current
+        if (cur.supabaseUrl.trim() && cur.supabaseAnonKey.trim()) {
+          await triggerSupabaseSyncWithCreds(cur.supabaseUrl, cur.supabaseAnonKey, true)
+        }
+      } finally {
+        setKvLoading(false)
       }
     })()
-  }, [notify, triggerSupabaseSyncWithCreds])
+  }, [notify, saveConfigToCloudflareKV, triggerSupabaseSyncWithCreds])
 
   const applyTransferCode = useCallback(
     async (rawCode: string): Promise<boolean> => {
@@ -410,6 +498,9 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
           `Đã nạp cấu hình 1 chạm (${mergedSettings.geminiKeyEntries.length} Gemini Key, ${mergedSettings.zaloTemplates.length} Mẫu Zalo)!`,
           'success'
         )
+        if (kvAvailableRef.current) {
+          await saveConfigToCloudflareKV(mergedSettings, true)
+        }
         if (mergedSettings.supabaseUrl && mergedSettings.supabaseAnonKey) {
           await triggerSupabaseSyncWithCreds(mergedSettings.supabaseUrl, mergedSettings.supabaseAnonKey, true)
         }
@@ -419,7 +510,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
         return false
       }
     },
-    [notify, triggerSupabaseSyncWithCreds]
+    [notify, saveConfigToCloudflareKV, triggerSupabaseSyncWithCreds]
   )
 
   const updateSettings = useCallback((patch: Partial<WebAppSettings>) => {
@@ -942,68 +1033,102 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     [notify]
   )
 
-  // Zalo Templates
-  const saveZaloTemplate = useCallback((tpl: ZaloQuickTemplate) => {
-    setSettings((prev) => {
+  // Zalo Templates (tự đồng bộ lên Cloudflare KV nếu đang bật)
+  const saveZaloTemplate = useCallback(
+    (tpl: ZaloQuickTemplate) => {
+      const prev = settingsRef.current
       const exists = prev.zaloTemplates.some((t) => t.id === tpl.id)
-      return {
+      const nextSettings: WebAppSettings = {
         ...prev,
         zaloTemplates: exists
           ? prev.zaloTemplates.map((t) => (t.id === tpl.id ? tpl : t))
           : [...prev.zaloTemplates, tpl],
       }
-    })
-  }, [])
+      setSettings(nextSettings)
+      if (kvAvailableRef.current) void saveConfigToCloudflareKV(nextSettings, true)
+    },
+    [saveConfigToCloudflareKV]
+  )
 
-  const deleteZaloTemplate = useCallback((id: string) => {
-    setSettings((prev) => ({
-      ...prev,
-      zaloTemplates: prev.zaloTemplates.filter((t) => t.id !== id),
-    }))
-  }, [])
+  const deleteZaloTemplate = useCallback(
+    (id: string) => {
+      const prev = settingsRef.current
+      const nextSettings: WebAppSettings = {
+        ...prev,
+        zaloTemplates: prev.zaloTemplates.filter((t) => t.id !== id),
+      }
+      setSettings(nextSettings)
+      if (kvAvailableRef.current) void saveConfigToCloudflareKV(nextSettings, true)
+    },
+    [saveConfigToCloudflareKV]
+  )
 
-  const moveZaloTemplate = useCallback((id: string, direction: -1 | 1) => {
-    setSettings((prev) => {
+  const moveZaloTemplate = useCallback(
+    (id: string, direction: -1 | 1) => {
+      const prev = settingsRef.current
       const list = [...prev.zaloTemplates]
       const idx = list.findIndex((t) => t.id === id)
       const next = idx + direction
-      if (idx < 0 || next < 0 || next >= list.length) return prev
+      if (idx < 0 || next < 0 || next >= list.length) return
       ;[list[idx], list[next]] = [list[next], list[idx]]
-      return { ...prev, zaloTemplates: list }
-    })
-  }, [])
+      const nextSettings: WebAppSettings = { ...prev, zaloTemplates: list }
+      setSettings(nextSettings)
+      if (kvAvailableRef.current) void saveConfigToCloudflareKV(nextSettings, true)
+    },
+    [saveConfigToCloudflareKV]
+  )
 
   const resetZaloTemplates = useCallback(() => {
-    setSettings((prev) => ({ ...prev, zaloTemplates: DEFAULT_ZALO_TEMPLATES }))
+    const nextSettings: WebAppSettings = { ...settingsRef.current, zaloTemplates: DEFAULT_ZALO_TEMPLATES }
+    setSettings(nextSettings)
+    if (kvAvailableRef.current) void saveConfigToCloudflareKV(nextSettings, true)
     notify('Đã khôi phục 5 mẫu Zalo mặc định.', 'info')
-  }, [notify])
+  }, [notify, saveConfigToCloudflareKV])
 
-  // Gemini Keys
-  const saveGeminiKey = useCallback((entry: GeminiAPIKeyEntry) => {
-    setSettings((prev) => {
+  // Gemini Keys (tự đồng bộ lên Cloudflare KV nếu đang bật)
+  const saveGeminiKey = useCallback(
+    (entry: GeminiAPIKeyEntry) => {
+      const prev = settingsRef.current
       const exists = prev.geminiKeyEntries.some((e) => e.id === entry.id)
-      return {
+      const nextSettings: WebAppSettings = {
         ...prev,
         geminiKeyEntries: exists
           ? prev.geminiKeyEntries.map((e) => (e.id === entry.id ? entry : e))
           : [...prev.geminiKeyEntries, entry],
       }
-    })
-  }, [])
+      setSettings(nextSettings)
+      if (kvAvailableRef.current) void saveConfigToCloudflareKV(nextSettings, true)
+    },
+    [saveConfigToCloudflareKV]
+  )
 
-  const deleteGeminiKey = useCallback((id: string) => {
-    setSettings((prev) => ({
-      ...prev,
-      geminiKeyEntries: prev.geminiKeyEntries.filter((e) => e.id !== id),
-    }))
-  }, [])
+  const deleteGeminiKey = useCallback(
+    (id: string) => {
+      const prev = settingsRef.current
+      const nextSettings: WebAppSettings = {
+        ...prev,
+        geminiKeyEntries: prev.geminiKeyEntries.filter((e) => e.id !== id),
+      }
+      setSettings(nextSettings)
+      if (kvAvailableRef.current) void saveConfigToCloudflareKV(nextSettings, true)
+    },
+    [saveConfigToCloudflareKV]
+  )
 
-  const toggleGeminiKey = useCallback((id: string) => {
-    setSettings((prev) => ({
-      ...prev,
-      geminiKeyEntries: prev.geminiKeyEntries.map((e) => (e.id === id ? { ...e, isEnabled: !e.isEnabled } : e)),
-    }))
-  }, [])
+  const toggleGeminiKey = useCallback(
+    (id: string) => {
+      const prev = settingsRef.current
+      const nextSettings: WebAppSettings = {
+        ...prev,
+        geminiKeyEntries: prev.geminiKeyEntries.map((e) =>
+          e.id === id ? { ...e, isEnabled: !e.isEnabled } : e
+        ),
+      }
+      setSettings(nextSettings)
+      if (kvAvailableRef.current) void saveConfigToCloudflareKV(nextSettings, true)
+    },
+    [saveConfigToCloudflareKV]
+  )
 
   // Backup JSON compatible with iPhone V4/V6
   const exportIPhoneBackupJSON = useCallback(() => {
@@ -1533,6 +1658,12 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     pendingSyncCount,
     reconciliation,
     hasEnvPreconfigured: ENV_PRESET.hasAnyEnv,
+    kvAvailable,
+    kvLoading,
+    kvSavedAt,
+    isSavingKv,
+    saveConfigToCloudflareKV,
+    clearCloudflareKV,
     applyTransferCode,
     notify,
     dismissToast,

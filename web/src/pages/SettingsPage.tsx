@@ -44,6 +44,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
     isSyncing,
     pendingSyncCount,
     hasEnvPreconfigured,
+    kvAvailable,
+    kvSavedAt,
+    isSavingKv,
+    saveConfigToCloudflareKV,
+    clearCloudflareKV,
     applyTransferCode,
     updateSettings,
     toggleTheme,
@@ -99,12 +104,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
     try {
       const normalized = normalizeSupabaseUrl(settings.supabaseUrl)
       const cleanedKey = cleanSupabaseKey(settings.supabaseAnonKey)
+      const nextSettings = {
+        ...settings,
+        supabaseUrl: normalized,
+        supabaseAnonKey: cleanedKey,
+      }
       if (normalized !== settings.supabaseUrl || cleanedKey !== settings.supabaseAnonKey) {
         updateSettings({ supabaseUrl: normalized, supabaseAnonKey: cleanedKey })
       }
       const res = await testSupabase()
-      if (res.normalizedUrl && res.normalizedUrl !== settings.supabaseUrl) {
+      if (res.normalizedUrl && res.normalizedUrl !== nextSettings.supabaseUrl) {
+        nextSettings.supabaseUrl = res.normalizedUrl
         updateSettings({ supabaseUrl: res.normalizedUrl })
+      }
+      if (res.ok && kvAvailable) {
+        void saveConfigToCloudflareKV(nextSettings, true)
       }
       setSupaStatus({ ok: res.ok, message: res.message })
       notify(res.message, res.ok ? 'success' : 'error')
@@ -220,24 +234,80 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
 
   return (
     <div className="col-stack" style={{ gap: 18 }}>
-      {/* 0. ZERO-LOGIN SYNC ACROSS ANY MACHINE (NO GOOGLE REQUIRED!) */}
+      {/* 0. ZERO-LOGIN CLOUDFLARE KV AUTO-SYNC ACROSS ANY MACHINE */}
       <div className="card col-stack" style={{ gap: 14, borderColor: 'var(--brand-border)' }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
           <div>
             <h3 className="card-title">
-              <ShieldCheck size={18} color="var(--brand)" /> Mở máy nào cũng có sẵn Key — Không cần đăng nhập Google
+              <ShieldCheck size={18} color="var(--brand)" /> Mở máy nào cũng có sẵn Key — Không cần đăng nhập
             </h3>
             <div className="card-subtitle">
-              Hoạt động tốt trên mọi mạng (kể cả mạng siêu thị &amp; Zalo chặn Google) nhờ tự động nạp Key từ biến môi trường hoặc Link Riêng 1 chạm.
+              Chạy trực tiếp trên Cloudflare Edge (không dùng Google), tự động nạp Supabase + Gemini Key + Mẫu Zalo trên mọi máy tính.
             </div>
           </div>
-          {hasEnvPreconfigured && (
-            <span className="badge emerald">Đã cài sẵn Key trên máy chủ (Mở mọi máy dùng ngay)</span>
-          )}
+          {kvAvailable ? (
+            <span className="badge emerald">
+              {kvSavedAt
+                ? `Cloudflare KV đang bật · Lưu lúc ${shortDateTimeVN(kvSavedAt)}`
+                : 'Cloudflare KV đã sẵn sàng'}
+            </span>
+          ) : hasEnvPreconfigured ? (
+            <span className="badge emerald">Đã cài sẵn Key trên máy chủ</span>
+          ) : null}
         </div>
 
         <div className="grid-2" style={{ alignItems: 'start' }}>
-          {/* Option 1: 1-Touch Compressed Magic Link (Works immediately everywhere) */}
+          {/* Primary: Cloudflare KV 1-Click Cloud Config */}
+          <div
+            className="col-stack"
+            style={{
+              padding: 14,
+              borderRadius: 12,
+              background: kvAvailable ? 'var(--brand-soft)' : 'var(--bg)',
+              border: `1px solid ${kvAvailable ? 'var(--brand-border)' : 'var(--border)'}`,
+              gap: 10,
+            }}
+          >
+            <div style={{ fontWeight: 800, fontSize: 13.5, color: kvAvailable ? 'var(--brand)' : 'var(--text)' }}>
+              Đồng bộ tự động mọi máy qua Cloudflare KV (Khuyên dùng)
+            </div>
+            <div className="field-hint">
+              {kvAvailable ? (
+                <>
+                  Mọi thay đổi <strong>Supabase, Gemini Key, Mẫu Zalo</strong> sẽ được lưu thẳng vào kho KV riêng trên tài khoản Cloudflare của bạn. Sang máy tính khác mở đúng link web là <strong>tự có hết Key &amp; tự kéo đơn từ iPhone</strong> — không đăng nhập, không nhập lại!
+                </>
+              ) : (
+                <>
+                  Khi chạy trên <strong>Cloudflare Pages</strong> có gắn <code>BHX_CONFIG_KV</code>, bạn chỉ cần bấm nút lưu 1 lần duy nhất để mọi máy mở web đều tự nhận sẵn toàn bộ Key.
+                </>
+              )}
+            </div>
+            <div className="row-stack">
+              <button
+                className="btn btn-primary"
+                disabled={!kvAvailable || isSavingKv}
+                onClick={() => void saveConfigToCloudflareKV()}
+              >
+                {isSavingKv ? <Loader2 size={14} className="spin" /> : <Cloud size={14} />}
+                Lưu toàn bộ Key &amp; Mẫu Zalo lên Cloudflare
+              </button>
+              {kvAvailable && kvSavedAt && (
+                <button
+                  className="btn btn-sm btn-danger"
+                  disabled={isSavingKv}
+                  onClick={() => {
+                    if (window.confirm('Xóa toàn bộ Key đang lưu trên Cloudflare KV? (Dữ liệu đơn hàng trên Supabase không bị ảnh hưởng)')) {
+                      void clearCloudflareKV()
+                    }
+                  }}
+                >
+                  <Trash2 size={13} /> Xóa bản lưu KV
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Secondary: 1-Touch Magic Link & Code from iPhone */}
           <div
             className="col-stack"
             style={{
@@ -249,15 +319,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             }}
           >
             <div style={{ fontWeight: 800, fontSize: 13.5 }}>
-              Cách 1 (Dùng ngay tức thì): Link Riêng 1 chạm lưu trong Zalo
+              Nạp nhanh từ iPhone / Dự phòng Link 1 chạm
             </div>
             <div className="field-hint">
-              Nhập Supabase + Gemini Key bên dưới <strong>1 lần duy nhất</strong> rồi bấm nút xanh copy <strong>Link Riêng</strong> dán vào <em>Cloud của tôi</em> trên Zalo. Từ sau đi bất kỳ máy nào chỉ bấm đúng link đó là đủ hết Key &amp; tự kéo đơn từ iPhone!
+              Bạn cũng có thể dán mã <code>BHXCFG1/2:...</code> xuất từ iPhone vào đây (hệ thống tự lưu lên Cloudflare KV luôn) hoặc copy Link Riêng làm bản dự phòng trong Zalo.
             </div>
 
             <div className="row-stack">
-              <button className="btn btn-primary" onClick={() => void handleCopyMagicLink()}>
-                <Link2 size={14} /> Copy Link Riêng dùng mọi máy
+              <button className="btn btn-sm" onClick={() => void handleCopyMagicLink()}>
+                <Link2 size={13} /> Copy Link Riêng
               </button>
               <button className="btn btn-sm" onClick={() => void handleCopyTransferCode()}>
                 <Copy size={13} /> Copy mã nén
@@ -280,40 +350,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
                 {importingTransfer ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
                 Nạp ngay
               </button>
-            </div>
-          </div>
-
-          {/* Option 2: Server Environment Variables on Cloudflare Pages / Vercel */}
-          <div
-            className="col-stack"
-            style={{
-              padding: 14,
-              borderRadius: 12,
-              background: 'var(--bg)',
-              border: '1px solid var(--border)',
-              gap: 8,
-            }}
-          >
-            <div style={{ fontWeight: 800, fontSize: 13.5 }}>
-              Cách 2 (Mở đúng link ngắn không cần #setup): Biến môi trường Cloudflare / Vercel
-            </div>
-            <div className="field-hint">
-              Khi host bản web trên <strong>Cloudflare Pages</strong> hoặc <strong>Vercel</strong> (nối từ GitHub Private của bạn), chỉ cần nhập 3 biến sau <strong>1 lần duy nhất</strong> trong <em>Settings → Environment Variables</em> rồi Redeploy — sau đó mở link web gốc trên bất kỳ máy nào cũng tự nhận Key &amp; đồng bộ ngay:
-            </div>
-            <div
-              className="mono"
-              style={{
-                fontSize: 11.5,
-                padding: '8px 10px',
-                borderRadius: 8,
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                lineHeight: 1.6,
-              }}
-            >
-              <div>VITE_SUPABASE_URL</div>
-              <div>VITE_SUPABASE_ANON_KEY</div>
-              <div>VITE_GEMINI_API_KEYS</div>
             </div>
           </div>
         </div>
@@ -440,7 +476,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             <input
               type="password"
               className="input mono"
-              placeholder="Dán AIzaSy... Gemini API Key"
+              placeholder="Dán Gemini API Key (AQ.Ab8... hoặc AIzaSy...)"
               value={kKey}
               onChange={(e) => setKKey(e.target.value)}
             />

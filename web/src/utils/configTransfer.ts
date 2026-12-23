@@ -115,7 +115,7 @@ function sanitizeParsedPayload(parsed: Partial<TransferConfigPayload>): Partial<
           id: typeof k.id === 'string' && k.id.trim() ? k.id.trim() : createUUID(),
           name: typeof k.name === 'string' && k.name.trim() ? k.name.trim() : `Key #${idx + 1}`,
           apiKey: k.apiKey.replace(/[\s"'`]+/g, ''),
-          model: typeof k.model === 'string' && k.model.trim() ? k.model.trim() : 'gemini-2.5-flash',
+          model: typeof k.model === 'string' && k.model.trim() ? k.model.trim() : 'gemini-3.5-flash-lite',
           isEnabled: k.isEnabled !== false,
         }))
     : []

@@ -261,9 +261,11 @@ export interface GeminiImageAnalysisResult {
 }
 
 export const GEMINI_MODEL_OPTIONS = [
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Ổn định)' },
-  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Nhanh)' },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Khuyên dùng - Miễn phí)' },
+  { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview (Chính xác cao)' },
+  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Latest (Tự động)' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Key cũ)' },
+  { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
   { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash' },
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
 ]

@@ -47,6 +47,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     db,
     settings,
     reconciliation,
+    isSyncing,
+    kvLoading,
     resolveOrderCustomerName,
     toggleOrderCustomerPaid,
     togglePromiseCompleted,
@@ -153,29 +155,42 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   return (
     <div className="col-stack" style={{ gap: 18 }}>
-      {/* Onboarding banner when empty */}
+      {/* Onboarding / auto-syncing banner when empty */}
       {isEmptyState && (
         <div className="welcome-banner">
-          <div>
-            <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--brand)' }}>
-              Chào mừng đến BHX Shipper bản Web Laptop!
+          {kvLoading || isSyncing ? (
+            <div>
+              <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--brand)' }}>
+                Đang tự động nạp Key từ Cloudflare &amp; kéo dữ liệu từ iPhone...
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 3 }}>
+                Không cần đăng nhập, không cần nhập lại Key — vui lòng chờ vài giây để hệ thống đồng bộ đơn hàng mới nhất.
+              </div>
             </div>
-            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 3 }}>
-              Bạn chưa có dữ liệu trên máy này. Hãy kết nối Supabase để đồng bộ 2 chiều trực tiếp từ iPhone, nhập file JSON backup từ iPhone, hoặc nạp dữ liệu mẫu để trải nghiệm ngay.
-            </div>
-          </div>
-          <div className="row-stack">
-            <button className="btn btn-primary" onClick={() => onNavigate('settings')}>
-              <Cloud size={14} /> Nhập Key / Dán Link 1 chạm
-            </button>
-            <label className="btn" style={{ cursor: 'pointer' }}>
-              <Upload size={14} /> Nhập Backup iPhone (.json)
-              <input type="file" accept=".json,application/json" hidden onChange={handleQuickJsonImport} />
-            </label>
-            <button className="btn" onClick={loadSampleData}>
-              <Database size={14} /> Nạp dữ liệu mẫu
-            </button>
-          </div>
+          ) : (
+            <>
+              <div>
+                <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--brand)' }}>
+                  Chào mừng đến BHX Shipper bản Web Laptop!
+                </div>
+                <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 3 }}>
+                  Bạn chưa có dữ liệu trên máy này. Hãy kết nối Supabase để đồng bộ 2 chiều trực tiếp từ iPhone, nhập file JSON backup từ iPhone, hoặc nạp dữ liệu mẫu để trải nghiệm ngay.
+                </div>
+              </div>
+              <div className="row-stack">
+                <button className="btn btn-primary" onClick={() => onNavigate('settings')}>
+                  <Cloud size={14} /> Nhập Key / Dán Link 1 chạm
+                </button>
+                <label className="btn" style={{ cursor: 'pointer' }}>
+                  <Upload size={14} /> Nhập Backup iPhone (.json)
+                  <input type="file" accept=".json,application/json" hidden onChange={handleQuickJsonImport} />
+                </label>
+                <button className="btn" onClick={loadSampleData}>
+                  <Database size={14} /> Nạp dữ liệu mẫu
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
 
