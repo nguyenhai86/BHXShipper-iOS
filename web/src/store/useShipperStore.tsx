@@ -240,7 +240,7 @@ interface ShipperStoreValue {
   // Backup / Sync / Demo
   exportIPhoneBackupJSON: () => void
   importIPhoneBackupJSON: (rawText: string) => { importedOrders: number; importedCustomers: number }
-  testSupabase: () => Promise<{ ok: boolean; message: string }>
+  testSupabase: () => Promise<{ ok: boolean; message: string; normalizedUrl?: string }>
   syncTwoWay: () => Promise<void>
   pullFromCloud: () => Promise<void>
   pushToCloud: (forceAll?: boolean) => Promise<void>

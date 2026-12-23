@@ -23,14 +23,48 @@ export interface SyncReport {
   message: string
 }
 
-function cleanBaseUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, '')
+/**
+ * Chuẩn hóa Project URL giống iOS + tự sửa các trường hợp hay dán nhầm:
+ * - Thiếu https:// (vd: abcdef.supabase.co -> https://abcdef.supabase.co)
+ * - Dán nhầm link Dashboard (https://supabase.com/dashboard/project/abcdef -> https://abcdef.supabase.co)
+ * - Có path thừa phía sau (https://abcdef.supabase.co/rest/v1 -> https://abcdef.supabase.co)
+ */
+export function normalizeSupabaseUrl(raw: string): string {
+  let trimmed = (raw || '').trim().replace(/^["'`]+|["'`]+$/g, '')
+  if (!trimmed) return ''
+
+  // Tự nhận diện nếu người dùng dán nhầm link Dashboard của Supabase
+  const dashMatch = trimmed.match(/supabase\.com\/dashboard\/project\/([a-z0-9-]+)/i)
+  if (dashMatch && dashMatch[1]) {
+    return `https://${dashMatch[1].toLowerCase()}.supabase.co`
+  }
+
+  // Nếu người dùng chỉ dán mỗi Project Ref (chuỗi 20 ký tự a-z)
+  if (/^[a-z0-9]{15,30}$/i.test(trimmed)) {
+    return `https://${trimmed.toLowerCase()}.supabase.co`
+  }
+
+  if (!/^https?:\/\//i.test(trimmed)) {
+    trimmed = `https://${trimmed}`
+  }
+
+  try {
+    const parsed = new URL(trimmed)
+    return `${parsed.protocol}//${parsed.host}`.replace(/\/+$/, '')
+  } catch {
+    return trimmed.replace(/\/+$/, '')
+  }
+}
+
+export function cleanSupabaseKey(raw: string): string {
+  return (raw || '').replace(/[\s"'`]+/g, '')
 }
 
 function buildHeaders(anonKey: string, extra: Record<string, string> = {}): Record<string, string> {
-  const key = anonKey.trim()
+  const key = cleanSupabaseKey(anonKey)
   const headers: Record<string, string> = {
     apikey: key,
+    Accept: 'application/json',
     ...extra,
   }
   // Chỉ gửi Authorization Bearer với legacy JWT (eyJ...); key mới sb_publishable_ không gửi Bearer
@@ -38,6 +72,43 @@ function buildHeaders(anonKey: string, extra: Record<string, string> = {}): Reco
     headers.Authorization = `Bearer ${key}`
   }
   return headers
+}
+
+function canUseServerProxy(): boolean {
+  return typeof window !== 'undefined' && (window.location.protocol === 'https:' || window.location.protocol === 'http:')
+}
+
+/**
+ * Gọi Supabase: thử gọi trực tiếp từ trình duyệt trước; nếu dính lỗi mạng/chặn ISP Việt Nam/CORS
+ * sẽ tự động chuyển qua cầu nối `/api/supabase-proxy` trên máy chủ Singapore!
+ */
+async function supabaseFetch(
+  targetUrl: string,
+  init: RequestInit & { headers: Record<string, string> }
+): Promise<{ res: Response; viaProxy: boolean }> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 14_000)
+
+  try {
+    const directRes = await fetch(targetUrl, { ...init, signal: controller.signal })
+    window.clearTimeout(timer)
+    return { res: directRes, viaProxy: false }
+  } catch (directErr) {
+    window.clearTimeout(timer)
+    if (!canUseServerProxy()) {
+      throw directErr
+    }
+    // Tự động thử lại qua máy chủ cầu nối Singapore
+    const proxyRes = await fetch('/api/supabase-proxy', {
+      method: init.method || 'GET',
+      headers: {
+        ...init.headers,
+        'x-supabase-target': targetUrl,
+      },
+      body: init.body,
+    })
+    return { res: proxyRes, viaProxy: true }
+  }
 }
 
 function emptyToNull(v: string | null | undefined): string | null {
@@ -67,56 +138,91 @@ async function parseError(res: Response): Promise<string> {
     if (!txt) return `HTTP ${res.status}`
     try {
       const json = JSON.parse(txt)
-      return json.message || json.error_description || json.hint || json.error || txt.slice(0, 200)
+      const parts = [json.message, json.error_description, json.hint, json.error].filter(Boolean)
+      return parts.length > 0 ? parts.join(' — ') : txt.slice(0, 220)
     } catch {
-      return txt.slice(0, 200)
+      return txt.slice(0, 220)
     }
   } catch {
     return `HTTP ${res.status}`
   }
 }
 
-export async function testSupabaseConnection(cfg: SupabaseConfig): Promise<{ ok: boolean; message: string }> {
-  const base = cleanBaseUrl(cfg.url)
-  const key = cfg.anonKey.trim()
+export async function testSupabaseConnection(cfg: SupabaseConfig): Promise<{ ok: boolean; message: string; normalizedUrl?: string }> {
+  const base = normalizeSupabaseUrl(cfg.url)
+  const key = cleanSupabaseKey(cfg.anonKey)
   if (!base || !key) {
     return { ok: false, message: 'Vui lòng nhập đầy đủ Supabase URL và Publishable/Anon Key.' }
   }
   try {
-    const res = await fetch(`${base}/rest/v1/cashiers?select=id&limit=1`, {
+    const { res, viaProxy } = await supabaseFetch(`${base}/rest/v1/cashiers?select=id&limit=1`, {
       method: 'GET',
       headers: buildHeaders(key),
     })
+    const contentType = res.headers.get('content-type') || ''
     if (!res.ok) {
-      return { ok: false, message: `Lỗi kết nối (${res.status}): ${await parseError(res)}` }
+      const errDetail = await parseError(res)
+      if (res.status === 401 || res.status === 403) {
+        return {
+          ok: false,
+          normalizedUrl: base,
+          message: `Sai Publishable/Anon Key hoặc bị chặn quyền (${res.status}): ${errDetail}`,
+        }
+      }
+      if (res.status === 404) {
+        return {
+          ok: false,
+          normalizedUrl: base,
+          message: `Kết nối được tới ${base} nhưng chưa thấy bảng cashiers (404). Hãy chạy SQL Schema trong Supabase SQL Editor.`,
+        }
+      }
+      return { ok: false, normalizedUrl: base, message: `Lỗi kết nối (${res.status}): ${errDetail}` }
     }
-    return { ok: true, message: 'Kết nối Supabase thành công! Đã nhận diện bảng BHX Shipper V4/V6.' }
+    if (!contentType.includes('application/json')) {
+      return {
+        ok: false,
+        normalizedUrl: base,
+        message: `Địa chỉ ${base} không trả về JSON Supabase. Hãy kiểm tra lại Project URL (dạng https://xxxx.supabase.co).`,
+      }
+    }
+    return {
+      ok: true,
+      normalizedUrl: base,
+      message: viaProxy
+        ? `Kết nối Supabase thành công qua máy chủ Singapore (${base})!`
+        : `Kết nối Supabase thành công (${base})! Đã nhận diện bảng BHX Shipper V4/V6.`,
+    }
   } catch (err) {
     return {
       ok: false,
-      message: `Không thể kết nối tới Supabase: ${err instanceof Error ? err.message : String(err)}`,
+      normalizedUrl: base,
+      message: `Không thể kết nối tới ${base}: ${err instanceof Error ? err.message : String(err)}`,
     }
   }
 }
 
 async function fetchAllTable<T>(cfg: SupabaseConfig, table: string, orderBy = 'updated_at.desc'): Promise<T[]> {
-  const base = cleanBaseUrl(cfg.url)
+  const base = normalizeSupabaseUrl(cfg.url)
   const pageSize = 1000
   const all: T[] = []
   let offset = 0
 
   while (true) {
     const url = `${base}/rest/v1/${table}?select=*&order=${encodeURIComponent(orderBy)}&limit=${pageSize}&offset=${offset}`
-    const res = await fetch(url, {
+    const { res } = await supabaseFetch(url, {
       method: 'GET',
       headers: buildHeaders(cfg.anonKey),
     })
     if (!res.ok) {
+      const errMsg = await parseError(res)
       // Bảng phụ V4 (customer_promises / customer_interests) có thể chưa tạo ở schema cũ -> fallback mảng rỗng
-      if (res.status === 404 && (table === 'customer_promises' || table === 'customer_interests')) {
+      if (
+        (res.status === 404 || errMsg.includes('PGRST205') || errMsg.includes('does not exist')) &&
+        (table === 'customer_promises' || table === 'customer_interests')
+      ) {
         return []
       }
-      throw new Error(`Lỗi kéo bảng ${table}: ${await parseError(res)}`)
+      throw new Error(`Lỗi kéo bảng ${table} (${res.status}): ${errMsg}`)
     }
     const batch = (await res.json()) as T[]
     all.push(...batch)
@@ -133,11 +239,11 @@ async function upsertTable(
   onConflict = 'id'
 ): Promise<void> {
   if (rows.length === 0) return
-  const base = cleanBaseUrl(cfg.url)
+  const base = normalizeSupabaseUrl(cfg.url)
   const chunkSize = 200
   for (let i = 0; i < rows.length; i += chunkSize) {
     const slice = rows.slice(i, i + chunkSize)
-    const res = await fetch(`${base}/rest/v1/${table}?on_conflict=${encodeURIComponent(onConflict)}`, {
+    const { res } = await supabaseFetch(`${base}/rest/v1/${table}?on_conflict=${encodeURIComponent(onConflict)}`, {
       method: 'POST',
       headers: buildHeaders(cfg.anonKey, {
         'Content-Type': 'application/json',
@@ -146,24 +252,24 @@ async function upsertTable(
       body: JSON.stringify(slice),
     })
     if (!res.ok) {
-      throw new Error(`Lỗi đẩy bảng ${table}: ${await parseError(res)}`)
+      throw new Error(`Lỗi đẩy bảng ${table} (${res.status}): ${await parseError(res)}`)
     }
   }
 }
 
 async function deleteByIds(cfg: SupabaseConfig, table: string, ids: string[]): Promise<void> {
   if (ids.length === 0) return
-  const base = cleanBaseUrl(cfg.url)
+  const base = normalizeSupabaseUrl(cfg.url)
   const chunkSize = 100
   for (let i = 0; i < ids.length; i += chunkSize) {
     const slice = ids.slice(i, i + chunkSize)
     const encoded = slice.map((id) => `"${id.replace(/"/g, '\\"')}"`).join(',')
-    const res = await fetch(`${base}/rest/v1/${table}?id=in.(${encodeURIComponent(encoded)})`, {
+    const { res } = await supabaseFetch(`${base}/rest/v1/${table}?id=in.(${encodeURIComponent(encoded)})`, {
       method: 'DELETE',
       headers: buildHeaders(cfg.anonKey, { Prefer: 'return=minimal' }),
     })
     if (!res.ok && res.status !== 404) {
-      throw new Error(`Lỗi xóa trên bảng ${table}: ${await parseError(res)}`)
+      throw new Error(`Lỗi xóa trên bảng ${table} (${res.status}): ${await parseError(res)}`)
     }
   }
 }
@@ -513,9 +619,9 @@ export async function uploadImageToSupabaseBucket(
   objectPath: string,
   blob: Blob
 ): Promise<string> {
-  const base = cleanBaseUrl(cfg.url)
+  const base = normalizeSupabaseUrl(cfg.url)
   const safePath = objectPath.replace(/^\/+/, '')
-  const res = await fetch(`${base}/storage/v1/object/${bucket}/${safePath}`, {
+  const { res } = await supabaseFetch(`${base}/storage/v1/object/${bucket}/${safePath}`, {
     method: 'POST',
     headers: buildHeaders(cfg.anonKey, {
       'Content-Type': blob.type || 'image/jpeg',

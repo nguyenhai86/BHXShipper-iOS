@@ -20,6 +20,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json'
 import type { GeminiAPIKeyEntry, WebAppSettings, ZaloQuickTemplate } from '../types/models'
 import { DEFAULT_ZALO_TEMPLATES } from '../types/models'
+import { cleanSupabaseKey, normalizeSupabaseUrl } from './supabaseSync'
 
 const app = initializeApp(firebaseConfig)
 export const firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId)
@@ -139,9 +140,9 @@ function parseJsonSafe<T>(raw: unknown, fallback: T): T {
 }
 
 function sanitizeHttpsUrl(raw: string): string {
-  const trimmed = (raw || '').trim().slice(0, 512)
-  if (!trimmed) return ''
-  return /^https:\/\/[^\s]+$/.test(trimmed) ? trimmed : ''
+  const normalized = normalizeSupabaseUrl(raw).slice(0, 512)
+  if (!normalized) return ''
+  return /^https:\/\/[^\s]+$/.test(normalized) ? normalized : ''
 }
 
 export function subscribeUserCloudConfig(
@@ -195,7 +196,7 @@ export async function saveUserCloudConfig(uid: string, settings: WebAppSettings)
   const keysJson = JSON.stringify(settings.geminiKeyEntries.slice(0, 30)).slice(0, 16384)
   const templatesJson = JSON.stringify(settings.zaloTemplates.slice(0, 40)).slice(0, 32768)
   const cleanSupabaseUrl = sanitizeHttpsUrl(settings.supabaseUrl)
-  const cleanSupabaseKey = settings.supabaseAnonKey.trim().slice(0, 2048)
+  const cleanSupabaseKeyVal = cleanSupabaseKey(settings.supabaseAnonKey).slice(0, 2048)
 
   try {
     const existing = await getDoc(ref)
@@ -205,8 +206,8 @@ export async function saveUserCloudConfig(uid: string, settings: WebAppSettings)
     await setDoc(ref, {
       ownerId: uid,
       supabaseUrl: cleanSupabaseUrl,
-      supabaseAnonKey: cleanSupabaseKey,
-      cloudSyncEnabled: Boolean(cleanSupabaseUrl && cleanSupabaseKey),
+      supabaseAnonKey: cleanSupabaseKeyVal,
+      cloudSyncEnabled: Boolean(cleanSupabaseUrl && cleanSupabaseKeyVal),
       geminiKeyEntriesJson: keysJson,
       zaloTemplatesJson: templatesJson,
       dailyOrderGoal: Math.max(0, Math.min(500, Math.round(settings.dailyOrderGoal || 0))),

@@ -34,6 +34,7 @@ import { testGeminiKey } from '../services/geminiService'
 import { createUUID, samplePreviewZaloBody, shortDateTimeVN, zaloCategoryMeta } from '../utils/format'
 import { SUPABASE_SCHEMA_SQL } from '../utils/supabaseSchemaSql'
 import { buildMagicSetupLink, encodeTransferCode } from '../utils/configTransfer'
+import { cleanSupabaseKey, normalizeSupabaseUrl } from '../services/supabaseSync'
 
 interface SettingsPageProps {
   focusSection?: string | null
@@ -79,6 +80,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
   const zaloSectionRef = useRef<HTMLDivElement | null>(null)
   const [showSupaKey, setShowSupaKey] = useState(false)
   const [testingSupa, setTestingSupa] = useState(false)
+  const [supaStatus, setSupaStatus] = useState<{ ok: boolean; message: string } | null>(null)
   const [transferCodeInput, setTransferCodeInput] = useState('')
   const [importingTransfer, setImportingTransfer] = useState(false)
 
@@ -103,8 +105,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
 
   const handleTestSupabase = async () => {
     setTestingSupa(true)
+    setSupaStatus(null)
     try {
+      const normalized = normalizeSupabaseUrl(settings.supabaseUrl)
+      const cleanedKey = cleanSupabaseKey(settings.supabaseAnonKey)
+      if (normalized !== settings.supabaseUrl || cleanedKey !== settings.supabaseAnonKey) {
+        updateSettings({ supabaseUrl: normalized, supabaseAnonKey: cleanedKey })
+      }
       const res = await testSupabase()
+      if (res.normalizedUrl && res.normalizedUrl !== settings.supabaseUrl) {
+        updateSettings({ supabaseUrl: res.normalizedUrl })
+      }
+      setSupaStatus({ ok: res.ok, message: res.message })
       notify(res.message, res.ok ? 'success' : 'error')
     } finally {
       setTestingSupa(false)
@@ -388,6 +400,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
               placeholder="https://xxxxxxxxxxxx.supabase.co"
               value={settings.supabaseUrl}
               onChange={(e) => updateSettings({ supabaseUrl: e.target.value })}
+              onBlur={() => {
+                const n = normalizeSupabaseUrl(settings.supabaseUrl)
+                if (n && n !== settings.supabaseUrl) updateSettings({ supabaseUrl: n })
+              }}
             />
           </div>
           <div className="field">
@@ -400,6 +416,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
                 placeholder="sb_publishable_... hoặc eyJhbGci..."
                 value={settings.supabaseAnonKey}
                 onChange={(e) => updateSettings({ supabaseAnonKey: e.target.value })}
+                onBlur={() => {
+                  const k = cleanSupabaseKey(settings.supabaseAnonKey)
+                  if (k !== settings.supabaseAnonKey) updateSettings({ supabaseAnonKey: k })
+                }}
               />
               <button
                 className="btn btn-icon"
@@ -429,6 +449,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             <Upload size={14} /> Đẩy thay đổi lên Cloud
           </button>
         </div>
+
+        {supaStatus && (
+          <div
+            role="alert"
+            style={{
+              padding: '10px 14px',
+              borderRadius: 10,
+              fontSize: 13,
+              fontWeight: 600,
+              background: supaStatus.ok ? 'var(--brand-soft)' : 'var(--red-soft)',
+              border: `1px solid ${supaStatus.ok ? 'var(--brand-border)' : 'var(--red-border)'}`,
+              color: supaStatus.ok ? 'var(--brand)' : 'var(--red)',
+            }}
+          >
+            {supaStatus.message}
+          </div>
+        )}
       </div>
 
       {/* 2. MULTI GEMINI API KEYS */}

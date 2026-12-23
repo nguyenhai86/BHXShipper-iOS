@@ -24,6 +24,100 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 }
 
+const ALLOWED_SUPABASE_HOST = /^[a-z0-9][a-z0-9-]{1,62}\.supabase\.(co|in|red)$/i
+const MAX_PROXY_BODY_BYTES = 12 * 1024 * 1024 // 12 MB
+
+function readRequestBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let total = 0
+    req.on('data', (chunk) => {
+      total += chunk.length
+      if (total > maxBytes) {
+        reject(new Error('Request payload too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
+async function handleSupabaseProxy(req, res) {
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, apikey, Authorization, Prefer, Range, Range-Unit, x-upsert, x-supabase-target',
+    })
+    res.end()
+    return
+  }
+
+  const targetRaw = String(req.headers['x-supabase-target'] || '').trim()
+  let targetUrl
+  try {
+    targetUrl = new URL(targetRaw)
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ message: 'URL đích Supabase không hợp lệ.' }))
+    return
+  }
+
+  if (
+    targetUrl.protocol !== 'https:' ||
+    !ALLOWED_SUPABASE_HOST.test(targetUrl.hostname) ||
+    (!targetUrl.pathname.startsWith('/rest/v1/') && !targetUrl.pathname.startsWith('/storage/v1/'))
+  ) {
+    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ message: 'Chỉ cho phép kết nối tới máy chủ Supabase (*.supabase.co).' }))
+    return
+  }
+
+  const forwardHeaders = {}
+  for (const h of ['apikey', 'authorization', 'content-type', 'prefer', 'range', 'range-unit', 'x-upsert', 'accept']) {
+    const val = req.headers[h]
+    if (typeof val === 'string' && val.trim()) {
+      forwardHeaders[h] = val
+    }
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 30_000)
+
+  try {
+    const hasBody = req.method !== 'GET' && req.method !== 'HEAD'
+    const body = hasBody ? await readRequestBody(req, MAX_PROXY_BODY_BYTES) : undefined
+
+    const upstream = await fetch(targetUrl.toString(), {
+      method: req.method,
+      headers: forwardHeaders,
+      body: hasBody && body && body.length > 0 ? body : undefined,
+      signal: controller.signal,
+    })
+
+    const buf = Buffer.from(await upstream.arrayBuffer())
+    const outHeaders = {
+      'Content-Type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Proxy-Mode': 'cloud-run-sg',
+    }
+    const contentRange = upstream.headers.get('content-range')
+    if (contentRange) outHeaders['Content-Range'] = contentRange
+
+    res.writeHead(upstream.status, outHeaders)
+    res.end(buf)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ message: `Máy chủ trung gian không gọi được Supabase: ${msg}` }))
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 function sendFile(res, filePath, isHashedAsset) {
   const ext = path.extname(filePath).toLowerCase()
   const contentType = MIME_TYPES[ext] || 'application/octet-stream'
@@ -54,6 +148,11 @@ const server = http.createServer((req, res) => {
   if (reqUrl.pathname === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
     res.end(JSON.stringify({ ok: true }))
+    return
+  }
+
+  if (reqUrl.pathname === '/api/supabase-proxy') {
+    void handleSupabaseProxy(req, res)
     return
   }
 
