@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Check,
@@ -6,6 +6,7 @@ import {
   ClipboardPaste,
   CloudUpload,
   Loader2,
+  QrCode,
   ScanLine,
   Settings,
   Trash2,
@@ -13,12 +14,9 @@ import {
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
 import type { OrderType, PaymentMethod } from '../domain'
-import {
-  analyzeReceiptWithGemini,
-  compressImageToJpegBase64,
-  evaluateOrderMoneyCheck,
-} from '../services/geminiService'
+import { analyzeReceiptWithGemini, evaluateOrderMoneyCheck } from '../services/geminiService'
 import { uploadImageToSupabaseBucket } from '../services/supabaseSync'
+import { preprocessReceiptImage } from '../utils/imagePreprocess'
 import { createUUID, formatVND, parseVNDateTimeText, phoneLast4 } from '../utils/format'
 
 interface ScanDraftItem {
@@ -28,6 +26,10 @@ interface ScanDraftItem {
   imageBlob: Blob
   selected: boolean
   isDuplicateOV: boolean
+  qrVerifiedOV: boolean
+  isBlurry: boolean
+  wasBackgroundTrimmed: boolean
+  mathWarning: string | null
   usedModelInfo: string
   matchedCustomerId: string | null
   matchedCustomerName: string | null
@@ -69,10 +71,14 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
   const activeKeyCount = settings.geminiKeyEntries.filter((k) => k.isEnabled && k.apiKey.trim()).length
   const hasSupabase = Boolean(settings.supabaseUrl.trim() && settings.supabaseAnonKey.trim())
 
-  const existingOVSet = new Set(
-    db.orders
-      .map((o) => o.invoiceCode.trim().toUpperCase())
-      .filter((code) => code.length >= 10)
+  const existingOVSet = useMemo(
+    () =>
+      new Set(
+        db.orders
+          .map((o) => o.invoiceCode.trim().toUpperCase())
+          .filter((code) => code.length >= 10)
+      ),
+    [db.orders]
   )
 
   const processFiles = useCallback(
@@ -94,6 +100,7 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
       const concurrency = Math.min(3, images.length)
       const collected: ScanDraftItem[] = []
       const failedNames: string[] = []
+      let skippedDuplicateViaQR = 0
       let completedCount = 0
 
       const worker = async () => {
@@ -101,10 +108,50 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
           const file = queue.shift()
           if (!file) break
           try {
-            const { base64, dataUrl, blob } = await compressImageToJpegBase64(file)
+            const prep = await preprocessReceiptImage(file)
+
+            // Cấp độ 3: Nếu giải mã QR góc trên-phải thấy mã OV ĐÃ LƯU trong sổ -> chặn trùng ngay, 0 tốn lượt Gemini!
+            if (prep.qrVerifiedOV && existingOVSet.has(prep.qrVerifiedOV)) {
+              skippedDuplicateViaQR += 1
+              collected.push({
+                draftId: createUUID(),
+                fileName: file.name || 'clipboard.jpg',
+                previewUrl: prep.dataUrl,
+                imageBlob: prep.cloudBlob,
+                selected: false,
+                isDuplicateOV: true,
+                qrVerifiedOV: true,
+                isBlurry: prep.isBlurry,
+                wasBackgroundTrimmed: prep.wasBackgroundTrimmed,
+                mathWarning: null,
+                usedModelInfo: 'QR Local (0 token AI)',
+                matchedCustomerId: null,
+                matchedCustomerName: null,
+                invoiceCode: prep.qrVerifiedOV,
+                deliveryCode: '',
+                deliverySlot: '',
+                deliveryTimeIso: new Date().toISOString(),
+                orderType: 'GIAO_HANG',
+                paymentMethod: 'TIEN_MAT',
+                totalAmount: 0,
+                pointsUsed: 0,
+                transferAmount: 0,
+                collectAmount: 0,
+                customerName: '',
+                customerPhone: '',
+                customerPhoneLast4: '',
+                deliveryAddress: '',
+                summary: 'Đơn đã có sẵn trong sổ (chặn trùng tức thì bằng mã QR)',
+                note: '',
+                staffCode: '',
+              })
+              continue
+            }
+
             const { result, usedKeyName, usedModel } = await analyzeReceiptWithGemini(
-              base64,
-              settings.geminiKeyEntries
+              prep.base64,
+              settings.geminiKeyEntries,
+              prep.qrVerifiedOV
             )
             const items = result.items.length > 0 ? result.items : [{}]
             for (const item of items) {
@@ -117,14 +164,27 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
               )
               const pm: PaymentMethod =
                 item.payment_method === 'CHUYEN_KHOAN_ST' ? 'CHUYEN_KHOAN_ST' : 'TIEN_MAT'
+
+              const lineSum = item.line_items_sum ?? 0
+              const totalAmt = item.total_amount ?? 0
+              const pts = item.points_used ?? 0
+              let mathWarning: string | null = null
+              if (lineSum > 0 && totalAmt > 0 && Math.abs(lineSum - totalAmt) > 2000 && Math.abs(Math.abs(lineSum - totalAmt) - pts) > 2000) {
+                mathWarning = `Tổng từng món (${formatVND(lineSum)}) lệch Tổng bill (${formatVND(totalAmt)}) — kiểm tra lại`
+              }
+
               collected.push({
                 draftId: createUUID(),
                 fileName: file.name || 'clipboard.jpg',
-                previewUrl: dataUrl,
-                imageBlob: blob,
+                previewUrl: prep.dataUrl,
+                imageBlob: prep.cloudBlob,
                 selected: !dup,
                 isDuplicateOV: dup,
-                usedModelInfo: `${usedKeyName} · ${usedModel}`,
+                qrVerifiedOV: Boolean(prep.qrVerifiedOV && ov === prep.qrVerifiedOV),
+                isBlurry: prep.isBlurry,
+                wasBackgroundTrimmed: prep.wasBackgroundTrimmed,
+                mathWarning,
+                usedModelInfo: `${usedKeyName} · ${usedModel} (High-Res)`,
                 matchedCustomerId: matched?.id ?? null,
                 matchedCustomerName: matched?.name ?? null,
                 invoiceCode: ov,
@@ -133,14 +193,16 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
                 deliveryTimeIso: parseVNDateTimeText(item.delivery_time_text),
                 orderType: item.is_store_pickup ? 'NHAN_TAI_SIEU_THI' : 'GIAO_HANG',
                 paymentMethod: pm,
-                totalAmount: item.total_amount ?? 0,
-                pointsUsed: item.points_used ?? 0,
+                totalAmount: totalAmt,
+                pointsUsed: pts,
                 transferAmount: item.transfer_amount ?? 0,
                 collectAmount: item.collect_amount ?? 0,
                 customerName: item.customer_name || matched?.name || '',
                 customerPhone: item.customer_phone || matched?.phone || '',
                 customerPhoneLast4:
-                  item.customer_phone_last4 || phoneLast4(item.customer_phone || matched?.phone || ''),
+                  matched?.phone
+                    ? phoneLast4(matched.phone)
+                    : item.customer_phone_last4 || phoneLast4(item.customer_phone || ''),
                 deliveryAddress: item.delivery_address || matched?.address || '',
                 summary: item.summary || '',
                 note: item.note || '',
@@ -163,6 +225,8 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
 
       if (failedNames.length > 0) {
         notify(`Quét xong ${collected.length} đơn, lỗi ${failedNames.length} ảnh (${failedNames[0]})`, 'warning')
+      } else if (skippedDuplicateViaQR > 0) {
+        notify(`Quét xong ${collected.length} đơn (đã chặn ${skippedDuplicateViaQR} đơn trùng tức thì qua mã QR — 0 tốn AI)!`, 'success')
       } else {
         notify(`Đã quét thành công ${collected.length} đơn từ ${images.length} ảnh!`, 'success')
       }
@@ -458,10 +522,28 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
                             <AlertTriangle size={12} /> Trùng mã OV đã có trong sổ
                           </span>
                         )}
+                        {d.qrVerifiedOV && (
+                          <span className="badge emerald">
+                            <QrCode size={12} /> QR✓ Chốt OV 100%
+                          </span>
+                        )}
+                        {d.wasBackgroundTrimmed && (
+                          <span className="badge teal">Đã cắt nền</span>
+                        )}
+                        {d.isBlurry && (
+                          <span className="badge amber">
+                            <AlertTriangle size={12} /> Ảnh hơi mờ — kiểm tra kỹ số
+                          </span>
+                        )}
                         <span className={`badge ${check.isMatched ? 'emerald' : 'amber'}`}>
                           {check.isMatched ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
                           {check.explanation}
                         </span>
+                        {d.mathWarning && (
+                          <span className="badge amber">
+                            <AlertTriangle size={12} /> {d.mathWarning}
+                          </span>
+                        )}
                         {d.matchedCustomerName && (
                           <span className="badge blue">Khớp danh bạ: {d.matchedCustomerName}</span>
                         )}

@@ -242,6 +242,7 @@ export interface GeminiExtractedItem {
   collect_amount?: number
   transfer_amount?: number
   points_used?: number
+  line_items_sum?: number
   payment_method?: 'TIEN_MAT' | 'CHUYEN_KHOAN_ST'
   customer_name?: string
   customer_phone?: string

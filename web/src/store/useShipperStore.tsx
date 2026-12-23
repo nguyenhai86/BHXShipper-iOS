@@ -443,6 +443,21 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
       if (nameHint?.trim()) {
         const normHint = vietnameseNormalized(nameHint)
+        // Cấp độ 4: Cứu lỗi sọc trắng đầu in nhiệt lệch đúng 1 chữ số trong 4 số cuối (VD ***7661 -> ***7561) khi trùng tên duy nhất
+        if (cleanLast4.length === 4 && normHint.length >= 2) {
+          const streakMatches = db.customers.filter((c) => {
+            const c4 = phoneLast4(c.phone)
+            if (c4.length !== 4) return false
+            const normC = vietnameseNormalized(c.name)
+            if (!normC.includes(normHint) && !normHint.includes(normC)) return false
+            let diffs = 0
+            for (let i = 0; i < 4; i++) {
+              if (c4[i] !== cleanLast4[i]) diffs++
+            }
+            return diffs === 1
+          })
+          if (streakMatches.length === 1) return streakMatches[0]
+        }
         if (normHint.length >= 3) {
           const byName = db.customers.find((c) => vietnameseNormalized(c.name) === normHint)
           if (byName) return byName

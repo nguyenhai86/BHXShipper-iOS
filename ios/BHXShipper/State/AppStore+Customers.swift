@@ -254,11 +254,41 @@ extension AppStore {
             return nil // Có >= 2 khách trùng tên & 4 số cuối -> không tự đoán!
         }
 
-        // Dự phòng sai 1 ký tự OCR (VD "Duyem" vs "Duyen") — CHỈ nhận khi trùng đúng 4 số cuối & DUY NHẤT 1 khách!
+        // Dự phòng sai 1 ký tự OCR ở tên (VD "Duyem" vs "Duyen") — CHỈ nhận khi trùng đúng 4 số cuối & DUY NHẤT 1 khách!
         let fuzzyMatches = customers.filter { cust in
             cust.phoneLast4 == targetLast4 && customerNamesMatch(cust.name, nameHint, allowOneCharTypo: true)
         }
         return fuzzyMatches.count == 1 ? fuzzyMatches.first : nil
+    }
+
+    /// Cấp độ 4: Tra cứu danh bạ có hỗ trợ phục hồi 1 chữ số SĐT bị sọc trắng đầu in nhiệt (VD: "***7661" cứu về "***7561")
+    /// Chỉ kích hoạt khi khớp chính xác tên khách + lệch ĐÚNG 1 chữ số trong 4 số cuối + DUY NHẤT 1 khách trong danh bạ!
+    func findMatchingCustomerWithStreakRecovery(phone: String, last4: String, nameHint: String) -> (customer: Customer?, recoveredFromStreak: Bool) {
+        if let exact = findMatchingCustomer(phone: phone, last4: last4, nameHint: nameHint) {
+            return (exact, false)
+        }
+        let targetLast4 = last4.filter { $0.isNumber }
+        guard targetLast4.count == 4, !normalizedCustomerNameTokens(nameHint).isEmpty else {
+            return (nil, false)
+        }
+
+        let targetChars = Array(targetLast4)
+        let streakMatches = customers.filter { cust in
+            let c4 = cust.phoneLast4
+            guard c4.count == 4, customerNamesMatch(cust.name, nameHint, allowOneCharTypo: false) else {
+                return false
+            }
+            let cChars = Array(c4)
+            var diffs = 0
+            for i in 0..<4 where targetChars[i] != cChars[i] {
+                diffs += 1
+            }
+            return diffs == 1
+        }
+        if streakMatches.count == 1 {
+            return (streakMatches.first, true)
+        }
+        return (nil, false)
     }
 
     /// Tầng 2 (MỚI): Nhận diện khách tự động cho ảnh App BHX bị che SĐT (icon con mắt gạch chéo)

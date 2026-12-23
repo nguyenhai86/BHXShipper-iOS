@@ -2,25 +2,75 @@ import SwiftUI
 import UIKit
 import AVFoundation
 
-/// Bộ điều khiển Camera AVFoundation chụp nhiều ảnh liên tiếp (1–10 ảnh/đợt, không popup hỏi lại từng tấm)
-final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+struct CapturedPhotoItem: Identifiable {
+    let id = UUID()
+    let image: UIImage
+    let isBlurry: Bool
+    let detectedOV: String?
+}
+
+enum CameraLightMode {
+    case auto
+    case softTorch // Đèn LED soi liên tục 25% công suất — chống rung mờ & giúp Live QR đọc nhanh mà KHÔNG làm chói lóa giấy in nhiệt!
+    case flashOn
+    case off
+
+    var iconName: String {
+        switch self {
+        case .auto: return "bolt.badge.a"
+        case .softTorch: return "flashlight.on.fill"
+        case .flashOn: return "bolt.fill"
+        case .off: return "bolt.slash.fill"
+        }
+    }
+
+    var badgeText: String? {
+        switch self {
+        case .softTorch: return "Dịu 25%"
+        case .flashOn: return "100%"
+        default: return nil
+        }
+    }
+}
+
+/// Bộ điều khiển Camera AVFoundation chụp nhiều ảnh liên tiếp (1–10 ảnh/đợt)
+/// Cấp độ 1:
+/// - Quét mã QR góc trên-phải hóa đơn BHX trực tiếp trên khung hình (Live QR) → hiện mã OV & rung báo ĐƠN TRÙNG ngay trước khi bấm chụp!
+/// - Đo độ nét (GPU Laplacian Sharpness) ngay lúc vừa bấm chụp (~20ms) → gắn nhãn "Mờ" & cảnh báo chụp lại ngay nếu rung tay!
+/// - Tự động lấy nét gần liên tục (Continuous AutoFocus + Near Range) + Chế độ Đèn soi dịu 25% chống lóa giấy in nhiệt.
+final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureMetadataOutputObjectsDelegate {
     let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "com.bhxshipper.camera.session")
+    private let metadataQueue = DispatchQueue(label: "com.bhxshipper.camera.metadata")
     private let photoOutput = AVCapturePhotoOutput()
+    private let metadataOutput = AVCaptureMetadataOutput()
     private var videoDevice: AVCaptureDevice?
     private var isConfigured = false
 
     let maxPhotos: Int
+    private let existingOVCodes: Set<String>
+    private var lastHapticOV: String = ""
+    private var qrClearWorkItem: DispatchWorkItem?
 
-    @Published var capturedImages: [UIImage] = []
-    @Published var flashMode: AVCaptureDevice.FlashMode = .auto
+    @Published var capturedItems: [CapturedPhotoItem] = []
+    @Published var lightMode: CameraLightMode = .auto
     @Published var hasFlash: Bool = false
     @Published var isCapturing: Bool = false
     @Published var permissionDenied: Bool = false
     @Published var shutterFlashOpacity: Double = 0.0
 
-    init(maxPhotos: Int = 10) {
+    /// Cấp độ 1: Mã OV quét trực tiếp từ QR trên camera live & cảnh báo trùng / ảnh mờ
+    @Published var liveDetectedOV: String? = nil
+    @Published var liveDuplicateLabel: String? = nil
+    @Published var blurWarningText: String? = nil
+
+    var capturedImages: [UIImage] {
+        capturedItems.map { $0.image }
+    }
+
+    init(maxPhotos: Int = 10, existingOVCodes: Set<String> = []) {
         self.maxPhotos = maxPhotos
+        self.existingOVCodes = existingOVCodes
         super.init()
     }
 
@@ -48,8 +98,11 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
 
     func stop() {
         sessionQueue.async { [weak self] in
-            guard let self = self, self.session.isRunning else { return }
-            self.session.stopRunning()
+            guard let self = self else { return }
+            self.applyTorch(enabled: false)
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
         }
     }
 
@@ -65,7 +118,8 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
                    self.session.canAddInput(input) {
                     self.session.addInput(input)
                     self.videoDevice = device
-                    let flashAvailable = device.hasFlash
+                    self.configureCloseUpFocus(device)
+                    let flashAvailable = device.hasFlash || device.hasTorch
                     DispatchQueue.main.async {
                         self.hasFlash = flashAvailable
                     }
@@ -75,6 +129,15 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
                     self.session.addOutput(self.photoOutput)
                 }
 
+                // Gắn bộ đọc mã QR Live để nhận mã OV & chặn trùng ngay trước khi bấm chụp
+                if self.session.canAddOutput(self.metadataOutput) {
+                    self.session.addOutput(self.metadataOutput)
+                    self.metadataOutput.setMetadataObjectsDelegate(self, queue: self.metadataQueue)
+                    if self.metadataOutput.availableMetadataObjectTypes.contains(.qr) {
+                        self.metadataOutput.metadataObjectTypes = [.qr]
+                    }
+                }
+
                 self.session.commitConfiguration()
                 self.isConfigured = true
             }
@@ -82,15 +145,58 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
             if !self.session.isRunning {
                 self.session.startRunning()
             }
+            if self.lightMode == .softTorch {
+                self.applyTorch(enabled: true)
+            }
         }
     }
 
-    func cycleFlashMode() {
-        switch flashMode {
-        case .auto: flashMode = .on
-        case .on: flashMode = .off
-        case .off: flashMode = .auto
-        @unknown default: flashMode = .auto
+    private func configureCloseUpFocus(_ device: AVCaptureDevice) {
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isAutoFocusRangeRestrictionSupported {
+                device.autoFocusRangeRestriction = .near
+            }
+            if device.isSmoothAutoFocusSupported {
+                device.isSmoothAutoFocusEnabled = true
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.unlockForConfiguration()
+        } catch {
+            // Bỏ qua nếu thiết bị bận
+        }
+    }
+
+    private func applyTorch(enabled: Bool) {
+        guard let device = videoDevice, device.hasTorch else { return }
+        do {
+            try device.lockForConfiguration()
+            if enabled && device.isTorchModeSupported(.on) {
+                try device.setTorchModeOn(level: 0.25)
+            } else if device.isTorchModeSupported(.off) {
+                device.torchMode = .off
+            }
+            device.unlockForConfiguration()
+        } catch {
+            // Bỏ qua nếu thiết bị bận
+        }
+    }
+
+    func cycleLightMode() {
+        switch lightMode {
+        case .auto: lightMode = .softTorch
+        case .softTorch: lightMode = .flashOn
+        case .flashOn: lightMode = .off
+        case .off: lightMode = .auto
+        }
+        let useSoftTorch = (lightMode == .softTorch)
+        sessionQueue.async { [weak self] in
+            self?.applyTorch(enabled: useSoftTorch)
         }
     }
 
@@ -119,8 +225,9 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
     }
 
     func capturePhoto() {
-        guard !isCapturing, capturedImages.count < maxPhotos else { return }
+        guard !isCapturing, capturedItems.count < maxPhotos else { return }
         isCapturing = true
+        blurWarningText = nil
 
         let haptic = UIImpactFeedbackGenerator(style: .medium)
         haptic.impactOccurred()
@@ -134,12 +241,19 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
             }
         }
 
-        let currentFlash = flashMode
+        let currentMode = lightMode
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
             let settings = AVCapturePhotoSettings()
-            if self.photoOutput.supportedFlashModes.contains(currentFlash) {
-                settings.flashMode = currentFlash
+            let targetFlash: AVCaptureDevice.FlashMode
+            switch currentMode {
+            case .auto: targetFlash = .auto
+            case .softTorch: targetFlash = .off // Đang bật đèn soi dịu 25% rồi -> tắt chớp Flash 100% để không chói lóa giấy nhiệt!
+            case .flashOn: targetFlash = .on
+            case .off: targetFlash = .off
+            }
+            if self.photoOutput.supportedFlashModes.contains(targetFlash) {
+                settings.flashMode = targetFlash
             }
             if let connection = self.photoOutput.connection(with: .video) {
                 if #available(iOS 17.0, *) {
@@ -155,8 +269,68 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
     }
 
     func removePhoto(at index: Int) {
-        guard capturedImages.indices.contains(index) else { return }
-        capturedImages.remove(at: index)
+        guard capturedItems.indices.contains(index) else { return }
+        capturedItems.remove(at: index)
+        if !capturedItems.contains(where: { $0.isBlurry }) {
+            blurWarningText = nil
+        }
+    }
+
+    // MARK: - AVCaptureMetadataOutputObjectsDelegate (Live QR OV Detection)
+
+    func metadataOutput(
+        _ output: AVCaptureMetadataOutput,
+        didOutput metadataObjects: [AVMetadataObject],
+        from connection: AVCaptureConnection
+    ) {
+        var foundOV: String? = nil
+        for obj in metadataObjects {
+            guard let readable = obj as? AVMetadataMachineReadableCodeObject,
+                  let raw = readable.stringValue else { continue }
+            let candidate = raw.normalizedOVCode
+            if candidate.isValidBHXInvoiceCode {
+                foundOV = candidate
+                break
+            }
+            // Trích OV17 nếu QR chứa thêm ký tự bao quanh
+            if let range = raw.uppercased().range(of: #"OV\d{15}"#, options: .regularExpression) {
+                let ov = String(raw[range]).normalizedOVCode
+                if ov.isValidBHXInvoiceCode {
+                    foundOV = ov
+                    break
+                }
+            }
+        }
+
+        guard let ov = foundOV else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let inDatabase = self.existingOVCodes.contains(ov)
+            let inCurrentBatch = self.capturedItems.contains(where: { $0.detectedOV == ov })
+            let dupLabel: String? = inDatabase
+                ? "ĐÃ LƯU TRONG APP — KHÔNG CẦN CHỤP LẠI"
+                : (inCurrentBatch ? "VỪA CHỤP TRONG ĐỢT NÀY" : nil)
+
+            self.liveDetectedOV = ov
+            self.liveDuplicateLabel = dupLabel
+
+            if self.lastHapticOV != ov {
+                self.lastHapticOV = ov
+                if dupLabel != nil {
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                } else {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+            }
+
+            self.qrClearWorkItem?.cancel()
+            let clearWork = DispatchWorkItem { [weak self] in
+                self?.liveDetectedOV = nil
+                self?.liveDuplicateLabel = nil
+            }
+            self.qrClearWorkItem = clearWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: clearWork)
+        }
     }
 
     // MARK: - AVCapturePhotoCaptureDelegate
@@ -173,12 +347,26 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
             return
         }
 
-        // Tầng 1: Hạ nhẹ từ 12MP xuống 2400px chuẩn hướng dọc (nhẹ RAM nhưng giữ độ nét tối đa khi cắt từng hóa đơn gửi AI!)
+        let liveOVSnapshot = liveDetectedOV
+        // Giữ 3072px chuẩn hướng dọc (đủ nét cắt từng tờ & phóng đại QR góc phải) + kiểm tra độ nét GPU ngay lập tức!
         DispatchQueue.global(qos: .userInitiated).async {
-            let ocrReady = ImageStorageService.shared.prepareForOCR(rawImage, maxDimension: 2400)
+            let ocrReady = ImageStorageService.shared.prepareForOCR(rawImage, maxDimension: 3072)
+            let sharpness = ImageStorageService.shared.measureImageSharpness(ocrReady)
+            let isBlurry = sharpness < 10.0
+
             DispatchQueue.main.async {
-                if self.capturedImages.count < self.maxPhotos {
-                    self.capturedImages.append(ocrReady)
+                if self.capturedItems.count < self.maxPhotos {
+                    let item = CapturedPhotoItem(
+                        image: ocrReady,
+                        isBlurry: isBlurry,
+                        detectedOV: liveOVSnapshot
+                    )
+                    self.capturedItems.append(item)
+                    if isBlurry {
+                        let idx = self.capturedItems.count
+                        self.blurWarningText = "Ảnh #\(idx) hơi mờ/rung tay — chạm X đỏ chụp lại để AI đọc chính xác hơn"
+                        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                    }
                 }
                 self.isCapturing = false
             }
@@ -233,7 +421,7 @@ private struct CameraPreviewRepresentable: UIViewRepresentable {
     }
 }
 
-/// Camera chụp nhiều ảnh liên tiếp (1–10 ảnh/đợt): bấm chụp liên tục, chạm lấy nét, xóa nhanh ảnh mờ, bấm Xong để quét 1 lượt
+/// Camera chụp nhiều ảnh liên tiếp (1–10 ảnh/đợt): có Live QR OV, cảnh báo đơn trùng, cảnh báo rung mờ, chạm lấy nét
 struct MultiCaptureCameraView: View {
     let maxPhotos: Int
     let hintText: String
@@ -247,22 +435,16 @@ struct MultiCaptureCameraView: View {
 
     init(
         maxPhotos: Int = 10,
-        hintText: String = "Chạm lấy nét • Bấm chụp liên tiếp nhiều bill",
+        existingOVCodes: Set<String> = [],
+        hintText: String = "Chạm lấy nét • Giơ QR để bắt trùng • Bấm chụp liên tiếp",
         onDone: @escaping ([UIImage]) -> Void
     ) {
         self.maxPhotos = maxPhotos
         self.hintText = hintText
         self.onDone = onDone
-        _controller = StateObject(wrappedValue: MultiCameraController(maxPhotos: maxPhotos))
-    }
-
-    private var flashIconName: String {
-        switch controller.flashMode {
-        case .auto: return "bolt.badge.a"
-        case .on: return "bolt.fill"
-        case .off: return "bolt.slash.fill"
-        @unknown default: return "bolt.badge.a"
-        }
+        _controller = StateObject(
+            wrappedValue: MultiCameraController(maxPhotos: maxPhotos, existingOVCodes: existingOVCodes)
+        )
     }
 
     var body: some View {
@@ -308,7 +490,7 @@ struct MultiCaptureCameraView: View {
 
                 Spacer()
 
-                Text("\(controller.capturedImages.count)/\(maxPhotos) ảnh")
+                Text("\(controller.capturedItems.count)/\(maxPhotos) ảnh")
                     .font(.subheadline.weight(.bold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 12)
@@ -320,16 +502,26 @@ struct MultiCaptureCameraView: View {
 
                 if controller.hasFlash {
                     Button {
-                        controller.cycleFlashMode()
+                        controller.cycleLightMode()
                     } label: {
-                        Image(systemName: flashIconName)
-                            .font(.headline.weight(.semibold))
-                            .foregroundColor(controller.flashMode == .on ? .yellow : .white)
-                            .frame(width: 40, height: 40)
-                            .background(Color.white.opacity(0.16))
-                            .clipShape(Circle())
+                        HStack(spacing: 4) {
+                            Image(systemName: controller.lightMode.iconName)
+                                .font(.subheadline.weight(.semibold))
+                            if let badge = controller.lightMode.badgeText {
+                                Text(badge)
+                                    .font(.system(size: 10.5, weight: .bold))
+                            }
+                        }
+                        .foregroundColor(
+                            controller.lightMode == .softTorch ? .green :
+                                (controller.lightMode == .flashOn ? .yellow : .white)
+                        )
+                        .padding(.horizontal, controller.lightMode.badgeText == nil ? 0 : 10)
+                        .frame(minWidth: 40, minHeight: 40)
+                        .background(Color.white.opacity(0.16))
+                        .clipShape(Capsule())
                     }
-                    .accessibilityLabel("Đèn Flash")
+                    .accessibilityLabel("Chế độ đèn chụp hóa đơn")
                 } else {
                     Color.clear.frame(width: 40, height: 40)
                 }
@@ -338,7 +530,7 @@ struct MultiCaptureCameraView: View {
             .padding(.top, 10)
             .padding(.bottom, 10)
 
-            // Live viewfinder + tap-to-focus ring + shutter blink
+            // Live viewfinder + tap-to-focus ring + Live QR / Blur status overlay + shutter blink
             ZStack {
                 CameraPreviewRepresentable(session: controller.session) { devicePt, viewPt in
                     controller.focus(at: devicePt)
@@ -351,6 +543,53 @@ struct MultiCaptureCameraView: View {
                 }
                 .cornerRadius(16)
                 .clipped()
+
+                // Live QR & Blur warning badges overlaid at top/bottom of viewfinder
+                VStack(spacing: 8) {
+                    if let ov = controller.liveDetectedOV {
+                        let isDup = controller.liveDuplicateLabel != nil
+                        VStack(spacing: 2) {
+                            HStack(spacing: 6) {
+                                Image(systemName: isDup ? "exclamationmark.triangle.fill" : "qrcode.viewfinder")
+                                    .font(.caption.weight(.bold))
+                                Text(isDup ? "TRÙNG \(ov)" : "QR: \(ov) ✓")
+                                    .font(.caption.weight(.bold).monospacedDigit())
+                            }
+                            if let dupText = controller.liveDuplicateLabel {
+                                Text(dupText)
+                                    .font(.system(size: 10, weight: .bold))
+                            }
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(isDup ? Color.red.opacity(0.9) : Color.green.opacity(0.86))
+                        .clipShape(Capsule())
+                        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                        .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                    }
+
+                    Spacer()
+
+                    if let blurMsg = controller.blurWarningText {
+                        HStack(spacing: 6) {
+                            Image(systemName: "camera.metering.unknown")
+                                .font(.caption.weight(.bold))
+                            Text(blurMsg)
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(2)
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.orange.opacity(0.92))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.horizontal, 12)
+                    }
+                }
+                .padding(.vertical, 12)
+                .allowsHitTesting(false)
+                .animation(.easeOut(duration: 0.18), value: controller.liveDetectedOV)
 
                 if let pt = focusRingPoint {
                     RoundedRectangle(cornerRadius: 6)
@@ -368,17 +607,17 @@ struct MultiCaptureCameraView: View {
             .padding(.horizontal, 6)
 
             // Thumbnail strip of captured photos
-            if !controller.capturedImages.isEmpty {
+            if !controller.capturedItems.isEmpty {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
-                            ForEach(Array(controller.capturedImages.enumerated()), id: \.offset) { idx, img in
+                            ForEach(Array(controller.capturedItems.enumerated()), id: \.element.id) { idx, item in
                                 ZStack(alignment: .topTrailing) {
                                     Button {
-                                        previewImage = img
+                                        previewImage = item.image
                                     } label: {
                                         ZStack(alignment: .bottomLeading) {
-                                            Image(uiImage: img)
+                                            Image(uiImage: item.image)
                                                 .resizable()
                                                 .aspectRatio(contentMode: .fill)
                                                 .frame(width: 58, height: 74)
@@ -386,17 +625,22 @@ struct MultiCaptureCameraView: View {
                                                 .cornerRadius(9)
                                                 .overlay(
                                                     RoundedRectangle(cornerRadius: 9)
-                                                        .stroke(Color.white.opacity(0.45), lineWidth: 1)
+                                                        .stroke(item.isBlurry ? Color.orange : Color.white.opacity(0.45), lineWidth: item.isBlurry ? 2 : 1)
                                                 )
 
-                                            Text("\(idx + 1)")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .foregroundColor(.white)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1.5)
-                                                .background(Color.black.opacity(0.65))
-                                                .clipShape(Capsule())
-                                                .padding(3)
+                                            HStack(spacing: 2) {
+                                                Text("\(idx + 1)")
+                                                if item.isBlurry {
+                                                    Text("Mờ")
+                                                }
+                                            }
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(item.isBlurry ? Color.orange.opacity(0.9) : Color.black.opacity(0.65))
+                                            .clipShape(Capsule())
+                                            .padding(3)
                                         }
                                     }
                                     .buttonStyle(.plain)
@@ -417,7 +661,7 @@ struct MultiCaptureCameraView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
                     }
-                    .onChange(of: controller.capturedImages.count) { newCount in
+                    .onChange(of: controller.capturedItems.count) { newCount in
                         if newCount > 0 {
                             withAnimation {
                                 proxy.scrollTo(newCount - 1, anchor: .trailing)
@@ -429,7 +673,7 @@ struct MultiCaptureCameraView: View {
             } else {
                 Text(hintText)
                     .font(.caption)
-                    .foregroundColor(.white.opacity(0.7))
+                    .foregroundColor(.white.opacity(0.75))
                     .frame(height: 36)
             }
 
@@ -449,13 +693,13 @@ struct MultiCaptureCameraView: View {
                             .stroke(Color.white, lineWidth: 4)
                             .frame(width: 74, height: 74)
                         Circle()
-                            .fill(controller.capturedImages.count >= maxPhotos ? Color.gray : Color.white)
+                            .fill(controller.capturedItems.count >= maxPhotos ? Color.gray : Color.white)
                             .frame(width: 62, height: 62)
                             .scaleEffect(controller.isCapturing ? 0.90 : 1.0)
                     }
                 }
                 .buttonStyle(.plain)
-                .disabled(controller.isCapturing || controller.capturedImages.count >= maxPhotos)
+                .disabled(controller.isCapturing || controller.capturedItems.count >= maxPhotos)
                 .accessibilityLabel("Chụp ảnh")
 
                 Spacer()
@@ -471,8 +715,8 @@ struct MultiCaptureCameraView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text("Xong")
-                        if !controller.capturedImages.isEmpty {
-                            Text("(\(controller.capturedImages.count))")
+                        if !controller.capturedItems.isEmpty {
+                            Text("(\(controller.capturedItems.count))")
                         }
                     }
                     .font(.subheadline.weight(.bold))
@@ -480,10 +724,10 @@ struct MultiCaptureCameraView: View {
                     .frame(minWidth: 92)
                     .padding(.vertical, 12)
                     .padding(.horizontal, 12)
-                    .background(controller.capturedImages.isEmpty ? Color.white.opacity(0.18) : Color.green)
+                    .background(controller.capturedItems.isEmpty ? Color.white.opacity(0.18) : Color.green)
                     .clipShape(Capsule())
                 }
-                .disabled(controller.capturedImages.isEmpty)
+                .disabled(controller.capturedItems.isEmpty)
             }
             .padding(.horizontal, 20)
             .padding(.top, 6)

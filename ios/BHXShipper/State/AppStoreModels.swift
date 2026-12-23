@@ -62,6 +62,11 @@ struct DraftScannedOrder: Identifiable {
     var ocrEngineLabel: String = ""
     var aiFallbackReason: String? = nil
     var visionRawText: String = ""
+
+    /// Cấp độ 3 & 4: Xác thực mã OV chuẩn 100% từ QR + Đối chiếu chéo 2 động cơ (Vision ↔ Gemini) + Cảnh báo sai lệch
+    var qrVerifiedOV: Bool = false
+    var dualEngineVerified: Bool = false
+    var verificationAlert: String? = nil
 }
 
 enum CustomerLinkOutcome {

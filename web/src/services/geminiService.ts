@@ -119,6 +119,7 @@ Phân tích ảnh và trả về DUY NHẤT một JSON hợp lệ (KHÔNG kèm m
       "has_shipping_fee_line": true/false,
       "has_bank_transfer_line": true/false,
       "is_store_pickup": true/false,
+      "line_items_sum": 0,
       "total_amount": 0,
       "collect_amount": 0,
       "transfer_amount": 0,
@@ -136,17 +137,18 @@ Phân tích ảnh và trả về DUY NHẤT một JSON hợp lệ (KHÔNG kèm m
   ]
 }
 
-QUY TẮC SỐ TIỀN CỰC KỲ QUAN TRỌNG CHO PHIẾU BHX:
-1. Tất cả số tiền là SỐ NGUYÊN VNĐ (ví dụ 155000, KHÔNG phải 155 hay 155.000).
-2. Khi khách dùng ĐIỂM TÍCH LŨY / QUÀ TẶNG VIP / TRỪ ĐIỂM / PMH / PHIẾU MUA HÀNG / ĐỔI ĐIỂM:
+QUY TẮC SỐ TIỀN & ĐỘ CHÍNH XÁC CỰC KỲ QUAN TRỌNG CHO PHIẾU BHX:
+1. Tất cả số tiền là SỐ NGUYÊN VNĐ (ví dụ 155000, KHÔNG phải 155 hay 155.000). Chú ý giấy in nhiệt hay bị 1 vệt sọc trắng dọc làm đứt nét số 0/5/8 — hãy đối chiếu kỹ cột Thành tiền!
+2. "line_items_sum": Cộng tổng cột Thành tiền bên phải của TẤT CẢ các dòng mặt hàng nhìn thấy trên phiếu (để đối chiếu kiểm toán học với total_amount; nếu không rõ để 0).
+3. Khi khách dùng ĐIỂM TÍCH LŨY / QUÀ TẶNG VIP / TRỪ ĐIỂM / PMH / PHIẾU MUA HÀNG / ĐỔI ĐIỂM:
    - Phải trích xuất giá trị VNĐ đã trừ vào "points_used" (lưu ý: nếu phiếu ghi "Trừ điểm: -20 điểm (20.000đ)" hoặc "Sử dụng 15 điểm = 15.000đ" thì points_used = 20000 hoặc 15000 VNĐ; nếu ghi "20" điểm thì 1 điểm Quà Tặng VIP = 1.000đ -> 20000).
    - "total_amount" là TỔNG TIỀN HÀNG TRƯỚC KHI TRỪ ĐIỂM & CHUYỂN KHOẢN (dòng "Tổng tiền hàng" / "Tổng cộng" gốc trước khi trừ điểm).
    - "collect_amount" là số tiền CUỐI CÙNG Shipper phải thu của khách (dòng "Tiền phải thu" / "Cần thanh toán" / "Còn lại phải thu" / "Khách phải trả"). Nếu khách đã chuyển khoản toàn bộ hoặc dùng điểm hết -> collect_amount = 0.
-3. Nếu thấy dòng "Đã thanh toán online" / "Chuyển khoản" / "VNPay" / "Momo" / "ZaloPay" / "OnePay":
+4. Nếu thấy dòng "Đã thanh toán online" / "Chuyển khoản" / "VNPay" / "Momo" / "ZaloPay" / "OnePay":
    - Ghi số tiền đã chuyển vào "transfer_amount", đặt has_bank_transfer_line = true.
    - Nếu collect_amount = 0 và có chuyển khoản -> payment_method = "CHUYEN_KHOAN_ST".
-4. Nếu là hóa đơn nhận tại siêu thị (không giao hàng, không có phí ship và ghi "Nhận tại siêu thị"): is_store_pickup = true.
-5. Nếu ảnh chụp nhiều đơn trong danh sách App giao hàng, trả về từng đơn trong mảng "items".`
+5. Nếu là hóa đơn nhận tại siêu thị (không giao hàng, không có phí ship và ghi "Nhận tại siêu thị"): is_store_pickup = true.
+6. Nếu ảnh chụp nhiều đơn trong danh sách App giao hàng, trả về từng đơn trong mảng "items".`
 
 function normalizeMoney(val: unknown): number {
   if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, Math.round(val))
@@ -158,11 +160,12 @@ function normalizeMoney(val: unknown): number {
   return 0
 }
 
-function sanitizeExtractedItem(raw: Record<string, unknown>): GeminiExtractedItem {
+function sanitizeExtractedItem(raw: Record<string, unknown>, qrVerifiedOV?: string | null): GeminiExtractedItem {
   let total = normalizeMoney(raw.total_amount)
   let collect = normalizeMoney(raw.collect_amount)
   const transfer = normalizeMoney(raw.transfer_amount)
   let points = normalizeMoney(raw.points_used)
+  const lineItemsSum = normalizeMoney(raw.line_items_sum)
 
   // Tự động quy đổi điểm raw (< 1000 điểm) sang VNĐ (1 điểm Quà Tặng VIP = 1.000đ) nếu khớp chênh lệch
   if (points > 0 && points < 1000) {
@@ -178,6 +181,17 @@ function sanitizeExtractedItem(raw: Record<string, unknown>): GeminiExtractedIte
     total = collect + transfer + points
   }
 
+  // Cấp độ 4: Sửa lỗi sọc trắng đầu in nhiệt khiến tiền thu bị lẻ không phải bội số 500đ (VD 192.100 hoặc 192.008)
+  if (collect > 0 && collect % 500 !== 0) {
+    const expected = Math.max(0, total - points - transfer)
+    const fromSum = lineItemsSum > 0 ? Math.max(0, lineItemsSum - points - transfer) : 0
+    if (expected > 0 && expected % 500 === 0 && Math.abs(expected - collect) <= 1000) {
+      collect = expected
+    } else if (fromSum > 0 && fromSum % 500 === 0 && Math.abs(fromSum - collect) <= 1000) {
+      collect = fromSum
+    }
+  }
+
   const hasBankLine = Boolean(raw.has_bank_transfer_line) || transfer > 0
   let paymentMethod: 'TIEN_MAT' | 'CHUYEN_KHOAN_ST' =
     raw.payment_method === 'CHUYEN_KHOAN_ST' ? 'CHUYEN_KHOAN_ST' : 'TIEN_MAT'
@@ -190,9 +204,21 @@ function sanitizeExtractedItem(raw: Record<string, unknown>): GeminiExtractedIte
     total = collect
   }
 
-  const invoiceCode = String(raw.invoice_code ?? '')
+  const rawOV = String(raw.invoice_code ?? '')
     .toUpperCase()
+    .replace(/^0V/, 'OV')
     .replace(/[^A-Z0-9]/g, '')
+  // Cấp độ 3: Nếu mã QR giải mã ra OV 17 ký tự hợp lệ -> luôn chốt cứng làm chuẩn 100%!
+  const invoiceCode = qrVerifiedOV && /^OV\d{15}$/.test(qrVerifiedOV) ? qrVerifiedOV : rawOV
+
+  // Chặn lỗi OCR đọc nhầm năm tương lai (VD 2026 -> 2028)
+  const currentYear = new Date().getFullYear()
+  let deliveryTimeText = String(raw.delivery_time_text ?? '').trim()
+  deliveryTimeText = deliveryTimeText.replace(/\/(\d{4})\b/, (m, yrStr: string) => {
+    const yr = Number(yrStr)
+    return Number.isFinite(yr) && yr > currentYear ? `/${currentYear}` : m
+  })
+
   const deliveryCode = String(raw.delivery_code ?? '').replace(/\D/g, '')
   const rawPhone = String(raw.customer_phone ?? '').replace(/\D/g, '')
   const phone = rawPhone.length >= 9 && rawPhone.length <= 12 ? rawPhone : ''
@@ -203,11 +229,12 @@ function sanitizeExtractedItem(raw: Record<string, unknown>): GeminiExtractedIte
     invoice_code: invoiceCode,
     delivery_code: deliveryCode,
     delivery_slot: String(raw.delivery_slot ?? '').trim(),
-    delivery_time_text: String(raw.delivery_time_text ?? '').trim(),
+    delivery_time_text: deliveryTimeText,
     summary: String(raw.summary ?? '').trim(),
     has_shipping_fee_line: Boolean(raw.has_shipping_fee_line),
     has_bank_transfer_line: hasBankLine,
     is_store_pickup: Boolean(raw.is_store_pickup),
+    line_items_sum: lineItemsSum,
     total_amount: total,
     collect_amount: collect,
     transfer_amount: transfer,
@@ -296,8 +323,14 @@ async function callGeminiVisionOnce(
   apiKey: string,
   model: string,
   base64Jpeg: string,
+  qrVerifiedOV?: string | null,
   timeoutMs = 38_000
 ): Promise<GeminiImageAnalysisResult> {
+  const qrNote =
+    qrVerifiedOV && /^OV\d{15}$/.test(qrVerifiedOV)
+      ? `\nMÃ QR CHUẨN TUYỆT ĐỐI 100% ĐÃ GIẢI MÃ TỪ GÓC PHẢI HÓA ĐƠN: "${qrVerifiedOV}" -> BẮT BUỘC dùng đúng mã này cho "invoice_code" của hóa đơn này!`
+      : ''
+
   const res = await fetchGeminiGenerate(
     apiKey,
     model,
@@ -305,7 +338,7 @@ async function callGeminiVisionOnce(
       contents: [
         {
           parts: [
-            { text: BHX_RECEIPT_PROMPT },
+            { text: BHX_RECEIPT_PROMPT + qrNote },
             {
               inlineData: {
                 mimeType: 'image/jpeg',
@@ -316,7 +349,8 @@ async function callGeminiVisionOnce(
         },
       ],
       generationConfig: {
-        temperature: 0.1,
+        temperature: 0.05,
+        mediaResolution: 'MEDIA_RESOLUTION_HIGH',
         responseMimeType: 'application/json',
       },
     },
@@ -352,7 +386,9 @@ async function callGeminiVisionOnce(
     items?: Record<string, unknown>[]
   }
 
-  const items = Array.isArray(parsed.items) ? parsed.items.map(sanitizeExtractedItem) : []
+  const rawItems = Array.isArray(parsed.items) ? parsed.items : []
+  const lockQrForSingle = rawItems.length === 1 ? qrVerifiedOV : null
+  const items = rawItems.map((it) => sanitizeExtractedItem(it, lockQrForSingle))
   return {
     source_type: parsed.source_type === 'app_screenshot' ? 'app_screenshot' : 'receipt_photo',
     items,
@@ -361,7 +397,8 @@ async function callGeminiVisionOnce(
 
 export async function analyzeReceiptWithGemini(
   base64Jpeg: string,
-  keyEntries: GeminiAPIKeyEntry[]
+  keyEntries: GeminiAPIKeyEntry[],
+  qrVerifiedOV?: string | null
 ): Promise<{ result: GeminiImageAnalysisResult; usedKeyName: string; usedModel: string }> {
   const activeKeys = keyEntries.filter((k) => k.isEnabled && k.apiKey.trim().length > 0)
   if (activeKeys.length === 0) {
@@ -378,7 +415,7 @@ export async function analyzeReceiptWithGemini(
     const modelsToTry = Array.from(new Set([entry.model || 'gemini-3.5-flash-lite', ...FALLBACK_MODELS]))
     for (const model of modelsToTry) {
       try {
-        const result = await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg)
+        const result = await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
         return { result, usedKeyName: entry.name || 'Key', usedModel: model }
       } catch (err) {
         const status = (err as { status?: number })?.status

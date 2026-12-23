@@ -168,29 +168,154 @@ final class ImageStorageService {
         }
     }
 
-    /// Chuẩn bị ảnh sắc nét (~220-350KB) để gửi lên Gemini Vision khi chưa tách từng tờ
+    /// Cấp độ 2: Thu gọn giữ độ nét CHIỀU NGANG cho hóa đơn nhiệt BHX khổ dài (1:3 ~ 1:4)
+    /// Không ép cạnh dài xuống 2048px (tránh làm bề ngang co còn ~500px gây mờ chữ số), mà giữ bề ngang ~1200px, chiều dài tối đa 3400px!
+    func resizeForThermalReceiptOCR(_ image: UIImage, targetWidth: CGFloat = 1200, maxHeight: CGFloat = 3400) -> UIImage {
+        let width = image.size.width
+        let height = image.size.height
+        guard width > 0, height > 0 else { return image }
+
+        let scale: CGFloat
+        if height >= width {
+            scale = min(1.0, min(targetWidth / width, maxHeight / height))
+        } else {
+            scale = min(1.0, 2400.0 / max(width, height))
+        }
+        guard scale < 0.995 else { return image }
+
+        let newSize = CGSize(width: max(1, floor(width * scale)), height: max(1, floor(height * scale)))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: newSize))
+        }
+    }
+
+    /// Cấp độ 1: Đo độ sắc nét (Laplacian edge energy) trên GPU CoreImage (~15–25ms) để cảnh báo ảnh rung tay/mờ ngay lúc chụp
+    /// Trả về điểm độ nét (~0...100+): ảnh nét thường >= 16, ảnh mờ/rung tay < 10.
+    func measureImageSharpness(_ image: UIImage) -> Double {
+        autoreleasepool {
+            let normalized = normalizeOrientation(image)
+            let sample = resizeImage(normalized, maxDimension: 480)
+            guard let cgImage = sample.cgImage else { return 25.0 }
+
+            // Lấy 70% vùng trung tâm (nơi chứa nội dung hóa đơn, tránh bị nhiễu viền nền)
+            let w = CGFloat(cgImage.width)
+            let h = CGFloat(cgImage.height)
+            let centerRect = CGRect(x: w * 0.15, y: h * 0.15, width: w * 0.70, height: h * 0.70).integral
+            let workingCG = (centerRect.width > 64 && centerRect.height > 64) ? (cgImage.cropping(to: centerRect) ?? cgImage) : cgImage
+
+            var ci = CIImage(cgImage: workingCG)
+            if let mono = CIFilter(name: "CIColorControls") {
+                mono.setValue(ci, forKey: kCIInputImageKey)
+                mono.setValue(0.0, forKey: kCIInputSaturationKey)
+                if let out = mono.outputImage { ci = out }
+            }
+            guard let laplacian = CIFilter(name: "CIConvolution3X3") else { return 25.0 }
+            let weights: [CGFloat] = [0, 1, 0, 1, -4, 1, 0, 1, 0]
+            laplacian.setValue(ci.clampedToExtent(), forKey: kCIInputImageKey)
+            laplacian.setValue(CIVector(values: weights, count: 9), forKey: "inputWeights")
+            laplacian.setValue(0.5, forKey: "inputBias")
+            guard let lapOut = laplacian.outputImage?.cropped(to: ci.extent) else { return 25.0 }
+
+            let gridW = 128
+            let gridH = 128
+            let scaleX = CGFloat(gridW) / max(1, lapOut.extent.width)
+            let scaleY = CGFloat(gridH) / max(1, lapOut.extent.height)
+            let scaled = lapOut.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+
+            var buffer = [UInt8](repeating: 128, count: gridW * gridH * 4)
+            ciContext.render(
+                scaled,
+                toBitmap: &buffer,
+                rowBytes: gridW * 4,
+                bounds: CGRect(x: 0, y: 0, width: gridW, height: gridH),
+                format: .RGBA8,
+                colorSpace: CGColorSpaceCreateDeviceRGB()
+            )
+
+            var sumSq: Double = 0
+            let count = gridW * gridH
+            for i in 0..<count {
+                let diff = Double(buffer[i * 4]) - 127.5
+                sumSq += diff * diff
+            }
+            let rms = sqrt(sumSq / Double(max(1, count)))
+            return rms
+        }
+    }
+
+    /// Chuẩn bị ảnh sắc nét (~280-420KB) để gửi lên Gemini Vision khi chưa tách từng tờ
     func prepareJPEGForGemini(_ image: UIImage) -> Data? {
         autoreleasepool {
             let normalized = normalizeOrientation(image)
-            let resized = resizeImage(normalized, maxDimension: 2048)
-            return resized.jpegData(compressionQuality: 0.85)
+            let resized = resizeImage(normalized, maxDimension: 2560)
+            return resized.jpegData(compressionQuality: 0.88)
         }
     }
 
-    /// Chuẩn bị ảnh ĐÃ CẮT NỀN & XOAY THẲNG ĐỨNG giữ độ nét cao (~180-260KB, ngang ~900-1200px) để Gemini AI đọc cực chuẩn chữ số in nhiệt!
-    /// - Tự động tăng sáng & tương phản nhẹ CÓ KIỂM SOÁT nếu ảnh chụp thiếu sáng/mờ (chỉ kích hoạt khi độ sáng trung bình < 0.45, giữ nguyên màu gốc)
-    /// - (Sau khi AI đọc xong mới nén về 1280px / 0.68 khi lưu máy & lên Supabase Cloud)
+    /// Cấp độ 2: Chuẩn bị ảnh ĐÃ CẮT NỀN & XOAY THẲNG ĐỨNG giữ độ nét cao theo chiều ngang (~1200px, bill dài tới 3400px, JPEG 0.90)
+    /// + Khử bóng đổ / cân bằng sáng trên GPU CoreImage để chữ số in nhiệt & sọc đầu in đọc cực chuẩn!
+    /// (Sau khi AI đọc xong mới nén về 1280px / 0.68 khi lưu máy & lên Supabase Cloud)
     func prepareCompactJPEGForSingleReceipt(_ image: UIImage) -> Data? {
         autoreleasepool {
             let normalized = normalizeOrientation(image)
-            let resized = resizeImage(normalized, maxDimension: 2048)
-            let enhanced = enhanceLowLightReceiptIfNeeded(resized)
-            return enhanced.jpegData(compressionQuality: 0.85)
+            let resized = resizeForThermalReceiptOCR(normalized, targetWidth: 1200, maxHeight: 3400)
+            let enhanced = normalizeReceiptIllumination(resized)
+            return enhanced.jpegData(compressionQuality: 0.90)
         }
     }
 
-    /// Tăng tương phản & làm nét nhẹ CÓ KIỂM SOÁT chỉ cho ảnh hóa đơn tối/nhòe để AI đọc chính xác số tiền
-    private func enhanceLowLightReceiptIfNeeded(_ image: UIImage) -> UIImage {
+    /// Cấp độ 3: Cắt riêng vùng mã QR góc trên-phải (top-right 44% × 38%) từ ảnh gốc độ nét cao + phóng 2x + tăng tương phản để cứu QR khó đọc
+    func cropTopRightQRRegion(_ image: UIImage) -> UIImage? {
+        autoreleasepool {
+            let normalized = normalizeOrientation(image)
+            guard let cgImage = normalized.cgImage else { return nil }
+            let w = CGFloat(cgImage.width)
+            let h = CGFloat(cgImage.height)
+            let rect = CGRect(x: w * 0.45, y: 0, width: w * 0.55, height: h * 0.38).integral
+            guard rect.width >= 60, rect.height >= 60, let croppedCG = cgImage.cropping(to: rect) else { return nil }
+
+            var ci = CIImage(cgImage: croppedCG)
+            if let lanczos = CIFilter(name: "CILanczosScaleTransform") {
+                lanczos.setValue(ci, forKey: kCIInputImageKey)
+                lanczos.setValue(2.0, forKey: kCIInputScaleKey)
+                lanczos.setValue(1.0, forKey: kCIInputAspectRatioKey)
+                if let out = lanczos.outputImage { ci = out }
+            }
+            if let controls = CIFilter(name: "CIColorControls") {
+                controls.setValue(ci, forKey: kCIInputImageKey)
+                controls.setValue(0.0, forKey: kCIInputSaturationKey)
+                controls.setValue(1.35, forKey: kCIInputContrastKey)
+                controls.setValue(0.03, forKey: kCIInputBrightnessKey)
+                if let out = controls.outputImage { ci = out }
+            }
+            guard let outCG = ciContext.createCGImage(ci, from: ci.extent) else { return nil }
+            return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
+        }
+    }
+
+    /// Cấp độ 3 & 5: Cắt riêng 58% phần dưới hóa đơn (khối Tổng tiền / Trừ điểm / Tiền thu khách + dòng Tích điểm A/C ***xxxx)
+    /// để kiểm chứng lại siêu nét khi Apple Vision và Gemini AI lệch nhau do sọc đầu in nhiệt!
+    func cropReceiptMoneyAndFooterROI(_ image: UIImage) -> Data? {
+        autoreleasepool {
+            let normalized = normalizeOrientation(image)
+            guard let cgImage = normalized.cgImage else { return nil }
+            let w = CGFloat(cgImage.width)
+            let h = CGFloat(cgImage.height)
+            let rect = CGRect(x: 0, y: h * 0.40, width: w, height: h * 0.60).integral
+            guard rect.width >= 100, rect.height >= 100, let croppedCG = cgImage.cropping(to: rect) else { return nil }
+
+            let roiImg = UIImage(cgImage: croppedCG, scale: 1.0, orientation: .up)
+            let resized = resizeForThermalReceiptOCR(roiImg, targetWidth: 1300, maxHeight: 2200)
+            let enhanced = normalizeReceiptIllumination(resized)
+            return enhanced.jpegData(compressionQuality: 0.92)
+        }
+    }
+
+    /// Cấp độ 2: Khử bóng đổ & nâng độ nét chữ in nhiệt có kiểm soát trên GPU CoreImage (không làm cháy chữ mỏng)
+    func normalizeReceiptIllumination(_ image: UIImage) -> UIImage {
         guard let cgImage = image.cgImage else { return image }
         let ciImage = CIImage(cgImage: cgImage)
 
@@ -211,24 +336,32 @@ final class ImageStorageService {
         )
         let luminance = (0.299 * Double(pixel[0]) + 0.587 * Double(pixel[1]) + 0.114 * Double(pixel[2])) / 255.0
 
-        // Ảnh đủ sáng (> 0.45) -> giữ nguyên để tránh cháy nét chữ in nhiệt
-        guard luminance < 0.45 else { return image }
-
         var output = ciImage
+
+        // Kéo vùng bóng tối (shadow) trên hóa đơn nghiêng/che bóng tay mà không làm cháy mực in
+        if luminance < 0.62, let shadowFilter = CIFilter(name: "CIHighlightShadowAdjust") {
+            shadowFilter.setValue(output, forKey: kCIInputImageKey)
+            shadowFilter.setValue(luminance < 0.45 ? 0.45 : 0.28, forKey: "inputShadowAmount")
+            shadowFilter.setValue(1.0, forKey: "inputHighlightAmount")
+            if let img = shadowFilter.outputImage { output = img }
+        }
+
         if let controls = CIFilter(name: "CIColorControls") {
             controls.setValue(output, forKey: kCIInputImageKey)
-            controls.setValue(1.0, forKey: kCIInputSaturationKey)
-            controls.setValue(1.16, forKey: kCIInputContrastKey)
-            controls.setValue(0.05, forKey: kCIInputBrightnessKey)
+            controls.setValue(luminance < 0.62 ? 0.85 : 0.92, forKey: kCIInputSaturationKey)
+            controls.setValue(luminance < 0.45 ? 1.18 : (luminance < 0.62 ? 1.12 : 1.05), forKey: kCIInputContrastKey)
+            controls.setValue(luminance < 0.45 ? 0.05 : (luminance < 0.62 ? 0.02 : 0.0), forKey: kCIInputBrightnessKey)
             if let img = controls.outputImage { output = img }
         }
+
         if let sharpen = CIFilter(name: "CIUnsharpMask") {
             sharpen.setValue(output, forKey: kCIInputImageKey)
-            sharpen.setValue(1.2, forKey: kCIInputRadiusKey)
-            sharpen.setValue(0.35, forKey: kCIInputIntensityKey)
+            sharpen.setValue(luminance < 0.62 ? 1.15 : 0.9, forKey: kCIInputRadiusKey)
+            sharpen.setValue(luminance < 0.62 ? 0.34 : 0.22, forKey: kCIInputIntensityKey)
             if let img = sharpen.outputImage { output = img }
         }
-        guard let outCG = ciContext.createCGImage(output, from: output.extent) else { return image }
+
+        guard let outCG = ciContext.createCGImage(output, from: ciImage.extent) else { return image }
         return UIImage(cgImage: outCG, scale: 1.0, orientation: .up)
     }
 

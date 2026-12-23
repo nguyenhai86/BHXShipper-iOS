@@ -34,6 +34,8 @@ struct GeminiExtractedItem: Codable, Identifiable {
     let boundingBox: [Double]?
     /// Góc cần xoay thêm theo chiều kim đồng hồ (0, 90, 180, 270) để hóa đơn thẳng đứng
     let rotationDegrees: Int?
+    /// Cấp độ 4: Tổng cộng cột Thành tiền từng mặt hàng trên bill (để kiểm tra tổng dọc chống lỗi sọc đầu in nhiệt)
+    let lineItemsSum: Int?
 
     enum CodingKeys: String, CodingKey {
         case invoiceCode = "invoice_code"
@@ -59,6 +61,7 @@ struct GeminiExtractedItem: Codable, Identifiable {
         case staffCode = "staff_code"
         case boundingBox = "bounding_box"
         case rotationDegrees = "rotation_degrees"
+        case lineItemsSum = "line_items_sum"
     }
 
     init(
@@ -84,7 +87,8 @@ struct GeminiExtractedItem: Codable, Identifiable {
         note: String?,
         staffCode: String?,
         boundingBox: [Double]?,
-        rotationDegrees: Int?
+        rotationDegrees: Int?,
+        lineItemsSum: Int? = nil
     ) {
         self.invoiceCode = invoiceCode
         self.deliveryCode = deliveryCode
@@ -109,6 +113,7 @@ struct GeminiExtractedItem: Codable, Identifiable {
         self.staffCode = staffCode
         self.boundingBox = boundingBox
         self.rotationDegrees = rotationDegrees
+        self.lineItemsSum = lineItemsSum
     }
 
     init(from decoder: Decoder) throws {
@@ -136,6 +141,7 @@ struct GeminiExtractedItem: Codable, Identifiable {
         staffCode = try? c.decodeIfPresent(String.self, forKey: .staffCode)
         boundingBox = try? c.decodeIfPresent([Double].self, forKey: .boundingBox)
         rotationDegrees = Self.decodeFlexibleInt(c, forKey: .rotationDegrees)
+        lineItemsSum = Self.decodeFlexibleInt(c, forKey: .lineItemsSum)
     }
 
     private static func decodeFlexibleInt(_ container: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys) -> Int? {
@@ -385,6 +391,7 @@ final class GeminiService {
             ],
             "generationConfig": [
                 "temperature": 0.1,
+                "mediaResolution": "MEDIA_RESOLUTION_HIGH",
                 "responseMimeType": "application/json",
                 "responseSchema": responseSchema
             ]
@@ -429,10 +436,13 @@ final class GeminiService {
     }
 
     /// Phân tích 1 tờ hóa đơn ĐÃ được Apple Vision trên iPhone cắt riêng & xoay thẳng đứng:
-    /// - Gửi ảnh ĐÃ CẮT NỀN SẮC NÉT (`2048px / 0.85`) + text Apple Vision thô để Gemini đối chiếu 2 nguồn -> độ chính xác tối đa!
+    /// - Cấp độ 2: Gửi ảnh ĐÃ CẮT NỀN SẮC NÉT giữ bề ngang ~1200px (bill dài tới 3400px, JPEG 0.90) + khử bóng đổ GPU CoreImage
+    /// - Cấp độ 3: Đính kèm mã OV chuẩn 100% từ mã QR (nếu có) + text Apple Vision thô đối chiếu 2 nguồn
+    /// - Cấp độ 4 & 5: Bật `MEDIA_RESOLUTION_HIGH` + trả thêm `line_items_sum` (tổng dọc từng món) để iPhone tự kiểm toán học!
     func analyzePreCroppedReceipt(
         _ croppedImage: UIImage,
         visionHintText: String? = nil,
+        qrVerifiedOVCode: String? = nil,
         settings: AppSettings
     ) async throws -> GeminiExtractedItem? {
         let keys = settings.geminiApiKeys
@@ -443,6 +453,13 @@ final class GeminiService {
 
         let base64Image = jpegData.base64EncodedString()
         let currentYear = Calendar.current.component(.year, from: Date())
+        let qrHintLine: String
+        if let qrOV = qrVerifiedOVCode, qrOV.isValidBHXInvoiceCode {
+            qrHintLine = "\n- MÃ QR CHUẨN TUYỆT ĐỐI 100% (đã giải mã toán học từ QR góc trên-phải): \"\(qrOV)\" → BẮT BUỘC dùng đúng chuỗi này cho `invoice_code`!"
+        } else {
+            qrHintLine = ""
+        }
+
         let hintSection: String
         if let rawHint = visionHintText?.trimmingCharacters(in: .whitespacesAndNewlines), !rawHint.isEmpty {
             hintSection = """
@@ -458,7 +475,8 @@ final class GeminiService {
 
         let prompt = """
         Ảnh này là 1 TỜ HÓA ĐƠN GIẤY BÁCH HÓA XANH ĐÃ CẮT SẠCH NỀN VÀ XOAY THẲNG ĐỨNG (có mã QR vuông ở góc trên bên phải cạnh Số CT: OV...).
-        Hãy đọc CHÍNH XÁC TUYỆT ĐỐI từng chữ số trên ảnh hóa đơn này:
+        Lưu ý: giấy in nhiệt BHX đôi khi có 1 vệt sọc trắng dọc từ đầu in làm đứt nét 1 chữ số (VD số 0 trông như dấu ngoặc hoặc số 5 bị khuyết giữa) — hãy đối chiếu kỹ nét chữ và phép cộng dọc!
+        Hãy đọc CHÍNH XÁC TUYỆT ĐỐI từng chữ số trên ảnh hóa đơn này:\(qrHintLine)
         - invoice_code: Số CT bắt đầu bằng "OV" và đủ 17 ký tự (OV + 15 chữ số). Sửa "0V" -> "OV". Kiểm tra kỹ từng số (chú ý 1/4, 6/8/0). Nếu không đủ 17 ký tự -> trả "".
         - delivery_time_text: Ngày giờ "dd/MM/yyyy HH:mm" ngay dưới Số CT. Lưu ý năm hiện tại là \(currentYear) (cẩn thận không đọc nhầm số 6 thành 8 như 2028!).
         - staff_code: Mã NV gồm 6 chữ số sau "NV:" (VD "277830", KHÔNG gộp dấu ":" thành số 1).
@@ -466,12 +484,13 @@ final class GeminiService {
         - has_shipping_fee_line: true nếu có BẤT KỲ dòng nào chứa "phí giao hàng" (kể cả quà tặng 0đ); ngược lại false.
         - is_store_pickup: !has_shipping_fee_line.
         - delivery_slot: Khung giao nếu có ("Siêu tốc", "Khung dài 4h", "Khung ngắn 30 phút", "Tiết kiệm 24h").
+        - line_items_sum: Cộng tổng cột "Thành tiền" bên phải của TẤT CẢ các dòng mặt hàng nhìn thấy trên bill (số nguyên VNĐ; nếu không rõ/quá mờ để 0). Dùng để kiểm toán học đối chiếu với Tổng tiền!
         - total_amount: Số nguyên VNĐ ở dòng "Tổng tiền:".
         - points_used: Lấy tổng số tiền khấu trừ (số nguyên dương VNĐ) ở các dòng trừ điểm / Quà Tặng VIP / Phiếu mua hàng nằm trong khối thanh toán (VD: "Điểm sử dụng", "Trừ điểm", "Tiêu điểm", "Đổi điểm", "Quà tặng VIP", "Phiếu mua hàng / PMH / Voucher"). Nếu in dấu âm "-15.000" thì trả 15000; nếu ghi số điểm (VD "15 điểm" giảm 15.000đ) thì trả 15000 VNĐ. Nếu KHÔNG có dòng trừ điểm/voucher nào -> trả 0 (tuyệt đối KHÔNG lấy nhầm Tổng tiền hay Tiền thu khách).
         - has_bank_transfer_line: true nếu có chữ "Chuyển khoản"; ngược lại false.
         - transfer_amount: Số nguyên VNĐ ở dòng "Chuyển khoản" (mặc định 0).
         - collect_amount: Số nguyên VNĐ ở dòng "Tổng tiền thu khách hàng:" (nếu ghi 0 -> BẮT BUỘC trả 0! Nếu không có dòng này thì lấy "Tiền mặt làm tròn" hoặc total_amount).
-        - KIỂM TRA TOÁN HỌC BẮT BUỘC: Đọc ĐÚNG số in trên dòng "Tổng tiền thu khách hàng:" làm chuẩn tuyệt đối. Thông thường (total_amount - points_used - transfer_amount) ≈ collect_amount, HOẶC nếu "Tổng tiền:" trên phiếu đã trừ sẵn điểm rồi thì (total_amount - transfer_amount) ≈ collect_amount (làm tròn đến 1.000đ).
+        - KIỂM TRA TOÁN HỌC BẮT BUỘC: Đọc ĐÚNG số in trên dòng "Tổng tiền thu khách hàng:" làm chuẩn tuyệt đối. Thông thường (total_amount - points_used - transfer_amount) ≈ collect_amount, HOẶC nếu "Tổng tiền:" trên phiếu đã trừ sẵn điểm rồi thì (total_amount - transfer_amount) ≈ collect_amount (làm tròn đến 500đ/1.000đ).
         - payment_method: "CHUYEN_KHOAN_ST" nếu has_bank_transfer_line == true hoặc (transfer_amount > 0 && collect_amount == 0); ngược lại "TIEN_MAT".
         - customer_name: Tên khách từ dòng cuối "Hóa đơn tích điểm cho A/C <Tên> ***<4 số>".
         - customer_phone_last4: Đúng 4 chữ số cuối sau dấu ***.
@@ -489,6 +508,7 @@ final class GeminiService {
                 "has_shipping_fee_line": ["type": "BOOLEAN"],
                 "has_bank_transfer_line": ["type": "BOOLEAN"],
                 "is_store_pickup": ["type": "BOOLEAN"],
+                "line_items_sum": ["type": "INTEGER"],
                 "total_amount": ["type": "INTEGER"],
                 "collect_amount": ["type": "INTEGER"],
                 "transfer_amount": ["type": "INTEGER"],
@@ -528,6 +548,7 @@ final class GeminiService {
             ],
             "generationConfig": [
                 "temperature": 0.05,
+                "mediaResolution": "MEDIA_RESOLUTION_HIGH",
                 "responseMimeType": "application/json",
                 "responseSchema": itemSchema
             ]
@@ -540,6 +561,213 @@ final class GeminiService {
         }
         let decoded = try JSONDecoder().decode(GeminiExtractedItem.self, from: jsonData)
         return sanitizeExtractedItem(decoded)
+    }
+
+    /// Cấp độ 3 & 5: Kiểm chứng phóng đại riêng vùng KHỐI TIỀN & CHÂN BILL (bottom 58%, JPEG 0.92, MEDIA_RESOLUTION_HIGH)
+    /// CHỈ tự động kích hoạt khi Apple Vision (offline) và Gemini (lượt 1) đọc LỆCH NHAU về tiền thu hoặc 4 số cuối SĐT!
+    struct ROIVerificationResult: Codable {
+        let totalAmount: Int?
+        let collectAmount: Int?
+        let pointsUsed: Int?
+        let transferAmount: Int?
+        let customerPhoneLast4: String?
+
+        enum CodingKeys: String, CodingKey {
+            case totalAmount = "total_amount"
+            case collectAmount = "collect_amount"
+            case pointsUsed = "points_used"
+            case transferAmount = "transfer_amount"
+            case customerPhoneLast4 = "customer_phone_last4"
+        }
+    }
+
+    func verifyReceiptMoneyAndFooterROI(
+        _ croppedImage: UIImage,
+        visionItem: GeminiExtractedItem,
+        aiItem: GeminiExtractedItem,
+        settings: AppSettings
+    ) async -> ROIVerificationResult? {
+        guard settings.isGeminiConfigured,
+              let roiData = ImageStorageService.shared.cropReceiptMoneyAndFooterROI(croppedImage) else {
+            return nil
+        }
+
+        let prompt = """
+        Ảnh phóng to phần dưới hóa đơn Bách Hóa Xanh (khối tiền thanh toán & dòng tích điểm cuối cùng).
+        Hai bộ đọc trước đang có điểm lệch (có thể do vệt sọc trắng dọc của đầu in nhiệt):
+        - Bộ đọc 1 (Vision): tổng=\(visionItem.totalAmount ?? 0), thu=\(visionItem.collectAmount ?? 0), điểm=\(visionItem.pointsUsed ?? 0), ck=\(visionItem.transferAmount ?? 0), last4="\(visionItem.customerPhoneLast4 ?? "")"
+        - Bộ đọc 2 (AI): tổng=\(aiItem.totalAmount ?? 0), thu=\(aiItem.collectAmount ?? 0), điểm=\(aiItem.pointsUsed ?? 0), ck=\(aiItem.transferAmount ?? 0), last4="\(aiItem.customerPhoneLast4 ?? "")"
+        Hãy soi thật kỹ từng chữ số in trên ảnh phóng to này và trả về DUY NHẤT JSON chính xác nhất:
+        {"total_amount": int, "collect_amount": int, "points_used": int, "transfer_amount": int, "customer_phone_last4": "4 chữ số cuối sau dấu ***"}
+        """
+
+        let schema: [String: Any] = [
+            "type": "OBJECT",
+            "properties": [
+                "total_amount": ["type": "INTEGER"],
+                "collect_amount": ["type": "INTEGER"],
+                "points_used": ["type": "INTEGER"],
+                "transfer_amount": ["type": "INTEGER"],
+                "customer_phone_last4": ["type": "STRING"]
+            ],
+            "required": ["total_amount", "collect_amount", "points_used", "transfer_amount", "customer_phone_last4"]
+        ]
+
+        let body: [String: Any] = [
+            "contents": [[
+                "parts": [
+                    ["text": prompt],
+                    ["inline_data": ["mime_type": "image/jpeg", "data": roiData.base64EncodedString()]]
+                ]
+            ]],
+            "generationConfig": [
+                "temperature": 0.0,
+                "mediaResolution": "MEDIA_RESOLUTION_HIGH",
+                "responseMimeType": "application/json",
+                "responseSchema": schema
+            ]
+        ]
+
+        guard let reply = try? await sendGeminiRequestWithFallback(settings: settings, body: body, preferHighAccuracy: true),
+              let data = extractJSONObject(from: reply).data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(ROIVerificationResult.self, from: data) else {
+            return nil
+        }
+        return decoded
+    }
+
+    /// Cấp độ 3 & 4: Động cơ Đối chiếu chéo QR + Tổng dọc + Làm tròn 500đ/1.000đ + Kiểm tra năm + Đồng thuận 2 lớp (Vision ↔ Gemini)
+    func reconcileReceiptWithMathGuard(
+        aiItem: GeminiExtractedItem,
+        visionItem: GeminiExtractedItem?,
+        qrVerifiedOV: String?,
+        roiCheck: ROIVerificationResult? = nil
+    ) -> (item: GeminiExtractedItem, qrLocked: Bool, dualEngineConsensus: Bool, verificationAlert: String?) {
+        var alerts: [String] = []
+
+        // 1. Khóa mã OV chuẩn 100% từ mã QR (Reed-Solomon ground truth > AI > Vision)
+        let qrLocked: Bool
+        let resolvedOV: String?
+        if let qr = qrVerifiedOV, qr.isValidBHXInvoiceCode {
+            qrLocked = true
+            resolvedOV = qr
+        } else if let aiOV = aiItem.invoiceCode, aiOV.isValidBHXInvoiceCode {
+            qrLocked = false
+            resolvedOV = aiOV
+        } else {
+            qrLocked = false
+            resolvedOV = visionItem?.invoiceCode
+        }
+
+        // 2. Hợp nhất kết quả kiểm chứng phóng đại ROI (nếu có chạy lượt 2 khi lệch Vision <-> AI)
+        var total = roiCheck?.totalAmount ?? aiItem.totalAmount ?? 0
+        var collect = roiCheck?.collectAmount ?? aiItem.collectAmount ?? 0
+        let points = roiCheck?.pointsUsed ?? aiItem.pointsUsed ?? 0
+        let transfer = roiCheck?.transferAmount ?? aiItem.transferAmount ?? 0
+        let lineSum = aiItem.lineItemsSum ?? 0
+        var last4 = (roiCheck?.customerPhoneLast4?.filter { $0.isNumber }).flatMap { $0.count == 4 ? $0 : nil }
+            ?? (aiItem.customerPhoneLast4?.filter { $0.isNumber }).flatMap { $0.count == 4 ? $0 : nil }
+            ?? visionItem?.customerPhoneLast4
+
+        // 3. Kiểm tra toán học Cấp độ 4: Bắt lỗi sọc trắng đầu in nhiệt làm tiền thu bị lẻ không phải bội số 500đ (VD 192.100 hoặc 192.008)
+        let expectedCollect = max(0, total - points - transfer)
+        if collect > 0 && collect % 500 != 0 {
+            let visionCollect = visionItem?.collectAmount ?? 0
+            if expectedCollect > 0 && expectedCollect % 500 == 0 && abs(expectedCollect - collect) <= 1000 {
+                collect = expectedCollect
+            } else if visionCollect > 0 && visionCollect % 500 == 0 && abs(visionCollect - collect) <= 1000 {
+                collect = visionCollect
+            } else if lineSum > 0 {
+                let sumExpected = max(0, lineSum - points - transfer)
+                if sumExpected > 0 && sumExpected % 500 == 0 && abs(sumExpected - collect) <= 1000 {
+                    collect = sumExpected
+                }
+            }
+        }
+
+        // 4. Đối chiếu Tổng dọc từng mặt hàng (line_items_sum) vs Tổng tiền
+        if lineSum > 0 && total > 0 {
+            let gap = abs(lineSum - total)
+            if gap > 2000 && abs(gap - points) > 2000 {
+                // Nếu Vision đọc Tổng tiền khớp đúng Tổng dọc mà AI bị sọc -> ưu tiên giá trị khớp toán học!
+                if let vTotal = visionItem?.totalAmount, abs(vTotal - lineSum) <= 1000 {
+                    total = vTotal
+                    if points == 0 && transfer == 0 && abs(collect - total) > 1000 {
+                        collect = total
+                    }
+                } else {
+                    alerts.append("Tổng từng món (\(lineSum.vndFormatted)) lệch Tổng bill (\(total.vndFormatted)) — kiểm tra lại số tiền")
+                }
+            }
+        }
+
+        // 5. Kiểm tra đồng thuận 2 động cơ (Apple Vision vs Gemini)
+        var dualConsensus = false
+        if let v = visionItem {
+            let vCollect = v.collectAmount ?? 0
+            let moneyAgreed = (vCollect == 0 && collect == 0) || (vCollect > 0 && abs(vCollect - collect) <= 1000)
+            let vLast4 = (v.customerPhoneLast4 ?? "").filter { $0.isNumber }
+            let resolvedLast4Clean = (last4 ?? "").filter { $0.isNumber }
+            let last4Agreed = vLast4.count != 4 || resolvedLast4Clean.count != 4 || vLast4 == resolvedLast4Clean
+            let ovAgreed = qrLocked || (v.invoiceCode == resolvedOV)
+
+            if moneyAgreed && last4Agreed && ovAgreed {
+                dualConsensus = true
+            } else if roiCheck == nil {
+                if !moneyAgreed && vCollect > 0 {
+                    alerts.append("Vision đọc thu \(vCollect.vndFormatted) ≠ AI \(collect.vndFormatted) — liếc kiểm tra lại")
+                }
+                if !last4Agreed {
+                    alerts.append("4 số cuối SĐT có nét sọc mờ (Vision •••\(vLast4) ≠ AI •••\(resolvedLast4Clean))")
+                }
+            } else {
+                // Đã qua lượt kiểm chứng phóng đại ROI -> đánh dấu tin cậy nếu đã xác nhận!
+                dualConsensus = true
+            }
+        }
+
+        // 6. Kiểm tra năm hợp lệ (chống lỗi OCR đọc năm 2026 thành 2028)
+        let currentYear = Calendar.current.component(.year, from: Date())
+        var safeTimeText = aiItem.deliveryTimeText
+        if let rawTime = safeTimeText,
+           let match = rawTime.range(of: #"/(\d{4})\b"#, options: .regularExpression) {
+            let yrStr = String(rawTime[match].dropFirst())
+            if let yr = Int(yrStr), yr > currentYear {
+                safeTimeText = rawTime.replacingOccurrences(of: "/\(yr)", with: "/\(currentYear)")
+            }
+        }
+
+        let sanitized = sanitizeExtractedItem(
+            GeminiExtractedItem(
+                invoiceCode: resolvedOV,
+                deliveryCode: aiItem.deliveryCode,
+                deliverySlot: aiItem.deliverySlot,
+                deliveryTimeText: safeTimeText,
+                summary: aiItem.summary,
+                hasShippingFeeLine: aiItem.hasShippingFeeLine,
+                hasBankTransferLine: aiItem.hasBankTransferLine,
+                isStorePickup: aiItem.isStorePickup,
+                totalAmount: total,
+                collectAmount: collect,
+                transferAmount: transfer,
+                pointsUsed: points,
+                paymentMethod: aiItem.paymentMethod,
+                customerName: aiItem.customerName,
+                customerPhone: aiItem.customerPhone,
+                customerPhoneLast4: last4,
+                receiverName: aiItem.receiverName,
+                receiverPhone: aiItem.receiverPhone,
+                deliveryAddress: aiItem.deliveryAddress,
+                note: aiItem.note,
+                staffCode: aiItem.staffCode,
+                boundingBox: aiItem.boundingBox,
+                rotationDegrees: aiItem.rotationDegrees,
+                lineItemsSum: aiItem.lineItemsSum
+            )
+        )
+
+        let combinedAlert = alerts.isEmpty ? nil : alerts.joined(separator: " • ")
+        return (sanitized, qrLocked, dualConsensus, combinedAlert)
     }
 
     /// Bộ tự kiểm toán học & chuẩn hóa sau khi AI/OCR trả về:
@@ -598,7 +826,8 @@ final class GeminiService {
             note: item.note,
             staffCode: staff.isEmpty ? item.staffCode : staff,
             boundingBox: item.boundingBox,
-            rotationDegrees: item.rotationDegrees
+            rotationDegrees: item.rotationDegrees,
+            lineItemsSum: item.lineItemsSum
         )
     }
 

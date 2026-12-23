@@ -332,7 +332,19 @@ extension AppStore {
             }
 
             let hadFullPhoneBeforeCustomerMatch = resolvedPhone.count >= 9 && hiddenPhoneMatchedCustomer == nil
-            let matchedCustomer = hiddenPhoneMatchedCustomer ?? findMatchingCustomer(phone: resolvedPhone, last4: resolvedLast4, nameHint: resolvedCustName)
+            let streakLookup: (customer: Customer?, recoveredFromStreak: Bool)
+            if let hidden = hiddenPhoneMatchedCustomer {
+                streakLookup = (hidden, false)
+            } else {
+                streakLookup = findMatchingCustomerWithStreakRecovery(
+                    phone: resolvedPhone,
+                    last4: resolvedLast4,
+                    nameHint: resolvedCustName
+                )
+            }
+            let matchedCustomer = streakLookup.customer
+            let recoveredFromStreak = streakLookup.recoveredFromStreak
+
             if let existingCust = matchedCustomer {
                 if hiddenPhoneMatchedCustomer != nil {
                     if !existingCust.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && resolvedCustName.isEmpty {
@@ -352,9 +364,13 @@ extension AppStore {
                         exceptionNote = exceptionNote ?? "SĐT đã lưu '\(existingCust.name)' ≠ '\(resolvedCustName)'"
                     }
                 } else if analysis.sourceType == .receiptPhoto && matchedPendingInfoId == nil {
-                    // Tầng 2: Không có ảnh App trong kho đệm → tự gán khi trùng 4 số cuối + trùng tên khách hàng!
+                    // Tầng 2 + Cấp độ 4: Tự gán khách hàng khớp tên + 4 số cuối (hoặc cứu 1 số SĐT bị sọc trắng đầu in nhiệt!)
+                    let originalLast4 = resolvedLast4
                     if !existingCust.normalizedPhone.isEmpty {
                         resolvedPhone = existingCust.normalizedPhone
+                        if existingCust.phoneLast4.count == 4 {
+                            resolvedLast4 = existingCust.phoneLast4
+                        }
                     }
                     if !existingCust.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         resolvedCustName = existingCust.name
@@ -363,7 +379,9 @@ extension AppStore {
                         resolvedAddress = existingCust.address
                     }
                     if finalMatchReason == nil {
-                        finalMatchReason = "Khớp •••\(resolvedLast4) + tên (\(existingCust.name))"
+                        finalMatchReason = recoveredFromStreak
+                            ? "Cứu sọc SĐT •••\(originalLast4)→•••\(resolvedLast4) (\(existingCust.name))"
+                            : "Khớp •••\(resolvedLast4) + tên (\(existingCust.name))"
                     }
                 }
             } else if analysis.sourceType == .receiptPhoto && !hadFullPhoneBeforeCustomerMatch && resolvedLast4.count == 4 {
