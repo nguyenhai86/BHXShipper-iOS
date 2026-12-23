@@ -41,15 +41,19 @@ import { buildMagicSetupLink } from './utils/configTransfer'
 import { copyTextReliable } from './components/common/CopyOVButton'
 
 type TabKey = 'dashboard' | 'orders' | 'scan' | 'customers' | 'sales' | 'reconcile' | 'settings'
+type NavAccent = 'emerald' | 'blue' | 'teal' | 'amber' | 'sky' | 'orange' | 'slate'
 
-const PAGE_TITLES: Record<TabKey, string> = {
-  dashboard: 'Tổng quan ca giao hàng',
-  orders: 'Quản lý đơn hàng',
-  scan: 'Quét AI hóa đơn hàng loạt',
-  customers: 'Danh bạ khách hàng (CRM)',
-  sales: 'Hẹn hàng & Khách chào hàng',
-  reconcile: 'Đối soát ca & Đếm tiền mặt',
-  settings: 'Cài đặt & Đồng bộ',
+const PAGE_META: Record<
+  TabKey,
+  { title: string; accent: NavAccent; icon: React.ComponentType<{ size?: number }> }
+> = {
+  dashboard: { title: 'Tổng quan ca giao hàng', accent: 'emerald', icon: LayoutDashboard },
+  orders: { title: 'Quản lý đơn hàng', accent: 'blue', icon: ClipboardList },
+  scan: { title: 'Quét AI hóa đơn hàng loạt', accent: 'teal', icon: ScanLine },
+  customers: { title: 'Danh bạ khách hàng (CRM)', accent: 'sky', icon: Users },
+  sales: { title: 'Hẹn hàng & Khách chào hàng', accent: 'orange', icon: CalendarClock },
+  reconcile: { title: 'Đối soát ca & Đếm tiền mặt', accent: 'amber', icon: Banknote },
+  settings: { title: 'Cài đặt & Đồng bộ', accent: 'slate', icon: Settings },
 }
 
 function formatTodayVN(): string {
@@ -110,6 +114,8 @@ const AppShell: React.FC = () => {
   }, [db.customerPromises, db.orders])
 
   const hasSupabase = Boolean(settings.supabaseUrl.trim() && settings.supabaseAnonKey.trim())
+  const currentMeta = PAGE_META[activeTab]
+  const TopbarIcon = currentMeta.icon
 
   const navigateTo = (tab: string) => {
     setActiveTab(tab as TabKey)
@@ -132,15 +138,15 @@ const AppShell: React.FC = () => {
     <div className="app-shell">
       {mobileMenuOpen && <div className="sidebar-scrim" onClick={() => setMobileMenuOpen(false)} />}
 
-      {/* Sidebar */}
+      {/* Command Center Sidebar */}
       <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`}>
         <div className="sidebar-brand">
           <div className="brand-mark">
-            <Truck size={20} />
+            <Truck size={21} />
           </div>
           <div>
             <div className="brand-title">BHX Shipper</div>
-            <div className="brand-sub">Web Laptop V6.0</div>
+            <div className="brand-sub">Command Laptop V7.0</div>
           </div>
         </div>
 
@@ -148,17 +154,23 @@ const AppShell: React.FC = () => {
           <div className="nav-section-label">Điều hành ca</div>
           <button
             className={`nav-item ${activeTab === 'dashboard' ? 'active' : ''}`}
+            data-accent="emerald"
             onClick={() => navigateTo('dashboard')}
           >
-            <LayoutDashboard size={17} />
+            <span className="nav-icon-box">
+              <LayoutDashboard size={16} />
+            </span>
             <span>Tổng quan</span>
           </button>
 
           <button
             className={`nav-item ${activeTab === 'orders' ? 'active' : ''}`}
+            data-accent="blue"
             onClick={() => navigateTo('orders')}
           >
-            <ClipboardList size={17} />
+            <span className="nav-icon-box">
+              <ClipboardList size={16} />
+            </span>
             <span>Đơn hàng</span>
             {badges.unpaid > 0 ? (
               <span className="nav-badge danger">{badges.unpaid} nợ</span>
@@ -169,17 +181,23 @@ const AppShell: React.FC = () => {
 
           <button
             className={`nav-item ${activeTab === 'scan' ? 'active' : ''}`}
+            data-accent="teal"
             onClick={() => navigateTo('scan')}
           >
-            <ScanLine size={17} />
+            <span className="nav-icon-box">
+              <ScanLine size={16} />
+            </span>
             <span>Quét AI hóa đơn</span>
           </button>
 
           <button
             className={`nav-item ${activeTab === 'reconcile' ? 'active' : ''}`}
+            data-accent="amber"
             onClick={() => navigateTo('reconcile')}
           >
-            <Banknote size={17} />
+            <span className="nav-icon-box">
+              <Banknote size={16} />
+            </span>
             <span>Đối soát &amp; Đếm tiền</span>
             {badges.pendingCash > 0 && <span className="nav-badge warn">{badges.pendingCash}</span>}
           </button>
@@ -187,18 +205,24 @@ const AppShell: React.FC = () => {
           <div className="nav-section-label">Khách hàng &amp; Bán thêm</div>
           <button
             className={`nav-item ${activeTab === 'customers' ? 'active' : ''}`}
+            data-accent="sky"
             onClick={() => navigateTo('customers')}
           >
-            <Users size={17} />
+            <span className="nav-icon-box">
+              <Users size={16} />
+            </span>
             <span>Khách hàng</span>
             <span className="nav-badge">{db.customers.length}</span>
           </button>
 
           <button
             className={`nav-item ${activeTab === 'sales' ? 'active' : ''}`}
+            data-accent="orange"
             onClick={() => navigateTo('sales')}
           >
-            <CalendarClock size={17} />
+            <span className="nav-icon-box">
+              <CalendarClock size={16} />
+            </span>
             <span>Hẹn &amp; Chào hàng</span>
             {badges.openPromises > 0 && <span className="nav-badge warn">{badges.openPromises}</span>}
           </button>
@@ -206,9 +230,12 @@ const AppShell: React.FC = () => {
           <div className="nav-section-label">Hệ thống</div>
           <button
             className={`nav-item ${activeTab === 'settings' ? 'active' : ''}`}
+            data-accent="slate"
             onClick={() => navigateTo('settings')}
           >
-            <Settings size={17} />
+            <span className="nav-icon-box">
+              <Settings size={16} />
+            </span>
             <span>Cài đặt &amp; Đồng bộ</span>
           </button>
         </nav>
@@ -260,8 +287,11 @@ const AppShell: React.FC = () => {
             >
               <Menu size={18} />
             </button>
-            <div>
-              <h1 className="topbar-title">{PAGE_TITLES[activeTab]}</h1>
+            <div className={`topbar-page-badge accent-${currentMeta.accent}`}>
+              <TopbarIcon size={18} />
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <h1 className="topbar-title">{currentMeta.title}</h1>
               <div className="topbar-date">{formatTodayVN()}</div>
             </div>
           </div>
@@ -295,47 +325,57 @@ const AppShell: React.FC = () => {
               </>
             )}
 
-            <button className="btn btn-icon" onClick={toggleTheme} title="Đổi giao diện Sáng/Tối">
-              {settings.theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+            <button
+              className="btn btn-icon"
+              onClick={toggleTheme}
+              title={settings.theme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
+            >
+              {settings.theme === 'dark' ? (
+                <Sun size={16} color="#fbbf24" />
+              ) : (
+                <Moon size={16} color="#0284c7" />
+              )}
             </button>
           </div>
         </header>
 
         <main className="page-body">
-          {activeTab === 'dashboard' && (
-            <DashboardPage
-              onNavigate={navigateTo}
-              onOpenOrder={setSelectedOrderId}
-              onOpenHandover={setHandoverOrderIds}
-              onOpenChangeCalc={(amount, title) => setChangeCalc({ amount, title })}
-              onOpenZalo={setZaloContext}
-            />
-          )}
-          {activeTab === 'orders' && (
-            <OrdersPage
-              onOpenOrder={setSelectedOrderId}
-              onOpenHandover={setHandoverOrderIds}
-              onOpenZalo={setZaloContext}
-            />
-          )}
-          {activeTab === 'scan' && <ScanAIPage onNavigate={navigateTo} />}
-          {activeTab === 'customers' && (
-            <CustomersPage
-              selectedCustomerId={selectedCustomerId}
-              onSelectCustomerId={setSelectedCustomerId}
-              onOpenCustomerForm={setCustomerFormTarget}
-              onOpenOrder={setSelectedOrderId}
-              onOpenZalo={setZaloContext}
-            />
-          )}
-          {activeTab === 'sales' && <SalesAndPromisesPage onOpenZalo={setZaloContext} />}
-          {activeTab === 'reconcile' && (
-            <ReconcilePage
-              onOpenHandover={setHandoverOrderIds}
-              onOpenChangeCalc={(amount, title) => setChangeCalc({ amount, title })}
-            />
-          )}
-          {activeTab === 'settings' && <SettingsPage focusSection={settingsFocus} />}
+          <div key={activeTab} className="page-stage">
+            {activeTab === 'dashboard' && (
+              <DashboardPage
+                onNavigate={navigateTo}
+                onOpenOrder={setSelectedOrderId}
+                onOpenHandover={setHandoverOrderIds}
+                onOpenChangeCalc={(amount, title) => setChangeCalc({ amount, title })}
+                onOpenZalo={setZaloContext}
+              />
+            )}
+            {activeTab === 'orders' && (
+              <OrdersPage
+                onOpenOrder={setSelectedOrderId}
+                onOpenHandover={setHandoverOrderIds}
+                onOpenZalo={setZaloContext}
+              />
+            )}
+            {activeTab === 'scan' && <ScanAIPage onNavigate={navigateTo} />}
+            {activeTab === 'customers' && (
+              <CustomersPage
+                selectedCustomerId={selectedCustomerId}
+                onSelectCustomerId={setSelectedCustomerId}
+                onOpenCustomerForm={setCustomerFormTarget}
+                onOpenOrder={setSelectedOrderId}
+                onOpenZalo={setZaloContext}
+              />
+            )}
+            {activeTab === 'sales' && <SalesAndPromisesPage onOpenZalo={setZaloContext} />}
+            {activeTab === 'reconcile' && (
+              <ReconcilePage
+                onOpenHandover={setHandoverOrderIds}
+                onOpenChangeCalc={(amount, title) => setChangeCalc({ amount, title })}
+              />
+            )}
+            {activeTab === 'settings' && <SettingsPage focusSection={settingsFocus} />}
+          </div>
         </main>
       </div>
 

@@ -358,7 +358,7 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
       {/* Dropzone */}
       <div className="card">
         <div
-          className={`scan-dropzone ${isDragging ? 'drag-over' : ''}`}
+          className={`scan-dropzone ${isDragging ? 'drag-over' : ''} ${isProcessing ? 'scanning' : ''}`}
           onClick={() => fileInputRef.current?.click()}
           onDragOver={(e) => {
             e.preventDefault()
@@ -385,11 +385,13 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
 
           {isProcessing ? (
             <div className="col-stack" style={{ alignItems: 'center', gap: 10 }}>
-              <Loader2 size={32} color="var(--brand)" className="spin" />
-              <div style={{ fontWeight: 800, fontSize: 16 }}>
+              <div className="scan-icon-orb">
+                <Loader2 size={28} className="spin" />
+              </div>
+              <div style={{ fontWeight: 800, fontSize: 16.5 }}>
                 Đang quét AI song song ({progress.done}/{progress.total} ảnh)...
               </div>
-              <div className="progress-track" style={{ width: '100%', maxWidth: 360 }}>
+              <div className="progress-track" style={{ width: '100%', maxWidth: 380 }}>
                 <div
                   className="progress-fill"
                   style={{ width: `${progress.total ? Math.round((progress.done / progress.total) * 100) : 0}%` }}
@@ -398,14 +400,14 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
               <div className="field-hint">Tự động xoay vòng {activeKeyCount} API Key · Luồng tối đa 3 ảnh song song (chống treo 0/8)</div>
             </div>
           ) : (
-            <div className="col-stack" style={{ alignItems: 'center', gap: 8 }}>
-              <div className="brand-mark" style={{ width: 48, height: 48, borderRadius: 14 }}>
-                <ScanLine size={24} />
+            <div className="col-stack" style={{ alignItems: 'center', gap: 10 }}>
+              <div className="scan-icon-orb">
+                <ScanLine size={27} />
               </div>
-              <div style={{ fontWeight: 800, fontSize: 16 }}>
+              <div style={{ fontWeight: 800, fontSize: 17, letterSpacing: '-0.015em' }}>
                 Kéo thả nhiều ảnh hóa đơn BHX vào đây hoặc bấm để chọn
               </div>
-              <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+              <div style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
                 Hỗ trợ bấm <span className="kbd">Ctrl + V</span> dán ảnh trực tiếp từ Zalo PC / chụp màn hình · Quét hàng loạt 8–20 phiếu không bị treo
               </div>
               <div className="row-stack" style={{ marginTop: 6 }}>
@@ -415,7 +417,7 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
                 <span className="badge blue">
                   <ClipboardPaste size={12} /> Dán Clipboard (Ctrl+V)
                 </span>
-                <span className="badge teal">Tự nhận diện trừ điểm Quà Tặng VIP</span>
+                <span className="badge teal">Tự đọc QR khóa mã OV &amp; trừ điểm VIP</span>
               </div>
             </div>
           )}

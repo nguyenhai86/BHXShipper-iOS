@@ -58,14 +58,17 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({ onOpenHandover, on
   return (
     <div className="grid-asymmetric" style={{ alignItems: 'start' }}>
       {/* LEFT: Cash Reconciliation + Checklist + Handover Batches */}
-      <div className="col-stack" style={{ gap: 16 }}>
-        <div className="card col-stack" style={{ gap: 14 }}>
+      <div className="col-stack" style={{ gap: 18 }}>
+        <div className="card col-stack" style={{ gap: 16 }}>
           <div className="card-header" style={{ marginBottom: 0 }}>
-            <div>
-              <h3 className="card-title">
-                <Wallet size={16} color="var(--brand)" /> Đối soát tiền ca &amp; Nộp thu ngân
-              </h3>
-              <div className="card-subtitle">Tự động tách tiền mặt trong túi, CK cá nhân và nợ khách</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+              <span className="icon-badge emerald">
+                <Wallet size={17} />
+              </span>
+              <div>
+                <h3 className="card-title">Đối soát tiền ca &amp; Nộp thu ngân</h3>
+                <div className="card-subtitle">Tự động tách tiền mặt trong túi, CK cá nhân và nợ khách</div>
+              </div>
             </div>
             <button
               className="btn btn-primary"
@@ -76,34 +79,34 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({ onOpenHandover, on
             </button>
           </div>
 
-          <div className="grid-2" style={{ gap: 10 }}>
-            <div className="kpi-card" style={{ padding: 13 }}>
-              <div className="field-hint">Tổng phải nộp siêu thị</div>
-              <div className="mono" style={{ fontSize: 22, fontWeight: 800, color: 'var(--brand)' }}>
+          <div className="grid-2" style={{ gap: 11 }}>
+            <div className="kpi-card tone-emerald" style={{ padding: 14 }}>
+              <div className="kpi-label">Tổng phải nộp siêu thị</div>
+              <div className="mono" style={{ fontSize: 23, fontWeight: 800, color: 'var(--brand)' }}>
                 {formatVND(reconciliation.totalPendingToShop)}
               </div>
               <div className="field-hint">{reconciliation.pendingOrderCount} đơn đang chờ nộp</div>
             </div>
 
-            <div className="kpi-card" style={{ padding: 13 }}>
-              <div className="field-hint">Tiền mặt bắt buộc phải có trong túi</div>
-              <div className="mono" style={{ fontSize: 22, fontWeight: 800 }}>
+            <div className="kpi-card tone-blue" style={{ padding: 14 }}>
+              <div className="kpi-label">Tiền mặt bắt buộc trong túi</div>
+              <div className="mono" style={{ fontSize: 23, fontWeight: 800, color: 'var(--blue)' }}>
                 {formatVND(reconciliation.cashInPocketExpected)}
               </div>
               <div className="field-hint">{reconciliation.cashInPocketOrderCount} đơn tiền mặt đã thu</div>
             </div>
 
-            <div className="kpi-card" style={{ padding: 13 }}>
-              <div className="field-hint">Tiền đang nằm ở TK ngân hàng cá nhân</div>
-              <div className="mono" style={{ fontSize: 18, fontWeight: 800, color: 'var(--indigo)' }}>
+            <div className="kpi-card tone-cobalt" style={{ padding: 14 }}>
+              <div className="kpi-label">Đang ở TK ngân hàng cá nhân</div>
+              <div className="mono" style={{ fontSize: 19, fontWeight: 800, color: 'var(--indigo)' }}>
                 {formatVND(reconciliation.personalBankExpected)}
               </div>
               <div className="field-hint">{reconciliation.personalBankOrderCount} đơn CK cá nhân</div>
             </div>
 
-            <div className="kpi-card" style={{ padding: 13 }}>
-              <div className="field-hint">Khách nợ trong các đơn chờ nộp</div>
-              <div className="mono" style={{ fontSize: 18, fontWeight: 800, color: 'var(--red)' }}>
+            <div className="kpi-card tone-red" style={{ padding: 14 }}>
+              <div className="kpi-label">Khách nợ trong đơn chờ nộp</div>
+              <div className="mono" style={{ fontSize: 19, fontWeight: 800, color: 'var(--red)' }}>
                 {formatVND(reconciliation.unpaidInsidePending)}
               </div>
               <div className="field-hint">{reconciliation.unpaidInsidePendingCount} đơn khách chưa thanh toán</div>
@@ -111,16 +114,21 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({ onOpenHandover, on
           </div>
 
           {reconciliation.advancedForHandedOverDebts > 0 && (
-            <div className="badge amber" style={{ padding: '9px 12px', borderRadius: 10, whiteSpace: 'normal' }}>
-              <AlertTriangle size={14} /> Bạn đang ứng túi nộp trước cho {reconciliation.advancedDebtsCount} đơn khách nợ:{' '}
+            <div className="badge amber" style={{ padding: '10px 14px', borderRadius: 12, whiteSpace: 'normal' }}>
+              <AlertTriangle size={15} /> Bạn đang ứng túi nộp trước cho {reconciliation.advancedDebtsCount} đơn khách nợ:{' '}
               <strong className="mono">{formatVND(reconciliation.advancedForHandedOverDebts)}</strong>
             </div>
           )}
         </div>
 
         {/* Shift Closing Checklist */}
-        <div className="card col-stack" style={{ gap: 10 }}>
-          <h3 className="card-title">Checklist chốt ca cuối ngày</h3>
+        <div className="card col-stack" style={{ gap: 11 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 2 }}>
+            <span className="icon-badge sm blue">
+              <CheckCircle2 size={15} />
+            </span>
+            <h3 className="card-title">Checklist chốt ca cuối ngày</h3>
+          </div>
 
           {[
             {
@@ -153,24 +161,14 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({ onOpenHandover, on
                 : 'Chưa cấu hình đồng bộ Cloud (đang dùng cục bộ trên máy)',
             },
           ].map((item, idx) => (
-            <div
-              key={idx}
-              className="row-stack"
-              style={{
-                justifyContent: 'space-between',
-                padding: '9px 12px',
-                borderRadius: 10,
-                background: 'var(--bg)',
-                border: '1px solid var(--border)',
-              }}
-            >
+            <div key={idx} className="interactive-row">
               <div className="row-stack">
                 {item.ok ? (
-                  <CheckCircle2 size={16} color="var(--brand)" />
+                  <CheckCircle2 size={17} color="var(--brand)" />
                 ) : (
-                  <AlertTriangle size={16} color="var(--amber)" />
+                  <AlertTriangle size={17} color="var(--amber)" />
                 )}
-                <span style={{ fontSize: 13.5 }}>{item.label}</span>
+                <span style={{ fontSize: 13.5, fontWeight: item.ok ? 600 : 700 }}>{item.label}</span>
               </div>
               {idx === 3 && settings.supabaseUrl && pendingSyncCount > 0 && (
                 <button className="btn btn-sm btn-primary" disabled={isSyncing} onClick={() => void syncTwoWay()}>
@@ -182,36 +180,31 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({ onOpenHandover, on
         </div>
 
         {/* Handover Batch History */}
-        <div className="card col-stack" style={{ gap: 10 }}>
-          <h3 className="card-title">Lịch sử đợt nộp tiền ({db.handoverBatches.length})</h3>
+        <div className="card col-stack" style={{ gap: 11 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 2 }}>
+            <span className="icon-badge sm teal">
+              <Wallet size={15} />
+            </span>
+            <h3 className="card-title">Lịch sử đợt nộp tiền ({db.handoverBatches.length})</h3>
+          </div>
           {db.handoverBatches.length === 0 ? (
             <div className="field-hint">Chưa có đợt bàn giao tiền nào được ghi nhận.</div>
           ) : (
             <div className="col-stack" style={{ gap: 8 }}>
               {db.handoverBatches.slice(0, 15).map((b) => (
-                <div
-                  key={b.id}
-                  className="row-stack"
-                  style={{
-                    justifyContent: 'space-between',
-                    padding: '10px 12px',
-                    borderRadius: 10,
-                    border: '1px solid var(--border)',
-                    background: 'var(--bg)',
-                  }}
-                >
+                <div key={b.id} className="interactive-row">
                   <div>
                     <div className="row-stack">
                       <strong>{b.cashierName}</strong>
                       <span className="badge emerald">{b.orderCount} đơn</span>
                     </div>
-                    <div className="field-hint">
+                    <div className="field-hint" style={{ marginTop: 2 }}>
                       {shortDateTimeVN(b.handoverTime)}
                       {b.note ? ` · ${b.note}` : ''}
                     </div>
                   </div>
                   <div className="row-stack">
-                    <span className="mono" style={{ fontWeight: 800, color: 'var(--brand)' }}>
+                    <span className="mono" style={{ fontWeight: 800, fontSize: 14.5, color: 'var(--brand)' }}>
                       {formatVND(b.totalAmount)}
                     </span>
                     <button
@@ -234,16 +227,19 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({ onOpenHandover, on
       </div>
 
       {/* RIGHT: 9-Note VND Cash Denomination Counter */}
-      <div className="card col-stack" style={{ gap: 14 }}>
+      <div className="card col-stack" style={{ gap: 15 }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
-          <div>
-            <h3 className="card-title">
-              <Banknote size={16} color="var(--brand)" /> Máy đếm tiền mặt 9 mệnh giá
-            </h3>
-            <div className="card-subtitle">Nhập số tờ thực tế đang cầm để đối chiếu ngay lập tức</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+            <span className="icon-badge amber">
+              <Banknote size={17} />
+            </span>
+            <div>
+              <h3 className="card-title">Máy đếm tiền mặt 9 mệnh giá</h3>
+              <div className="card-subtitle">Nhập số tờ thực tế đang cầm để đối chiếu ngay lập tức</div>
+            </div>
           </div>
           <div className="row-stack">
-            <button className="btn btn-sm" onClick={() => onOpenChangeCalc(0, 'Máy tính tiền thối nhanh')}>
+            <button className="btn btn-sm btn-blue" onClick={() => onOpenChangeCalc(0, 'Máy tính tiền thối nhanh')}>
               <Calculator size={13} /> Thối tiền
             </button>
             <button className="btn btn-sm" onClick={resetCashCounter}>
@@ -253,40 +249,23 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({ onOpenHandover, on
         </div>
 
         {/* Live Result Banner */}
-        <div
-          className="card"
-          style={{
-            padding: 15,
-            background:
-              deltaTone === 'emerald'
-                ? 'var(--brand-soft)'
-                : deltaTone === 'blue'
-                  ? 'var(--blue-soft)'
-                  : 'var(--red-soft)',
-            borderColor:
-              deltaTone === 'emerald'
-                ? 'var(--brand-border)'
-                : deltaTone === 'blue'
-                  ? 'var(--blue-border)'
-                  : 'var(--red-border)',
-          }}
-        >
+        <div className={`reconcile-banner ${deltaTone}`}>
           <div className="row-stack" style={{ justifyContent: 'space-between' }}>
             <span className={`badge ${deltaTone}`}>{deltaLabel}</span>
-            <span className="field-hint">
-              Cần có: <strong className="mono">{formatVND(expectedCashInPocket)}</strong>
+            <span className="field-hint" style={{ fontWeight: 600 }}>
+              Cần có: <strong className="mono" style={{ color: 'var(--text)' }}>{formatVND(expectedCashInPocket)}</strong>
             </span>
           </div>
-          <div className="grid-2" style={{ marginTop: 10, gap: 10 }}>
+          <div className="grid-2" style={{ marginTop: 12, gap: 10 }}>
             <div>
               <div className="field-hint">Tổng tiền mặt đếm được</div>
-              <div className="mono" style={{ fontSize: 20, fontWeight: 800 }}>
+              <div className="mono" style={{ fontSize: 22, fontWeight: 800 }}>
                 {formatVND(physicalTotal)}
               </div>
             </div>
             <div>
-              <div className="field-hint">Tiền hàng thực thu (đã trừ quỹ thối)</div>
-              <div className="mono" style={{ fontSize: 20, fontWeight: 800 }}>
+              <div className="field-hint">Tiền hàng thực thu (trừ quỹ thối)</div>
+              <div className="mono" style={{ fontSize: 22, fontWeight: 800, color: 'var(--brand)' }}>
                 {formatVND(netCashAfterFund)}
               </div>
             </div>
@@ -306,11 +285,11 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({ onOpenHandover, on
           />
         </div>
 
-        <div className="col-stack" style={{ gap: 7 }}>
+        <div className="col-stack" style={{ gap: 8 }}>
           {VND_BANKNOTES.map((note) => {
             const count = cashCounter.counts[note.value] || 0
             return (
-              <div key={note.value} className="cash-note-row">
+              <div key={note.value} className={`cash-note-row ${count > 0 ? 'has-count' : ''}`}>
                 <div className="banknote-tag" style={{ background: note.color }}>
                   {note.label}
                 </div>
@@ -333,7 +312,15 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({ onOpenHandover, on
                     <Plus size={13} />
                   </button>
                 </div>
-                <div className="mono" style={{ textAlign: 'right', fontWeight: 700, fontSize: 13.5 }}>
+                <div
+                  className="mono"
+                  style={{
+                    textAlign: 'right',
+                    fontWeight: 800,
+                    fontSize: 14,
+                    color: count > 0 ? 'var(--brand)' : 'var(--text-muted)',
+                  }}
+                >
                   {formatVND(count * note.value)}
                 </div>
               </div>

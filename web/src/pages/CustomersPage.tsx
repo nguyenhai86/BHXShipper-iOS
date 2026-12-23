@@ -35,6 +35,32 @@ interface CustomersPageProps {
   onOpenZalo: (ctx: ZaloModalContext) => void
 }
 
+const AVATAR_GRADIENTS = [
+  'linear-gradient(135deg, #10b981, #059669)',
+  'linear-gradient(135deg, #0ea5e9, #0284c7)',
+  'linear-gradient(135deg, #14b8a6, #0d9488)',
+  'linear-gradient(135deg, #f59e0b, #d97706)',
+  'linear-gradient(135deg, #fb923c, #ea580c)',
+  'linear-gradient(135deg, #3b82f6, #1d4ed8)',
+]
+
+function customerAvatarStyle(name: string): { initials: string; background: string } {
+  const cleaned = (name || 'KH')
+    .replace(/^(A\/C|Anh|Chị|Chi|Cô|Co|Chú|Chu|Bác|Bac|Ông|Ong|Bà|Ba|Em)\s+/i, '')
+    .trim()
+  const parts = cleaned.split(/\s+/).filter(Boolean)
+  const initials =
+    parts.length >= 2
+      ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+      : cleaned.slice(0, 2).toUpperCase() || 'KH'
+  let hash = 0
+  for (let i = 0; i < (name || '').length; i++) {
+    hash = (hash * 31 + (name || '').charCodeAt(i)) | 0
+  }
+  const background = AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length]
+  return { initials, background }
+}
+
 export const CustomersPage: React.FC<CustomersPageProps> = ({
   selectedCustomerId,
   onSelectCustomerId,
@@ -137,19 +163,21 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
     notify('Đã thêm món khách quan tâm vào danh sách chào hàng.', 'success')
   }
 
+  const activeAvatar = activeCustomer ? customerAvatarStyle(activeCustomer.name) : null
+
   return (
     <div className="grid-crm">
       {/* Left Master List */}
-      <div className="card" style={{ padding: 14 }}>
-        <div className="row-stack" style={{ marginBottom: 10 }}>
+      <div className="card" style={{ padding: 16 }}>
+        <div className="row-stack" style={{ marginBottom: 11 }}>
           <div style={{ position: 'relative', flex: 1 }}>
             <Search
               size={14}
-              style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }}
+              style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }}
             />
             <input
               className="input"
-              style={{ paddingLeft: 32 }}
+              style={{ paddingLeft: 34 }}
               placeholder="Tìm tên, SĐT, địa chỉ, thẻ..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -175,7 +203,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
           ))}
         </div>
 
-        <div className="col-stack" style={{ gap: 6, maxHeight: 'calc(100vh - 250px)', overflowY: 'auto' }}>
+        <div className="col-stack" style={{ gap: 7, maxHeight: 'calc(100vh - 255px)', overflowY: 'auto', paddingRight: 2 }}>
           {filtered.length === 0 ? (
             <div className="empty-state" style={{ padding: '24px 10px' }}>
               <div>Chưa có khách hàng nào.</div>
@@ -185,38 +213,60 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
               const sev = severityMeta(c.severity)
               const stat = customerStats.get(c.id) || { orderCount: 0, spent: 0, debt: 0 }
               const isSelected = activeCustomer?.id === c.id
+              const av = customerAvatarStyle(c.name)
               return (
                 <button
                   key={c.id}
                   onClick={() => onSelectCustomerId(c.id)}
+                  className="interactive-row"
                   style={{
                     textAlign: 'left',
-                    padding: '11px 12px',
-                    borderRadius: 11,
-                    border: `1px solid ${isSelected ? 'var(--brand)' : 'var(--border)'}`,
-                    background: isSelected ? 'var(--brand-soft)' : 'var(--bg)',
+                    width: '100%',
+                    padding: '10px 12px',
+                    flexWrap: 'nowrap',
+                    alignItems: 'center',
+                    borderColor: isSelected ? 'var(--brand-bright)' : undefined,
+                    background: isSelected
+                      ? 'linear-gradient(120deg, var(--brand-soft), color-mix(in srgb, var(--blue-soft) 35%, var(--surface)))'
+                      : undefined,
                     cursor: 'pointer',
                   }}
                 >
-                  <div className="row-stack" style={{ justifyContent: 'space-between' }}>
-                    <strong style={{ fontSize: 13.5 }}>{c.name}</strong>
-                    <div className="row-stack" style={{ gap: 4 }}>
-                      {stat.debt > 0 && <span className="badge red">Nợ {formatVND(stat.debt)}</span>}
-                      {c.severity !== 'neutral' && <span className={`badge ${sev.tone}`}>{sev.shortLabel}</span>}
-                    </div>
+                  <div className="customer-avatar" style={{ background: av.background }}>
+                    {av.initials}
                   </div>
-                  <div className="row-stack" style={{ justifyContent: 'space-between', marginTop: 3 }}>
-                    <span className="mono field-hint">{c.phone || 'Chưa có SĐT'}</span>
-                    <span className="field-hint">{stat.orderCount} đơn</span>
-                  </div>
-                  {c.address && (
-                    <div
-                      className="field-hint"
-                      style={{ marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                    >
-                      {c.address}
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="row-stack" style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}>
+                      <strong
+                        style={{
+                          fontSize: 13.5,
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {c.name}
+                      </strong>
+                      <div className="row-stack" style={{ gap: 4, flexShrink: 0 }}>
+                        {stat.debt > 0 && <span className="badge red">Nợ {formatVND(stat.debt)}</span>}
+                        {c.severity !== 'neutral' && <span className={`badge ${sev.tone}`}>{sev.shortLabel}</span>}
+                      </div>
                     </div>
-                  )}
+                    <div className="row-stack" style={{ justifyContent: 'space-between', marginTop: 3 }}>
+                      <span className="mono field-hint">{c.phone || 'Chưa có SĐT'}</span>
+                      <span className="badge neutral" style={{ padding: '1px 7px', fontSize: 11 }}>
+                        {stat.orderCount} đơn
+                      </span>
+                    </div>
+                    {c.address && (
+                      <div
+                        className="field-hint"
+                        style={{ marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                      >
+                        {c.address}
+                      </div>
+                    )}
+                  </div>
                 </button>
               )
             })
@@ -233,24 +283,35 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
         ) : (
           <div className="col-stack" style={{ gap: 16 }}>
             <div className="row-stack" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-              <div>
-                <div className="row-stack">
-                  <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>{activeCustomer.name}</h2>
-                  <span className={`badge ${severityMeta(activeCustomer.severity).tone}`}>
-                    {severityMeta(activeCustomer.severity).label}
-                  </span>
-                </div>
-                <div className="row-stack" style={{ marginTop: 4, color: 'var(--text-secondary)', fontSize: 13 }}>
-                  <Phone size={13} />
-                  <span className="mono">{activeCustomer.phone || 'Chưa có SĐT'}</span>
-                  {activeCustomer.zaloName && <span>· Zalo: {activeCustomer.zaloName}</span>}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                {activeAvatar && (
+                  <div className="customer-avatar lg" style={{ background: activeAvatar.background }}>
+                    {activeAvatar.initials}
+                  </div>
+                )}
+                <div>
+                  <div className="row-stack">
+                    <h2 style={{ margin: 0, fontSize: 21, fontWeight: 800, letterSpacing: '-0.02em' }}>
+                      {activeCustomer.name}
+                    </h2>
+                    <span className={`badge ${severityMeta(activeCustomer.severity).tone}`}>
+                      {severityMeta(activeCustomer.severity).label}
+                    </span>
+                  </div>
+                  <div className="row-stack" style={{ marginTop: 4, color: 'var(--text-secondary)', fontSize: 13 }}>
+                    <Phone size={13} color="var(--brand)" />
+                    <span className="mono" style={{ fontWeight: 700 }}>
+                      {activeCustomer.phone || 'Chưa có SĐT'}
+                    </span>
+                    {activeCustomer.zaloName && <span>· Zalo: {activeCustomer.zaloName}</span>}
+                  </div>
                 </div>
               </div>
 
               <div className="row-stack">
                 {!activeCustomer.hasNoZalo && (
                   <button
-                    className="btn btn-sm btn-primary"
+                    className="btn btn-sm btn-blue"
                     onClick={() =>
                       onOpenZalo({
                         customerName: activeCustomer.name,

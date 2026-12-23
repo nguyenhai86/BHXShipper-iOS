@@ -227,7 +227,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
               <input
                 className="input"
                 style={{ paddingLeft: 34 }}
-                placeholder="Tìm mã OV, ĐGH, tên khách, SĐT, địa chỉ, món hàng..."
+                placeholder="Tìm mã OV, tên khách, SĐT, địa chỉ..."
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -291,7 +291,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
           </div>
         </div>
 
-        <div className="row-stack" style={{ justifyContent: 'space-between' }}>
+        <div className="row-stack" style={{ justifyContent: 'space-between', gap: 12 }}>
           <div className="row-stack">
             {(
               [
@@ -306,25 +306,23 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
                 {label}
               </button>
             ))}
-            <button className={`chip ${onlyUnpaid ? 'active' : ''}`} onClick={() => setOnlyUnpaid((v) => !v)}>
+            <button
+              className={`chip danger-chip ${onlyUnpaid ? 'active' : ''}`}
+              onClick={() => setOnlyUnpaid((v) => !v)}
+            >
               Chỉ đơn khách nợ
             </button>
           </div>
 
-          <div className="row-stack" style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-            <span>
-              <strong>{filteredSummary.count}</strong> đơn
+          <div className="row-stack" style={{ gap: 7 }}>
+            <span className="stat-pill blue">
+              <strong className="mono">{filteredSummary.count}</strong> đơn
             </span>
-            <span>·</span>
-            <span>
-              Tổng thu: <strong className="mono">{formatVND(filteredSummary.collect)}</strong>
+            <span className="stat-pill emerald">
+              Thu: <strong className="mono">{formatVND(filteredSummary.collect)}</strong>
             </span>
-            <span>·</span>
-            <span>
-              Chờ nộp:{' '}
-              <strong className="mono" style={{ color: 'var(--amber)' }}>
-                {formatVND(filteredSummary.pending)}
-              </strong>
+            <span className="stat-pill amber">
+              Chờ nộp: <strong className="mono">{formatVND(filteredSummary.pending)}</strong>
             </span>
           </div>
         </div>
@@ -486,7 +484,18 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
                         )}
                       </td>
                       <td className="num-col">
-                        <div style={{ color: o.collectAmount > 0 ? 'var(--text)' : 'var(--text-muted)' }}>
+                        <div
+                          style={{
+                            color:
+                              o.collectAmount <= 0
+                                ? 'var(--text-muted)'
+                                : !o.customerPaid && o.status !== 'HUY_HOAN'
+                                  ? 'var(--red)'
+                                  : o.status === 'CHO_NOP_TIEN'
+                                    ? 'var(--amber)'
+                                    : 'var(--brand)',
+                          }}
+                        >
                           {formatVND(o.collectAmount)}
                         </div>
                         {o.totalAmount !== o.collectAmount && (

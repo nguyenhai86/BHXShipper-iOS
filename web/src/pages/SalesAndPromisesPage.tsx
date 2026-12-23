@@ -125,13 +125,16 @@ export const SalesAndPromisesPage: React.FC<SalesAndPromisesPageProps> = ({ onOp
       {/* LEFT: PROMISES */}
       <div className="card col-stack" style={{ gap: 14 }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
-          <div>
-            <h3 className="card-title">
-              <CalendarClock size={16} color="var(--amber)" /> Hẹn có hàng &amp; Nợ hàng
-            </h3>
-            <div className="card-subtitle">
-              Đang mở: {db.customerPromises.filter((p) => !p.isCompleted).length} · Đã xong:{' '}
-              {db.customerPromises.filter((p) => p.isCompleted).length}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+            <span className="icon-badge orange">
+              <CalendarClock size={17} />
+            </span>
+            <div>
+              <h3 className="card-title">Hẹn có hàng &amp; Nợ hàng</h3>
+              <div className="card-subtitle">
+                Đang mở: <strong>{db.customerPromises.filter((p) => !p.isCompleted).length}</strong> · Đã xong:{' '}
+                <strong>{db.customerPromises.filter((p) => p.isCompleted).length}</strong>
+              </div>
             </div>
           </div>
           <div className="row-stack">
@@ -276,12 +279,15 @@ export const SalesAndPromisesPage: React.FC<SalesAndPromisesPageProps> = ({ onOp
       {/* RIGHT: SALES INTERESTS */}
       <div className="card col-stack" style={{ gap: 14 }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
-          <div>
-            <h3 className="card-title">
-              <Sparkles size={16} color="var(--brand)" /> Khách chào hàng tiềm năng
-            </h3>
-            <div className="card-subtitle">
-              Lọc theo món đang khuyến mãi / mới về để chào Zalo 1 chạm
+          <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+            <span className="icon-badge teal">
+              <Sparkles size={17} />
+            </span>
+            <div>
+              <h3 className="card-title">Khách chào hàng tiềm năng</h3>
+              <div className="card-subtitle">
+                Lọc theo món đang khuyến mãi / mới về để chào Zalo 1 chạm
+              </div>
             </div>
           </div>
         </div>
