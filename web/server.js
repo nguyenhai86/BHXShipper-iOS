@@ -25,7 +25,8 @@ const MIME_TYPES = {
 }
 
 const ALLOWED_SUPABASE_HOST = /^[a-z0-9][a-z0-9-]{1,62}\.supabase\.(co|in|red)$/i
-const MAX_PROXY_BODY_BYTES = 12 * 1024 * 1024 // 12 MB
+const ALLOWED_GEMINI_MODEL = /^[a-z0-9][a-z0-9._-]{1,64}$/i
+const MAX_PROXY_BODY_BYTES = 16 * 1024 * 1024 // 16 MB
 
 function readRequestBody(req, maxBytes) {
   return new Promise((resolve, reject) => {
@@ -118,6 +119,63 @@ async function handleSupabaseProxy(req, res) {
   }
 }
 
+async function handleGeminiProxy(req, res) {
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, x-goog-api-key, x-gemini-model',
+    })
+    res.end()
+    return
+  }
+
+  if (req.method !== 'POST') {
+    res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: { message: 'Method not allowed' } }))
+    return
+  }
+
+  const model = String(req.headers['x-gemini-model'] || '').trim()
+  const apiKey = String(req.headers['x-goog-api-key'] || '').trim()
+  if (!ALLOWED_GEMINI_MODEL.test(model) || !apiKey) {
+    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: { message: 'Thiếu model hoặc API key hợp lệ.' } }))
+    return
+  }
+
+  const targetUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 42_000)
+
+  try {
+    const body = await readRequestBody(req, MAX_PROXY_BODY_BYTES)
+    const upstream = await fetch(targetUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body,
+      signal: controller.signal,
+    })
+
+    const buf = Buffer.from(await upstream.arrayBuffer())
+    res.writeHead(upstream.status, {
+      'Content-Type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Proxy-Mode': 'cloud-run-sg',
+    })
+    res.end(buf)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: { message: `Máy chủ trung gian không gọi được Gemini: ${msg}` } }))
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 function sendFile(res, filePath, isHashedAsset) {
   const ext = path.extname(filePath).toLowerCase()
   const contentType = MIME_TYPES[ext] || 'application/octet-stream'
@@ -153,6 +211,11 @@ const server = http.createServer((req, res) => {
 
   if (reqUrl.pathname === '/api/supabase-proxy') {
     void handleSupabaseProxy(req, res)
+    return
+  }
+
+  if (reqUrl.pathname === '/api/gemini-proxy') {
+    void handleGeminiProxy(req, res)
     return
   }
 

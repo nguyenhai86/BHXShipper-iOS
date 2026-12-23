@@ -233,79 +233,119 @@ function extractJsonText(rawText: string): string {
   return trimmed
 }
 
+function canUseGeminiServerProxy(): boolean {
+  return typeof window !== 'undefined' && (window.location.protocol === 'https:' || window.location.protocol === 'http:')
+}
+
+async function fetchGeminiGenerate(
+  apiKey: string,
+  model: string,
+  payload: unknown,
+  timeoutMs = 38_000
+): Promise<Response> {
+  const cleanKey = apiKey.replace(/[\s"'`]+/g, '')
+  const body = JSON.stringify(payload)
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), Math.min(timeoutMs, 15_000))
+
+  try {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey,
+      },
+      signal: controller.signal,
+      body,
+    })
+    window.clearTimeout(timer)
+    return res
+  } catch (directErr) {
+    window.clearTimeout(timer)
+    if (!canUseGeminiServerProxy()) throw directErr
+    const proxyController = new AbortController()
+    const proxyTimer = window.setTimeout(() => proxyController.abort(), timeoutMs)
+    try {
+      return await fetch('/api/gemini-proxy', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cleanKey,
+          'x-gemini-model': model,
+        },
+        signal: proxyController.signal,
+        body,
+      })
+    } finally {
+      window.clearTimeout(proxyTimer)
+    }
+  }
+}
+
 async function callGeminiVisionOnce(
   apiKey: string,
   model: string,
   base64Jpeg: string,
   timeoutMs = 38_000
 ): Promise<GeminiImageAnalysisResult> {
-  const controller = new AbortController()
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent?key=${encodeURIComponent(apiKey.trim())}`
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: BHX_RECEIPT_PROMPT },
-              {
-                inlineData: {
-                  mimeType: 'image/jpeg',
-                  data: base64Jpeg,
-                },
+  const res = await fetchGeminiGenerate(
+    apiKey,
+    model,
+    {
+      contents: [
+        {
+          parts: [
+            { text: BHX_RECEIPT_PROMPT },
+            {
+              inlineData: {
+                mimeType: 'image/jpeg',
+                data: base64Jpeg,
               },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
+            },
+          ],
         },
-      }),
-    })
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+      },
+    },
+    timeoutMs
+  )
 
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`
-      try {
-        const errJson = await res.json()
-        msg = errJson?.error?.message || msg
-      } catch {
-        // ignore
-      }
-      const err = new Error(msg) as Error & { status?: number }
-      err.status = res.status
-      throw err
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`
+    try {
+      const errJson = await res.json()
+      msg = errJson?.error?.message || msg
+    } catch {
+      // ignore
     }
+    const err = new Error(msg) as Error & { status?: number }
+    err.status = res.status
+    throw err
+  }
 
-    const data = await res.json()
-    const candidateText: string =
-      data?.candidates?.[0]?.content?.parts
-        ?.map((p: { text?: string }) => p.text || '')
-        .join('\n') || ''
+  const data = await res.json()
+  const candidateText: string =
+    data?.candidates?.[0]?.content?.parts
+      ?.map((p: { text?: string }) => p.text || '')
+      .join('\n') || ''
 
-    if (!candidateText.trim()) {
-      throw new Error('Gemini trả về nội dung rỗng.')
-    }
+  if (!candidateText.trim()) {
+    throw new Error('Gemini trả về nội dung rỗng.')
+  }
 
-    const parsed = JSON.parse(extractJsonText(candidateText)) as {
-      source_type?: string
-      items?: Record<string, unknown>[]
-    }
+  const parsed = JSON.parse(extractJsonText(candidateText)) as {
+    source_type?: string
+    items?: Record<string, unknown>[]
+  }
 
-    const items = Array.isArray(parsed.items) ? parsed.items.map(sanitizeExtractedItem) : []
-    return {
-      source_type: parsed.source_type === 'app_screenshot' ? 'app_screenshot' : 'receipt_photo',
-      items,
-    }
-  } finally {
-    window.clearTimeout(timer)
+  const items = Array.isArray(parsed.items) ? parsed.items.map(sanitizeExtractedItem) : []
+  return {
+    source_type: parsed.source_type === 'app_screenshot' ? 'app_screenshot' : 'receipt_photo',
+    items,
   }
 }
 
@@ -354,17 +394,15 @@ export async function testGeminiKey(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'm
   if (!key) return { ok: false, message: 'Chưa nhập API Key.' }
 
   try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent?key=${encodeURIComponent(key)}`
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const res = await fetchGeminiGenerate(
+      key,
+      model,
+      {
         contents: [{ parts: [{ text: 'Trả lời đúng 1 chữ: OK' }] }],
         generationConfig: { maxOutputTokens: 16 },
-      }),
-    })
+      },
+      20_000
+    )
     if (!res.ok) {
       const errJson = await res.json().catch(() => null)
       return { ok: false, message: errJson?.error?.message || `HTTP ${res.status}` }

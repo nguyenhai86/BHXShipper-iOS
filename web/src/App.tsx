@@ -5,8 +5,8 @@ import {
   ClipboardList,
   Cloud,
   LayoutDashboard,
+  Link2,
   Loader2,
-  LogIn,
   Menu,
   Moon,
   RefreshCw,
@@ -37,6 +37,8 @@ import {
   ZaloTemplateModal,
 } from './components/Modals'
 import type { ZaloModalContext } from './components/Modals'
+import { buildMagicSetupLink } from './utils/configTransfer'
+import { copyTextReliable } from './components/CopyOVButton'
 
 type TabKey = 'dashboard' | 'orders' | 'scan' | 'customers' | 'sales' | 'reconcile' | 'settings'
 
@@ -47,7 +49,7 @@ const PAGE_TITLES: Record<TabKey, string> = {
   customers: 'Danh bạ khách hàng (CRM)',
   sales: 'Hẹn hàng & Khách chào hàng',
   reconcile: 'Đối soát ca & Đếm tiền mặt',
-  settings: 'Cài đặt, Bảo mật & Đồng bộ',
+  settings: 'Cài đặt & Đồng bộ',
 }
 
 function formatTodayVN(): string {
@@ -66,12 +68,10 @@ const AppShell: React.FC = () => {
     toasts,
     isSyncing,
     pendingSyncCount,
-    authUser,
-    hasCloudConfig,
-    signInGoogle,
     dismissToast,
     toggleTheme,
     syncTwoWay,
+    notify,
   } = useShipperStore()
 
   const [activeTab, setActiveTab] = useState<TabKey>('dashboard')
@@ -115,6 +115,17 @@ const AppShell: React.FC = () => {
     setActiveTab(tab as TabKey)
     setSettingsFocus(null)
     setMobileMenuOpen(false)
+  }
+
+  const handleCopyQuickLink = async () => {
+    const link = await buildMagicSetupLink(settings)
+    const ok = await copyTextReliable(link)
+    notify(
+      ok
+        ? 'Đã copy Link Riêng 1 chạm! Gửi vào "Cloud của tôi" trên Zalo — sang máy nào bấm mở là có sẵn Key, không cần đăng nhập.'
+        : 'Không thể tự sao chép link.',
+      ok ? 'success' : 'warning'
+    )
   }
 
   return (
@@ -262,36 +273,26 @@ const AppShell: React.FC = () => {
               <span className="kbd">Ctrl K</span>
             </button>
 
-            {authUser ? (
-              <button
-                className="btn btn-sm"
-                onClick={() => navigateTo('settings')}
-                title={`Đã đăng nhập ${authUser.email || ''}`}
-              >
-                <span className={`sync-dot ${hasCloudConfig ? 'online' : 'pending'}`} />
-                <span>{authUser.displayName?.split(' ')[0] || 'Google'}</span>
-              </button>
-            ) : (
-              <button
-                className="btn btn-sm btn-primary"
-                onClick={() => void signInGoogle()}
-                title="Đăng nhập Google để tự động nạp Key trên mọi máy"
-              >
-                <LogIn size={13} />
-                <span>Đăng nhập Google</span>
-              </button>
-            )}
-
             {hasSupabase && (
-              <button
-                className="btn btn-sm"
-                disabled={isSyncing}
-                onClick={() => void syncTwoWay()}
-                title="Đồng bộ 2 chiều với Supabase"
-              >
-                {isSyncing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-                <span style={{ display: 'inline' }}>Sync</span>
-              </button>
+              <>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => void handleCopyQuickLink()}
+                  title="Copy Link Riêng mở trên mọi máy không cần đăng nhập hay nhập lại Key"
+                >
+                  <Link2 size={14} />
+                  <span>Link 1 chạm</span>
+                </button>
+                <button
+                  className="btn btn-sm btn-primary"
+                  disabled={isSyncing}
+                  onClick={() => void syncTwoWay()}
+                  title="Đồng bộ 2 chiều với Supabase"
+                >
+                  {isSyncing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                  <span>Sync</span>
+                </button>
+              </>
             )}
 
             <button className="btn btn-icon" onClick={toggleTheme} title="Đổi giao diện Sáng/Tối">
