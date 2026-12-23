@@ -19,8 +19,8 @@ import {
   X,
 } from 'lucide-react'
 import { ShipperStoreProvider, useShipperStore } from './store/useShipperStore'
-import type { Customer } from './types/models'
-import { isCustomerOwing, needsCashHandover } from './types/models'
+import type { Customer } from './domain'
+import { isCustomerOwing, needsCashHandover } from './domain'
 import { DashboardPage } from './pages/DashboardPage'
 import { OrdersPage } from './pages/OrdersPage'
 import { ScanAIPage } from './pages/ScanAIPage'
@@ -35,10 +35,10 @@ import {
   OrderDetailDrawer,
   QuickSearchModal,
   ZaloTemplateModal,
-} from './components/Modals'
-import type { ZaloModalContext } from './components/Modals'
+} from './components/modals'
+import type { ZaloModalContext } from './components/modals'
 import { buildMagicSetupLink } from './utils/configTransfer'
-import { copyTextReliable } from './components/CopyOVButton'
+import { copyTextReliable } from './components/common/CopyOVButton'
 
 type TabKey = 'dashboard' | 'orders' | 'scan' | 'customers' | 'sales' | 'reconcile' | 'settings'
 

@@ -7,6 +7,12 @@ const isSingleFile = process.env.SINGLEFILE === '1'
 export default defineConfig({
   base: './',
   plugins: isSingleFile ? [react(), viteSingleFile()] : [react()],
+  server: {
+    fs: {
+      // Allow importing shared SQL schema from ../supabase/schema.sql
+      allow: ['..'],
+    },
+  },
   build: {
     outDir: isSingleFile ? 'dist-standalone' : 'dist',
     emptyOutDir: true,

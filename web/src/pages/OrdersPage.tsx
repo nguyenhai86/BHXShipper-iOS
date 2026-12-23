@@ -12,9 +12,9 @@ import {
   X,
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
-import { CopyOVButton, copyTextReliable } from '../components/CopyOVButton'
-import type { Order, OrderStatus, OrderType, PaymentMethod } from '../types/models'
-import { isCustomerOwing, needsCashHandover } from '../types/models'
+import { CopyOVButton, copyTextReliable } from '../components/common/CopyOVButton'
+import type { Order, OrderStatus, OrderType, PaymentMethod } from '../domain'
+import { isCustomerOwing, needsCashHandover } from '../domain'
 import {
   buildGoogleMapsURL,
   buildMultiStopGoogleMapsURL,
@@ -28,7 +28,7 @@ import {
   statusMeta,
   vietnameseNormalized,
 } from '../utils/format'
-import type { ZaloModalContext } from '../components/Modals'
+import type { ZaloModalContext } from '../components/modals'
 
 interface OrdersPageProps {
   onOpenOrder: (orderId: string) => void

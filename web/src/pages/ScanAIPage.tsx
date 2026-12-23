@@ -12,7 +12,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
-import type { OrderType, PaymentMethod } from '../types/models'
+import type { OrderType, PaymentMethod } from '../domain'
 import {
   analyzeReceiptWithGemini,
   compressImageToJpegBase64,

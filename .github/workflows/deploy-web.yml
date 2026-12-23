@@ -5,6 +5,7 @@ on:
     branches: [ main, master ]
     paths:
       - 'web/**'
+      - 'supabase/**'
       - '.github/workflows/deploy-web.yml'
   workflow_dispatch:
 
@@ -28,6 +29,13 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Lint & Syntax Check Cloudflare Functions
+        run: |
+          npm run lint
+          node --check functions/api/cloud-config.js
+          node --check functions/api/supabase-proxy.js
+          node --check functions/api/gemini-proxy.js
 
       - name: Build Web Bundle (dist/)
         run: npm run build

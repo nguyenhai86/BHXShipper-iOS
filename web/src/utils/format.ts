@@ -5,11 +5,11 @@ import type {
   CustomerSeverity,
   ZaloQuickTemplate,
   ZaloTemplateCategory,
-} from '../types/models'
+} from '../domain'
 import {
   ZALO_FORMULA_TOKENS,
   VND_BANKNOTES,
-} from '../types/models'
+} from '../domain'
 
 export function vietnameseNormalized(input: string): string {
   return (input || '')

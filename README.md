@@ -1,61 +1,78 @@
-# BHX Shipper — App Native iOS Quản Lý Giao Hàng Bách Hóa Xanh
+# BHX Shipper V6.0 — Hệ sinh thái Quản Lý Giao Hàng (iPhone + Web Laptop)
 
-Ứng dụng **Native iOS (SwiftUI, iOS 16+)** thiết kế riêng cho nhân viên giao hàng Bách Hóa Xanh, cài trực tiếp lên iPhone qua **SideStore**, hoạt động **Local-First siêu nhanh** (SQLite3 + lưu ảnh trên máy) và đồng bộ chạy ngầm lên **Supabase** khi rảnh (Wi-Fi) hoặc vào ban khuya.
+Hệ thống quản lý giao hàng **Local-First + Đồng bộ 2 chiều Supabase** thiết kế riêng cho shipper Bách Hóa Xanh, gồm 2 ứng dụng đồng bộ trực tiếp với nhau:
 
----
-
-## Các tính năng chính (Bản v3.2)
-
-1. **Chụp 1 ảnh nhiều hóa đơn → Tự tách, cắt & xoay thẳng từng hóa đơn**:
-   - Hỗ trợ chụp 2–4 hóa đơn giấy BHX cùng lúc (kể cả bill bị xoay ngang 90°).
-   - Chuẩn hóa **Số CT luôn bắt đầu bằng `OV...`**, phân biệt chính xác **Đơn giao hàng** (có dòng `phí giao hàng`, kể cả `quà tặng: phí giao hàng = 0`) vs **Đơn nhận tại siêu thị** (không có dòng `phí giao hàng` → tự động **Lưu vết**).
-   - Tách rõ **`Tổng tiền đơn`** và **`Tiền thu khách hàng`** (hỗ trợ cả tiền mặt làm tròn, đơn trừ điểm/thanh toán 1 phần, và đơn **Chuyển khoản** thu 0đ).
-2. **Tự động so sánh & ghép thông tin 2 chiều với Ảnh chụp màn hình App giao hàng BHX**:
-   - Chọn ảnh chụp màn hình App BHX (`Giao hàng` / `Quản lý đơn hàng`) → tự tách `Mã OV` dạng `OV..._SOOL_<Mã ĐGH>`, đọc đủ SĐT 10 số, **Người nhận riêng** (nếu đặt hộ), địa chỉ, mốc giao (tự bỏ qua trường bị che bởi icon mắt gạch chéo).
-   - Tự so sánh & gộp vào hóa đơn giấy theo **Số CT (`OV...`)**, **Mã ĐGH**, hoặc **4 số cuối SĐT (`***xxxx`)**.
-3. **Giao tiền cho thu ngân (Đơn lẻ & Nộp gộp nhiều đơn)**:
-   - Chọn 1 đơn hoặc tick nộp gộp nhiều đơn → tự cộng tổng `Tiền thu khách hàng` → chọn/nhập tên thu ngân → **tự động khóa Thời gian giao tiền = thời điểm cập nhật**.
-4. **Sổ tay Khách hàng (CRM Shipper)**:
-   - **AI tự động gán nhãn màu mức độ** khi nhập lưu ý (`Đỏ`: rủi ro cao/bùng hàng, `Cam`: khó tính/yêu cầu bỏ bọc, `Xanh`: khách tốt/quen) + tự bật banner cảnh báo khi quét đơn mới của khách.
-   - **Hình ảnh nhà khách hàng**: Chụp & lưu nhiều ảnh mặt tiền nhà/đầu hẻm ngay trong hồ sơ khách.
-   - **Tìm Zalo 1 chạm theo SĐT** (`zalo.me/<SĐT>` + tự copy SĐT dự phòng).
-   - **Tích hợp Google Maps**: Lưu cả địa chỉ chữ & **tọa độ GPS** (1 chạm lấy vị trí hiện tại, hoặc dán link Google Maps rút gọn `maps.app.goo.gl`).
-   - Xem toàn bộ lịch sử đơn hàng của từng khách.
-5. **Tìm kiếm nâng cao theo Ngày & Khung giờ + Lưu cục bộ trước, bật Supabase sau**:
-   - Lọc đơn theo khoảng ngày + khung giờ (Ca sáng/chiều/tối), tìm tiếng Việt không dấu.
-   - Chạy ngay không cần tài khoản Cloud; khi muốn đồng bộ Cloud chỉ cần dán `Supabase URL` & `Anon Key` trong tab **Cài đặt** (hỗ trợ chạy ngầm ban khuya qua `BGProcessingTask`).
+- **iPhone Native (`ios/`)**: SwiftUI (iOS 16+), SQLite3 cục bộ, cài qua SideStore, tự động build `.ipa` bằng GitHub Actions.
+- **Web Laptop (`web/`)**: React 19 + TypeScript + Vite, triển khai trên **Cloudflare Pages** kèm **Cloudflare KV** (mở máy nào cũng tự nạp sẵn Key & đồng bộ Supabase — không cần đăng nhập Google).
+- **Database Schema (`supabase/`)**: Nguồn chuẩn duy nhất (`schema.sql` và `reset_schema.sql`) cho 7 bảng + 3 Storage buckets dùng chung cho cả iPhone và Web.
 
 ---
 
-## Cách tạo file `BHXShipper.ipa` để cài qua SideStore (Không cần máy Mac!)
+## Cấu trúc thư mục chuẩn (Monorepo)
 
-Dự án đã tích hợp sẵn **GitHub Actions** tự biên dịch trên máy Mac miễn phí của GitHub:
-
-1. Tạo một repository mới trên [GitHub](https://github.com/new) (đặt chế độ **Public** để dùng macOS runner miễn phí không giới hạn phút).
-2. Đẩy toàn bộ thư mục `BHXShipper-iOS` này lên GitHub:
-   ```bash
-   cd BHXShipper-iOS
-   git init
-   git add .
-   git commit -m "Initial BHXShipper iOS app"
-   git branch -M main
-   git remote add origin https://github.com/<ten-tai-khoan>/BHXShipper-iOS.git
-   git push -u origin main
-   ```
-3. Vào tab **Actions** trên GitHub → đợi khoảng 2–3 phút cho workflow **`Build BHXShipper iOS IPA (SideStore)`** chạy xong (dấu tích xanh).
-4. Bấm vào lượt chạy thành công → tải mục **Artifacts → `BHXShipper-iOS-SideStore`** về iPhone → giải nén ra file **`BHXShipper.ipa`**.
-5. Mở **SideStore** trên iPhone → bấm dấu **`+`** → chọn `BHXShipper.ipa` để cài trực tiếp lên máy!
-
-*(Nếu bạn có máy Mac cài sẵn Xcode: chạy `brew install xcodegen && xcodegen generate`, sau đó mở `BHXShipper.xcodeproj` bằng Xcode để build trực tiếp).*
+```text
+BHXShipper-iOS/
+├── ios/                          # Ứng dụng Native iOS (SwiftUI + SQLite + XcodeGen)
+│   ├── project.yml               # Cấu hình XcodeGen sinh BHXShipper.xcodeproj
+│   └── BHXShipper/
+│       ├── App/                  # Entry point & điều hướng Tab chính
+│       ├── Core/                 # DesignSystem, Networking (4G/5G), Utils/Formatters
+│       ├── Domain/               # Entities (7 bảng), DeliveryRunModels, AppSettings
+│       ├── Data/                 # Local (SQLite + ảnh), Remote (Supabase), AI (Gemini/OCR), Integrations
+│       ├── State/                # AppStore chia nhỏ theo nghiệp vụ (Orders, Customers, Handover, ScanMerge, CRM, Analytics, Sync)
+│       ├── Features/             # Màn hình & Sheet gom theo từng phân hệ (Dashboard, Orders, Capture, Delivery, Customers, Sales, Settings)
+│       ├── Shared/               # Component dùng chung nhiều màn hình (Zalo/Tiền thối, ImagePicker, Zoom ảnh)
+│       └── Resources/            # Assets.xcassets & Info.plist
+│
+├── web/                          # Ứng dụng Web Laptop (React + Vite + Cloudflare Pages)
+│   ├── functions/api/            # Cloudflare Pages Functions (cloud-config KV, supabase-proxy, gemini-proxy)
+│   └── src/
+│       ├── domain/               # Types, Constants, Business Rules, Shift Reconciliation (đồng bộ 1-1 với ios/Domain)
+│       ├── services/             # cloudConfig (KV), supabaseSync, geminiService (đồng bộ 1-1 với ios/Data)
+│       ├── store/                # storage, sampleData, useShipperStore (đồng bộ 1-1 với ios/State)
+│       ├── components/           # common/ (CopyOVButton) & modals/ (6 modal/drawer tách riêng)
+│       ├── pages/                # 7 trang chức năng (đồng bộ 1-1 với ios/Features)
+│       ├── styles/               # CSS tách module (tokens, layout, components, features)
+│       └── utils/                # format, configTransfer (BHXCFG1/2), supabaseSchema (import trực tiếp từ supabase/schema.sql)
+│
+├── supabase/                     # Nguồn chuẩn duy nhất cho Database
+│   ├── schema.sql                # Tạo bảng an toàn (IF NOT EXISTS) — Web dùng trực tiếp
+│   └── reset_schema.sql          # Reset & khởi tạo lại sạch toàn bộ 7 bảng
+│
+└── .github/workflows/
+    ├── build-ipa.yml             # Tự động build BHXShipper.ipa khi thay đổi trong ios/
+    └── deploy-web.yml            # Tự động lint + build Web bundle & bản Standalone HTML khi thay đổi trong web/ hoặc supabase/
+```
 
 ---
 
-## Hướng dẫn cấu hình nhanh sau khi cài App
+## Luồng liên kết giữa iPhone ↔ Supabase ↔ Web Laptop
 
-1. **Bật AI đọc hóa đơn (Miễn phí)**:
-   - Truy cập [Google AI Studio](https://aistudio.google.com/apikey) → tạo 1 **API Key** miễn phí.
-   - Mở App → tab **Cài đặt** → dán API Key → chọn **`Gemini 3.8 Flash`** → bấm **Kiểm tra kết nối**.
-2. **Bật đồng bộ Cloud Supabase (Khi bạn sẵn sàng)**:
-   - Tạo dự án miễn phí tại [supabase.com](https://supabase.com).
-   - Vào **SQL Editor** → dán toàn bộ nội dung file `supabase_schema.sql` (hoặc copy ngay trong tab Cài đặt của app) → bấm **Run**.
-   - Vào **Project Settings → API** → copy **Project URL** và **anon public key** dán vào tab **Cài đặt** của app → bật công tắc **Bật đồng bộ Cloud (Supabase)**.
+1. **Dữ liệu đơn hàng & khách hàng (7 bảng)**: Đồng bộ 2 chiều qua **Supabase PostgreSQL** (`cashiers`, `customers`, `customer_photos`, `handover_batches`, `orders`, `customer_promises`, `customer_interests`).
+2. **Cấu hình Key & Mẫu Zalo không cần đăng nhập**: Lưu trên **Cloudflare KV** (`/api/cloud-config`) hoặc truyền 1 chạm giữa iPhone ↔ Laptop bằng mã nén `BHXCFG2:...`.
+3. **Vượt chặn mạng Việt Nam**: Trên Cloudflare Pages, toàn bộ request tới Supabase và Gemini đều đi qua Cloudflare Edge Proxy (`/api/supabase-proxy`, `/api/gemini-proxy`).
+
+---
+
+## Hướng dẫn nhanh cho Developer
+
+### Build iOS (macOS hoặc GitHub Actions)
+- **GitHub Actions**: Push thay đổi trong `ios/` lên `main` → tải Artifact **`BHXShipper-iOS-SideStore`** (`BHXShipper.ipa`) cài bằng SideStore.
+- **Máy Mac cục bộ**:
+  ```bash
+  cd ios
+  brew install xcodegen
+  xcodegen generate
+  open BHXShipper.xcodeproj
+  ```
+
+### Chạy & Deploy Web Laptop
+```bash
+cd web
+npm ci
+npm run dev              # Chạy phát triển cục bộ
+npm run lint             # Kiểm tra lint với oxlint
+npm run build            # Build production (dist/)
+npm run build:standalone # Build 1 file HTML chạy offline (dist-standalone/)
+```
+Xem thêm chi tiết cấu hình Cloudflare Pages tại [`web/README.md`](./web/README.md).

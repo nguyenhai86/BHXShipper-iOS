@@ -1,5 +1,5 @@
-import type { GeminiAPIKeyEntry, WebAppSettings, ZaloQuickTemplate } from '../types/models'
-import { DEFAULT_ZALO_TEMPLATES } from '../types/models'
+import type { GeminiAPIKeyEntry, WebAppSettings, ZaloQuickTemplate } from '../domain'
+import { DEFAULT_ZALO_TEMPLATES } from '../domain'
 import { cleanSupabaseKey, normalizeSupabaseUrl } from './supabaseSync'
 
 export interface CloudConfigResponse {

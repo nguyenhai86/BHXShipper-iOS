@@ -24,14 +24,14 @@ import {
   Wallet,
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
-import type { GeminiAPIKeyEntry, ZaloQuickTemplate, ZaloTemplateCategory } from '../types/models'
-import { GEMINI_MODEL_OPTIONS, SAFE_DEPOSIT_CASHIER_ID, ZALO_FORMULA_TOKENS } from '../types/models'
+import type { GeminiAPIKeyEntry, ZaloQuickTemplate, ZaloTemplateCategory } from '../domain'
+import { GEMINI_MODEL_OPTIONS, SAFE_DEPOSIT_CASHIER_ID, ZALO_FORMULA_TOKENS } from '../domain'
 import { testGeminiKey } from '../services/geminiService'
 import { createUUID, samplePreviewZaloBody, shortDateTimeVN, zaloCategoryMeta } from '../utils/format'
-import { SUPABASE_SCHEMA_SQL } from '../utils/supabaseSchemaSql'
+import { SUPABASE_SCHEMA_SQL } from '../utils/supabaseSchema'
 import { buildMagicSetupLink, encodeShortTransferCode } from '../utils/configTransfer'
 import { cleanSupabaseKey, normalizeSupabaseUrl } from '../services/supabaseSync'
-import { copyTextReliable } from '../components/CopyOVButton'
+import { copyTextReliable } from '../components/common/CopyOVButton'
 
 interface SettingsPageProps {
   focusSection?: string | null

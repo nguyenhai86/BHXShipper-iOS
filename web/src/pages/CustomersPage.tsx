@@ -14,9 +14,9 @@ import {
   UserPlus,
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
-import { CopyOVButton } from '../components/CopyOVButton'
-import type { Customer, CustomerSeverity } from '../types/models'
-import { customerOwedAmount, isCustomerOwing } from '../types/models'
+import { CopyOVButton } from '../components/common/CopyOVButton'
+import type { Customer, CustomerSeverity } from '../domain'
+import { customerOwedAmount, isCustomerOwing } from '../domain'
 import {
   buildGoogleMapsURL,
   formatVND,
@@ -25,7 +25,7 @@ import {
   statusMeta,
   vietnameseNormalized,
 } from '../utils/format'
-import type { ZaloModalContext } from '../components/Modals'
+import type { ZaloModalContext } from '../components/modals'
 
 interface CustomersPageProps {
   selectedCustomerId: string | null

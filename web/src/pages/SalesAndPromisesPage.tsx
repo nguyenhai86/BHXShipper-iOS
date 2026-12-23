@@ -9,9 +9,9 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
-import type { CustomerPromiseKind } from '../types/models'
+import type { CustomerPromiseKind } from '../domain'
 import { isToday, shortDateTimeVN, vietnameseNormalized } from '../utils/format'
-import type { ZaloModalContext } from '../components/Modals'
+import type { ZaloModalContext } from '../components/modals'
 
 interface SalesAndPromisesPageProps {
   onOpenZalo: (ctx: ZaloModalContext) => void

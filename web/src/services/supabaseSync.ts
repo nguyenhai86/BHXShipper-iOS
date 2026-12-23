@@ -8,8 +8,8 @@ import type {
   Order,
   PendingDeletion,
   ShipperDatabase,
-} from '../types/models'
-import { SAFE_DEPOSIT_CASHIER_ID, SAFE_DEPOSIT_CASHIER_NAME } from '../types/models'
+} from '../domain'
+import { SAFE_DEPOSIT_CASHIER_ID, SAFE_DEPOSIT_CASHIER_NAME } from '../domain'
 
 export interface SupabaseConfig {
   url: string

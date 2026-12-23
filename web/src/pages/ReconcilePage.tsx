@@ -12,7 +12,7 @@ import {
   Wallet,
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
-import { VND_BANKNOTES, isCustomerOwing, needsCashHandover } from '../types/models'
+import { VND_BANKNOTES, isCustomerOwing, needsCashHandover } from '../domain'
 import { formatVND, shortDateTimeVN } from '../utils/format'
 
 interface ReconcilePageProps {

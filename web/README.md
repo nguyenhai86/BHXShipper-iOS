@@ -1,36 +1,41 @@
-# BHX Shipper Web Laptop (V6.0)
+# BHX Shipper — Web Laptop V6.0 (Cloudflare Pages)
 
-Phiên bản chạy trực tiếp trên trình duyệt máy tính/laptop, **không cần đăng nhập Google**, đồng bộ dữ liệu 2 chiều với ứng dụng **BHX Shipper iOS V6.0** qua **Supabase** (tích hợp sẵn cầu nối Edge Proxy vượt chặn mạng cho cả Supabase & Gemini AI).
+Ứng dụng web dành cho máy tính/laptop, đồng bộ 2 chiều trực tiếp với ứng dụng **BHX Shipper iOS** qua **Supabase** và tự động nạp cấu hình Key/Mẫu Zalo trên mọi máy qua **Cloudflare KV** (không cần đăng nhập Google).
 
-## Deploy miễn phí trên Cloudflare Pages hoặc Vercel (Nhập Key 1 lần — Mở mọi máy dùng ngay!)
+## Cấu trúc mã nguồn (`web/`)
 
-Cả **Cloudflare Pages** và **Vercel** đều miễn phí, hỗ trợ repo GitHub **Private**, không cần đăng nhập Google, và đã có sẵn Edge Proxy (`/api/supabase-proxy`, `/api/gemini-proxy`) ngay trong thư mục `web/`.
-
-### Cách 1: Cloudflare Pages (Khuyên dùng — máy chủ Edge tại Việt Nam/Singapore, băng thông không giới hạn)
-1. Đăng nhập https://dash.cloudflare.com bằng email/GitHub → **Workers & Pages** → **Create** → **Pages** → **Connect to Git** → chọn repo `nguyenhai86/BHXShipper-iOS`.
-2. Điền cấu hình build:
-   - **Root directory (path):** `web`
-   - **Build command:** `npm run build`
-   - **Build output directory:** `dist`
-3. Mở mục **Environment variables (Production)** và nhập **1 lần duy nhất**:
-   - `VITE_SUPABASE_URL` = `https://xxxx.supabase.co`
-   - `VITE_SUPABASE_ANON_KEY` = `sb_publishable_...`
-   - `VITE_GEMINI_API_KEYS` = `AIzaSy_key1,AIzaSy_key2` *(có thể nhập nhiều key cách nhau bằng dấu phẩy)*
-4. Bấm **Save and Deploy** (~30 giây là có link `https://<ten-ban-dat>.pages.dev`).
-   - Từ đó về sau, mở đúng link đó trên **bất kỳ máy tính hay trình duyệt nào** là **tự có sẵn toàn bộ Key & tự tải toàn bộ đơn từ iPhone về**, không cần đăng nhập và không cần nhập lại Key! *(Gợi ý: đặt tên project khó đoán như `bhx-shipper-hai86` và không chia sẻ link công khai).*
-
-### Cách 2: Vercel (3 bước)
-1. Đăng nhập https://vercel.com bằng GitHub → **Add New Project** → chọn `nguyenhai86/BHXShipper-iOS`.
-2. Chọn **Root Directory** = `web` (Vercel tự nhận `web/vercel.json` vùng Singapore `sin1`).
-3. Thêm 3 biến môi trường `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_GEMINI_API_KEYS` → bấm **Deploy**.
-
-### Cách 3: Dùng Link Riêng 1 chạm (không cần biến môi trường)
-- Nhập Key 1 lần trong mục **Cài đặt** → bấm **"Copy Link Riêng dùng mọi máy"** → dán lưu vào **Zalo → Cloud của tôi**.
-- Sang bất kỳ máy nào bấm link đó là tự nạp sạch Key, Mẫu Zalo và đồng bộ đơn hàng ngay mà không cần đăng nhập.
-
-## Chạy local bằng Node.js
-```bash
-cd web
-npm install
-npm run dev
+```text
+web/
+├── functions/api/          # Cloudflare Pages Functions (Edge Backend)
+│   ├── cloud-config.js     # Đọc/ghi cấu hình vào Cloudflare KV (binding: BHX_CONFIG_KV)
+│   ├── supabase-proxy.js   # Edge Proxy tới *.supabase.co (chống chặn ISP/CORS)
+│   └── gemini-proxy.js     # Edge Proxy tới Gemini API (chạy được cả khi mạng chặn Google)
+└── src/
+    ├── domain/             # types, constants, rules, reconciliation (khớp 1-1 với iOS Domain)
+    ├── services/           # cloudConfig, supabaseSync, geminiService
+    ├── store/              # storage, sampleData, useShipperStore
+    ├── components/
+    │   ├── common/         # CopyOVButton
+    │   └── modals/         # ZaloTemplateModal, ChangeCalculatorModal, HandoverModal, CustomerFormModal, OrderDetailDrawer, QuickSearchModal
+    ├── pages/              # Dashboard, Orders, ScanAI, Customers, SalesAndPromises, Reconcile, Settings
+    ├── styles/             # tokens.css, layout.css, components.css, features.css, index.css
+    └── utils/              # format, configTransfer (BHXCFG1/2), supabaseSchema (đọc từ ../supabase/schema.sql)
 ```
+
+## Lệnh phát triển & triển khai
+
+```bash
+npm ci
+npm run dev              # Chạy máy chủ phát triển Vite
+npm run lint             # Kiểm tra lỗi code bằng oxlint
+npm run build            # Build production (dist/)
+npm run build:standalone # Build file đơn offline (dist-standalone/index.html)
+npm run deploy:cf        # Deploy trực tiếp lên Cloudflare Pages (cần CLOUDFLARE_API_TOKEN)
+```
+
+## Cấu hình Cloudflare Pages
+- **Root directory**: `web`
+- **Build command**: `npm run build`
+- **Build output directory**: `dist`
+- **KV Namespace Binding** (Settings → Functions → KV namespace bindings):
+  - Variable name: `BHX_CONFIG_KV` → trỏ tới namespace lưu cấu hình shipper.

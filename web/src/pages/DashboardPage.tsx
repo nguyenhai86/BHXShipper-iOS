@@ -15,8 +15,8 @@ import {
   Wallet,
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
-import { CopyOVButton } from '../components/CopyOVButton'
-import { customerOwedAmount, isCustomerOwing, needsCashHandover } from '../types/models'
+import { CopyOVButton } from '../components/common/CopyOVButton'
+import { customerOwedAmount, isCustomerOwing, needsCashHandover } from '../domain'
 import {
   compactVND,
   formatVND,
@@ -26,7 +26,7 @@ import {
   shortDateVN,
   toLocalDateKey,
 } from '../utils/format'
-import type { ZaloModalContext } from '../components/Modals'
+import type { ZaloModalContext } from '../components/modals'
 
 interface DashboardPageProps {
   onNavigate: (tab: string) => void

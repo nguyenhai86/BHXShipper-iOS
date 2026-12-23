@@ -12,6 +12,7 @@ dist
 dist-standalone
 release
 dist-ssr
+.wrangler
 *.local
 
 # Editor directories and files
