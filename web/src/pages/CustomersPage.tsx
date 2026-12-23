@@ -14,6 +14,7 @@ import {
   UserPlus,
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
+import { CopyOVButton } from '../components/CopyOVButton'
 import type { Customer, CustomerSeverity } from '../types/models'
 import { customerOwedAmount, isCustomerOwing } from '../types/models'
 import {
@@ -421,7 +422,11 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                       >
                         <div>
                           <div className="row-stack">
-                            <strong className="mono">{o.invoiceCode || o.deliveryCode || 'Đơn tay'}</strong>
+                            {o.invoiceCode ? (
+                              <CopyOVButton code={o.invoiceCode} />
+                            ) : (
+                              <strong className="mono">{o.deliveryCode || 'Đơn tay'}</strong>
+                            )}
                             <span className={`badge ${st.tone}`}>{st.label}</span>
                             {!o.customerPaid && <span className="badge red">Chưa trả</span>}
                           </div>

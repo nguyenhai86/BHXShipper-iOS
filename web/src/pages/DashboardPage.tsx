@@ -15,6 +15,7 @@ import {
   Wallet,
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
+import { CopyOVButton } from '../components/CopyOVButton'
 import { customerOwedAmount, isCustomerOwing, needsCashHandover } from '../types/models'
 import {
   compactVND,
@@ -427,7 +428,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     }}
                   >
                     <div style={{ cursor: 'pointer', minWidth: 0, flex: 1 }} onClick={() => onOpenOrder(o.id)}>
-                      <div style={{ fontWeight: 700 }}>{name}</div>
+                      <div className="row-stack" style={{ gap: 6 }}>
+                        <strong style={{ fontWeight: 700 }}>{name}</strong>
+                        {o.invoiceCode && <CopyOVButton code={o.invoiceCode} />}
+                      </div>
                       <div className="field-hint">
                         {shortDateTimeVN(o.deliveryTime)} ·{' '}
                         <span className="mono" style={{ color: 'var(--red)', fontWeight: 700 }}>

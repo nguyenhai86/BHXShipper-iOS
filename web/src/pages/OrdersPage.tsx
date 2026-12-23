@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import {
   Check,
+  Copy,
   Download,
   MapPin,
   MessageCircle,
@@ -11,6 +12,7 @@ import {
   X,
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
+import { CopyOVButton, copyTextReliable } from '../components/CopyOVButton'
 import type { Order, OrderStatus, OrderType, PaymentMethod } from '../types/models'
 import { isCustomerOwing, needsCashHandover } from '../types/models'
 import {
@@ -259,6 +261,25 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
           <div className="row-stack">
             <button
               className="btn"
+              onClick={async () => {
+                const codes = filteredOrders.map((o) => o.invoiceCode.trim()).filter(Boolean)
+                if (codes.length === 0) {
+                  notify('Không có đơn nào có mã OV trong danh sách đang lọc.', 'warning')
+                  return
+                }
+                const ok = await copyTextReliable(codes.join('\n'))
+                notify(
+                  ok ? `Đã copy ${codes.length} mã OV (mỗi mã 1 dòng)!` : 'Không thể tự sao chép.',
+                  ok ? 'success' : 'warning'
+                )
+              }}
+              disabled={filteredOrders.length === 0}
+              title="Copy toàn bộ mã OV trong danh sách đang lọc (mỗi mã 1 dòng)"
+            >
+              <Copy size={14} /> Copy mã OV
+            </button>
+            <button
+              className="btn"
               onClick={() => exportOrdersToCSV(filteredOrders, resolveOrderCustomerName)}
               disabled={filteredOrders.length === 0}
             >
@@ -325,6 +346,23 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
             >
               <Wallet size={13} /> Nộp tiền các đơn chờ nộp
             </button>
+            <button
+              className="btn btn-sm"
+              onClick={async () => {
+                const codes = selectedOrders.map((o) => o.invoiceCode.trim()).filter(Boolean)
+                if (codes.length === 0) {
+                  notify('Các đơn đã chọn chưa có mã OV.', 'warning')
+                  return
+                }
+                const ok = await copyTextReliable(codes.join('\n'))
+                notify(
+                  ok ? `Đã copy ${codes.length} mã OV đã chọn!` : 'Không thể tự sao chép.',
+                  ok ? 'success' : 'warning'
+                )
+              }}
+            >
+              <Copy size={13} /> Copy {selectedOrders.filter((o) => o.invoiceCode.trim()).length} mã OV
+            </button>
             <button className="btn btn-sm" onClick={handleMultiRoute}>
               <Navigation size={13} /> Lộ trình Google Maps
             </button>
@@ -371,7 +409,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
                       onChange={toggleSelectAll}
                     />
                   </th>
-                  <th>Thời gian / Mã</th>
+                  <th>Thời gian / Mã OV (bấm để copy)</th>
                   <th>Khách hàng &amp; Địa chỉ</th>
                   <th>Thanh toán</th>
                   <th>Trạng thái</th>
@@ -402,9 +440,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
                       </td>
                       <td>
                         <div style={{ fontWeight: 700, fontSize: 13 }}>{shortDateTimeVN(o.deliveryTime)}</div>
-                        <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                          {o.invoiceCode || o.deliveryCode || 'Đơn tay'}
-                        </div>
+                        {o.invoiceCode ? (
+                          <CopyOVButton code={o.invoiceCode} />
+                        ) : (
+                          <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                            {o.deliveryCode || 'Đơn tay'}
+                          </div>
+                        )}
                       </td>
                       <td style={{ maxWidth: 320 }}>
                         <div className="row-stack" style={{ gap: 6 }}>
@@ -444,6 +486,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
                       </td>
                       <td onClick={(e) => e.stopPropagation()} style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div className="row-stack" style={{ justifyContent: 'flex-end', gap: 5 }}>
+                          {o.invoiceCode && <CopyOVButton code={o.invoiceCode} variant="icon" />}
                           <button
                             className="btn btn-sm"
                             title="Nhắn Zalo mẫu"

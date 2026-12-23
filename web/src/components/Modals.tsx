@@ -32,6 +32,7 @@ import {
   zaloCategoryMeta,
 } from '../utils/format'
 import { evaluateOrderMoneyCheck } from '../services/geminiService'
+import { CopyOVButton } from './CopyOVButton'
 
 // ============================================================
 // 1. ZALO FORMULA TEMPLATE MODAL
@@ -748,8 +749,13 @@ export const OrderDetailDrawer: React.FC<{
               <span className={`badge ${st.tone}`}>{st.label}</span>
               {!order.customerPaid && order.status !== 'HUY_HOAN' && <span className="badge red">Khách chưa trả</span>}
             </div>
-            <div className="card-subtitle mono">
-              {order.invoiceCode || 'Chưa có mã OV'} · {shortDateTimeVN(order.deliveryTime)}
+            <div className="row-stack" style={{ marginTop: 4 }}>
+              {order.invoiceCode ? (
+                <CopyOVButton code={order.invoiceCode} />
+              ) : (
+                <span className="card-subtitle mono">Chưa có mã OV</span>
+              )}
+              <span className="card-subtitle mono">· {shortDateTimeVN(order.deliveryTime)}</span>
             </div>
           </div>
           <button className="btn btn-icon" onClick={onClose}>
@@ -760,6 +766,10 @@ export const OrderDetailDrawer: React.FC<{
         <div className="modal-body" style={{ flex: 1 }}>
           {/* Quick Action Row */}
           <div className="row-stack">
+            {order.invoiceCode && <CopyOVButton code={order.invoiceCode} variant="button" label="Copy mã OV" />}
+            {order.deliveryCode && (
+              <CopyOVButton code={order.deliveryCode} variant="button" label="Copy ĐGH" />
+            )}
             <button
               className="btn btn-sm"
               onClick={() =>
@@ -1200,25 +1210,27 @@ export const QuickSearchModal: React.FC<{
             ) : (
               <div className="col-stack" style={{ gap: 6 }}>
                 {results.orders.map((o) => (
-                  <button
-                    key={o.id}
-                    className="btn"
-                    style={{ justifyContent: 'space-between', width: '100%', padding: '9px 12px' }}
-                    onClick={() => {
-                      onSelectOrder(o.id)
-                      onClose()
-                    }}
-                  >
-                    <span style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      <strong>{resolveOrderCustomerName(o)}</strong> ·{' '}
-                      <span className="mono" style={{ color: 'var(--text-muted)' }}>
-                        {o.invoiceCode || o.deliveryCode || 'Đơn tay'}
+                  <div key={o.id} className="row-stack" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                    <button
+                      className="btn"
+                      style={{ justifyContent: 'space-between', flex: 1, minWidth: 0, padding: '9px 12px' }}
+                      onClick={() => {
+                        onSelectOrder(o.id)
+                        onClose()
+                      }}
+                    >
+                      <span style={{ textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <strong>{resolveOrderCustomerName(o)}</strong> ·{' '}
+                        <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                          {o.invoiceCode || o.deliveryCode || 'Đơn tay'}
+                        </span>
                       </span>
-                    </span>
-                    <span className="mono" style={{ color: 'var(--brand)', fontWeight: 700 }}>
-                      {formatVND(o.collectAmount)}
-                    </span>
-                  </button>
+                      <span className="mono" style={{ color: 'var(--brand)', fontWeight: 700 }}>
+                        {formatVND(o.collectAmount)}
+                      </span>
+                    </button>
+                    {o.invoiceCode && <CopyOVButton code={o.invoiceCode} variant="icon" title={`Copy nhanh ${o.invoiceCode}`} />}
+                  </div>
                 ))}
               </div>
             )}
