@@ -7,15 +7,20 @@ import {
   Copy,
   Database,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
+  Link2,
   Loader2,
+  LogIn,
+  LogOut,
   MessageSquareText,
   Moon,
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   ShieldCheck,
   Sun,
   Trash2,
@@ -28,6 +33,7 @@ import { GEMINI_MODEL_OPTIONS, SAFE_DEPOSIT_CASHIER_ID, ZALO_FORMULA_TOKENS } fr
 import { testGeminiKey } from '../services/geminiService'
 import { createUUID, samplePreviewZaloBody, shortDateTimeVN, zaloCategoryMeta } from '../utils/format'
 import { SUPABASE_SCHEMA_SQL } from '../utils/supabaseSchemaSql'
+import { buildMagicSetupLink, encodeTransferCode } from '../utils/configTransfer'
 
 interface SettingsPageProps {
   focusSection?: string | null
@@ -39,6 +45,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
     settings,
     isSyncing,
     pendingSyncCount,
+    authUser,
+    authFallbackUrl,
+    cloudConfigUpdatedAt,
+    hasCloudConfig,
+    isSavingCloudConfig,
+    signInGoogle,
+    signOutGoogle,
+    saveConfigToGoogleAccount,
+    applyTransferCode,
     updateSettings,
     toggleTheme,
     testSupabase,
@@ -64,6 +79,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
   const zaloSectionRef = useRef<HTMLDivElement | null>(null)
   const [showSupaKey, setShowSupaKey] = useState(false)
   const [testingSupa, setTestingSupa] = useState(false)
+  const [transferCodeInput, setTransferCodeInput] = useState('')
+  const [importingTransfer, setImportingTransfer] = useState(false)
 
   // Gemini Key Form
   const [kName, setKName] = useState('')
@@ -103,6 +120,37 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
     }
   }
 
+  const handleApplyTransferCode = async () => {
+    if (!transferCodeInput.trim()) return
+    setImportingTransfer(true)
+    try {
+      const ok = await applyTransferCode(transferCodeInput)
+      if (ok) setTransferCodeInput('')
+    } finally {
+      setImportingTransfer(false)
+    }
+  }
+
+  const handleCopyTransferCode = async () => {
+    try {
+      const code = encodeTransferCode(settings)
+      await navigator.clipboard.writeText(code)
+      notify('Đã sao chép Mã chuyển máy (BHXCFG1:...)!', 'success')
+    } catch {
+      notify('Không thể sao chép mã chuyển máy.', 'warning')
+    }
+  }
+
+  const handleCopyMagicLink = async () => {
+    try {
+      const link = buildMagicSetupLink(settings)
+      await navigator.clipboard.writeText(link)
+      notify('Đã copy Link cài nhanh 1 chạm! Hãy dán vào "Cloud của tôi" trên Zalo để mở mọi máy.', 'success')
+    } catch {
+      notify('Không thể sao chép link cài nhanh.', 'warning')
+    }
+  }
+
   const handleAddGeminiKey = () => {
     if (!kKey.trim()) {
       notify('Vui lòng dán Gemini API Key.', 'warning')
@@ -118,7 +166,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
     saveGeminiKey(entry)
     setKName('')
     setKKey('')
-    notify(`Đã thêm ${entry.name} vào trình duyệt cục bộ.`, 'success')
+    notify(`Đã thêm ${entry.name}. Nhớ bấm "Lưu lên Tài khoản Google" nếu muốn đồng bộ sang máy khác.`, 'success')
   }
 
   const handleTestKey = async (entry: GeminiAPIKeyEntry) => {
@@ -177,16 +225,138 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
 
   return (
     <div className="col-stack" style={{ gap: 18 }}>
-      {/* Security Notice */}
-      <div className="welcome-banner">
-        <div className="row-stack" style={{ gap: 12 }}>
-          <ShieldCheck size={22} color="var(--brand)" />
+      {/* 0. SYNC KEYS ONCE -> AVAILABLE ON EVERY MACHINE */}
+      <div className="card col-stack" style={{ gap: 14, borderColor: 'var(--brand-border)' }}>
+        <div className="card-header" style={{ marginBottom: 0 }}>
           <div>
-            <div style={{ fontWeight: 800, color: 'var(--brand)' }}>
-              An toàn bảo mật — Không lưu cứng Key trong mã nguồn
+            <h3 className="card-title">
+              <ShieldCheck size={18} color="var(--brand)" /> Đồng bộ Key 1 lần — Mở máy nào cũng có sẵn
+            </h3>
+            <div className="card-subtitle">
+              Trang web mở public không bắt đăng nhập. Chọn 1 trong 2 cách bên dưới để lưu Key riêng tư cho mọi máy tính.
             </div>
-            <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-              Mọi khóa Supabase và Gemini API Key bạn nhập dưới đây chỉ được lưu trong <code>localStorage</code> trên chính trình duyệt máy tính của bạn, không gửi đi bất kỳ server trung gian nào.
+          </div>
+          {authUser && (
+            <span className="badge emerald">
+              {hasCloudConfig ? 'Đã đồng bộ trên Tài khoản Google' : 'Đã đăng nhập Google'}
+            </span>
+          )}
+        </div>
+
+        <div className="grid-2" style={{ alignItems: 'start' }}>
+          {/* Method A: Google Account Private Sync */}
+          <div
+            className="col-stack"
+            style={{
+              padding: 14,
+              borderRadius: 12,
+              background: 'var(--bg)',
+              border: '1px solid var(--border)',
+              gap: 10,
+            }}
+          >
+            <div style={{ fontWeight: 800, fontSize: 13.5 }}>
+              Cách 1 (Khuyên dùng): Kho cá nhân theo Tài khoản Google
+            </div>
+            <div className="field-hint">
+              Lưu Supabase Key, toàn bộ Gemini Key &amp; Mẫu Zalo vào kho riêng chỉ mình tài khoản Google của bạn mới đọc được. Trình duyệt nhớ phiên đăng nhập lâu dài — sang máy mới chỉ bấm 1 chạm.
+            </div>
+
+            {authUser ? (
+              <div className="col-stack" style={{ gap: 8 }}>
+                <div className="row-stack" style={{ justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>{authUser.displayName || authUser.email}</div>
+                    <div className="field-hint">
+                      {authUser.email}
+                      {cloudConfigUpdatedAt ? ` · Lưu lúc ${shortDateTimeVN(cloudConfigUpdatedAt)}` : ''}
+                    </div>
+                  </div>
+                  <button className="btn btn-sm" onClick={() => void signOutGoogle()}>
+                    <LogOut size={13} /> Đăng xuất
+                  </button>
+                </div>
+                <button
+                  className="btn btn-primary"
+                  disabled={isSavingCloudConfig}
+                  onClick={() => void saveConfigToGoogleAccount()}
+                >
+                  {isSavingCloudConfig ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
+                  Lưu toàn bộ Key &amp; Mẫu Zalo lên Tài khoản Google
+                </button>
+              </div>
+            ) : (
+              <div className="row-stack">
+                <button className="btn btn-primary" onClick={() => void signInGoogle()}>
+                  <LogIn size={14} /> Đăng nhập Google (Tự nạp / Lưu Key)
+                </button>
+                <button
+                  className="btn"
+                  disabled={isSavingCloudConfig}
+                  onClick={() => void saveConfigToGoogleAccount()}
+                >
+                  <Save size={14} /> Lưu cấu hình hiện tại
+                </button>
+              </div>
+            )}
+
+            {authFallbackUrl && (
+              <div className="row-stack" style={{ marginTop: 4 }}>
+                <a
+                  href={authFallbackUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-sm"
+                >
+                  <ExternalLink size={13} /> Mở trên trình duyệt để đăng nhập (Open in Browser to Sign In)
+                </a>
+              </div>
+            )}
+          </div>
+
+          {/* Method B: 1-Touch Link / Code (No Google Sign-In Required!) */}
+          <div
+            className="col-stack"
+            style={{
+              padding: 14,
+              borderRadius: 12,
+              background: 'var(--bg)',
+              border: '1px solid var(--border)',
+              gap: 10,
+            }}
+          >
+            <div style={{ fontWeight: 800, fontSize: 13.5 }}>
+              Cách 2 (Không cần đăng nhập Google): Link / Mã 1 chạm từ iPhone
+            </div>
+            <div className="field-hint">
+              Dán mã <code>BHXCFG1:...</code> copy từ iPhone hoặc copy <strong>Link cài nhanh</strong> gửi vào <em>Cloud của tôi</em> trên Zalo — đi máy nào mở link đó là tự nạp hết Key &amp; tải đơn luôn!
+            </div>
+
+            <div className="row-stack" style={{ gap: 6 }}>
+              <input
+                className="input mono"
+                style={{ flex: 1 }}
+                placeholder="Dán mã BHXCFG1:... hoặc link #setup=..."
+                value={transferCodeInput}
+                onChange={(e) => setTransferCodeInput(e.target.value)}
+              />
+              <button
+                className="btn btn-primary"
+                disabled={importingTransfer || !transferCodeInput.trim()}
+                onClick={() => void handleApplyTransferCode()}
+              >
+                {importingTransfer ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
+                Nạp ngay
+              </button>
+            </div>
+
+            <div className="row-stack">
+              <button className="btn btn-sm" onClick={() => void handleCopyMagicLink()}>
+                <Link2 size={13} /> Copy Link mở 1 chạm (#setup)
+              </button>
+              <button className="btn btn-sm" onClick={() => void handleCopyTransferCode()}>
+                <Copy size={13} /> Copy mã BHXCFG1
+              </button>
             </div>
           </div>
         </div>

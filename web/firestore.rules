@@ -1,0 +1,126 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// Collection userConfigs (ID: Firebase Auth UID) -> fields:
+//   ownerId: string (required, immutable, == userId == request.auth.uid, size 1..128)
+//   supabaseUrl: string (required, empty or https:// URL, size <= 512)
+//   supabaseAnonKey: string (required, size <= 2048)
+//   cloudSyncEnabled: bool (required)
+//   geminiKeyEntriesJson: string (required, size <= 16384)
+//   zaloTemplatesJson: string (required, size <= 32768)
+//   dailyOrderGoal: int (required, 0..500)
+//   estimatedBonusPerOrder: int (required, 0..1000000)
+//   openingChangeFund: int (required, 0..50000000)
+//   theme: string (required, 'light' or 'dark')
+//   createdAt: timestamp (required, immutable)
+//   updatedAt: timestamp (required)
+//
+// Access Matrix:
+// Collection userConfigs/{userId}:
+//   get: owner only (isOwner(userId), and existing doc must have ownerId == request.auth.uid)
+//   list: denied (no collection listing allowed)
+//   create: owner only (isOwner(userId) && request.resource.data.ownerId == userId && isValidUserConfig)
+//   update: owner only (isOwner(userId) && resource.data.ownerId == userId && immutable ownerId/createdAt && isValidUserConfig)
+//   delete: owner only (isOwner(userId) && resource.data.ownerId == userId)
+// All other paths: denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidOptionalHttpsUrl(url) {
+      return url is string
+        && url.size() <= 512
+        && (url == '' || url.matches('^https://[^\\s]+$'));
+    }
+
+    function isValidUserConfig(data, userId) {
+      return hasRequiredFields(data, [
+          'ownerId',
+          'supabaseUrl',
+          'supabaseAnonKey',
+          'cloudSyncEnabled',
+          'geminiKeyEntriesJson',
+          'zaloTemplatesJson',
+          'dailyOrderGoal',
+          'estimatedBonusPerOrder',
+          'openingChangeFund',
+          'theme',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId',
+          'supabaseUrl',
+          'supabaseAnonKey',
+          'cloudSyncEnabled',
+          'geminiKeyEntriesJson',
+          'zaloTemplatesJson',
+          'dailyOrderGoal',
+          'estimatedBonusPerOrder',
+          'openingChangeFund',
+          'theme',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId == userId
+        && isValidOptionalHttpsUrl(data.supabaseUrl)
+        && data.supabaseAnonKey is string
+        && data.supabaseAnonKey.size() <= 2048
+        && data.cloudSyncEnabled is bool
+        && data.geminiKeyEntriesJson is string
+        && data.geminiKeyEntriesJson.size() <= 16384
+        && data.zaloTemplatesJson is string
+        && data.zaloTemplatesJson.size() <= 32768
+        && data.dailyOrderGoal is int
+        && data.dailyOrderGoal >= 0
+        && data.dailyOrderGoal <= 500
+        && data.estimatedBonusPerOrder is int
+        && data.estimatedBonusPerOrder >= 0
+        && data.estimatedBonusPerOrder <= 1000000
+        && data.openingChangeFund is int
+        && data.openingChangeFund >= 0
+        && data.openingChangeFund <= 50000000
+        && data.theme is string
+        && data.theme in ['light', 'dark']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /userConfigs/{userId} {
+      allow get: if isOwner(userId) && (resource == null || resource.data.ownerId == request.auth.uid);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserConfig(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidUserConfig(request.resource.data, userId);
+      allow delete: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

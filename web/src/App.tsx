@@ -6,6 +6,7 @@ import {
   Cloud,
   LayoutDashboard,
   Loader2,
+  LogIn,
   Menu,
   Moon,
   RefreshCw,
@@ -65,6 +66,9 @@ const AppShell: React.FC = () => {
     toasts,
     isSyncing,
     pendingSyncCount,
+    authUser,
+    hasCloudConfig,
+    signInGoogle,
     dismissToast,
     toggleTheme,
     syncTwoWay,
@@ -257,6 +261,26 @@ const AppShell: React.FC = () => {
               <span>Tìm nhanh đơn, khách...</span>
               <span className="kbd">Ctrl K</span>
             </button>
+
+            {authUser ? (
+              <button
+                className="btn btn-sm"
+                onClick={() => navigateTo('settings')}
+                title={`Đã đăng nhập ${authUser.email || ''}`}
+              >
+                <span className={`sync-dot ${hasCloudConfig ? 'online' : 'pending'}`} />
+                <span>{authUser.displayName?.split(' ')[0] || 'Google'}</span>
+              </button>
+            ) : (
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={() => void signInGoogle()}
+                title="Đăng nhập Google để tự động nạp Key trên mọi máy"
+              >
+                <LogIn size={13} />
+                <span>Đăng nhập Google</span>
+              </button>
+            )}
 
             {hasSupabase && (
               <button

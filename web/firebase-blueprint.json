@@ -1,0 +1,87 @@
+{
+  "entities": {
+    "UserConfig": {
+      "title": "User Cloud Configuration",
+      "description": "Private per-user configuration storing Supabase connection details, Gemini API keys, Zalo formula templates, and shift preferences so the shipper can sign in on any device without re-entering keys.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner (must match document ID and request.auth.uid, immutable).",
+          "maxLength": 128
+        },
+        "supabaseUrl": {
+          "type": "string",
+          "description": "Supabase project base URL (empty string or https:// URL).",
+          "maxLength": 512
+        },
+        "supabaseAnonKey": {
+          "type": "string",
+          "description": "Supabase publishable or anon key.",
+          "maxLength": 2048
+        },
+        "cloudSyncEnabled": {
+          "type": "boolean",
+          "description": "Whether two-way Supabase synchronization is enabled."
+        },
+        "geminiKeyEntriesJson": {
+          "type": "string",
+          "description": "JSON-serialized array of Gemini API key entries (name, apiKey, model, isEnabled).",
+          "maxLength": 16384
+        },
+        "zaloTemplatesJson": {
+          "type": "string",
+          "description": "JSON-serialized array of custom Zalo formula message templates.",
+          "maxLength": 32768
+        },
+        "dailyOrderGoal": {
+          "type": "integer",
+          "description": "Target daily order count (0 to 500)."
+        },
+        "estimatedBonusPerOrder": {
+          "type": "integer",
+          "description": "Estimated bonus per delivered order in VND (0 to 1000000)."
+        },
+        "openingChangeFund": {
+          "type": "integer",
+          "description": "Opening cash change fund in VND (0 to 50000000)."
+        },
+        "theme": {
+          "type": "string",
+          "description": "Preferred UI color theme ('light' or 'dark').",
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the configuration document was created (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the configuration document was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "supabaseUrl",
+        "supabaseAnonKey",
+        "cloudSyncEnabled",
+        "geminiKeyEntriesJson",
+        "zaloTemplatesJson",
+        "dailyOrderGoal",
+        "estimatedBonusPerOrder",
+        "openingChangeFund",
+        "theme",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/userConfigs/{userId}": {
+      "schema": "UserConfig",
+      "description": "Private configuration vault strictly scoped to the signed-in owner (userId == request.auth.uid)."
+    }
+  }
+}

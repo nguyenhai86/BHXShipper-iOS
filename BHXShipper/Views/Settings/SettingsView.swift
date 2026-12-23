@@ -246,6 +246,18 @@ struct SettingsView: View {
                             Label("Nâng cao & SQL", systemImage: "slider.horizontal.3")
                         }
                     }
+
+                    Button {
+                        saveSettings()
+                        if let link = draftSettings.makeWebMagicLink() {
+                            UIPasteboard.general.string = link
+                            store.showToast("Đã copy Link 1 chạm Web Laptop — gửi qua Zalo rồi mở trên máy tính!")
+                        }
+                    } label: {
+                        Label("Copy Link chuyển Key sang Web Laptop", systemImage: "laptopcomputer.and.iphone")
+                            .fontWeight(.semibold)
+                            .foregroundColor(BHXTheme.emerald)
+                    }
                 }
 
                 // 3. Dữ liệu & Thu ngân (6 bảng chuẩn V4.0)

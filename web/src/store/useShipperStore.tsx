@@ -1,4 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import type { User } from 'firebase/auth'
 import type {
   Cashier,
   Customer,
@@ -33,6 +34,16 @@ import {
   syncTwoWayWithSupabase,
   testSupabaseConnection,
 } from '../services/supabaseSync'
+import {
+  getStandaloneBrowserUrl,
+  isEmbeddedFrame,
+  saveUserCloudConfig,
+  signInWithGooglePopup,
+  signOutGoogleAccount,
+  subscribeAuthState,
+  subscribeUserCloudConfig,
+} from '../services/firebase'
+import { consumeSetupCodeFromUrlHash, decodeTransferCode } from '../utils/configTransfer'
 
 const DB_STORAGE_KEY = 'bhx_shipper_web_db_v6'
 const SETTINGS_STORAGE_KEY = 'bhx_shipper_web_settings_v6'
@@ -162,6 +173,18 @@ interface ShipperStoreValue {
   pendingSyncCount: number
   reconciliation: ShiftCashReconciliation
 
+  // Google Account Cloud Key Sync
+  authUser: User | null
+  authLoading: boolean
+  authFallbackUrl: string | null
+  cloudConfigUpdatedAt: string | null
+  hasCloudConfig: boolean
+  isSavingCloudConfig: boolean
+  signInGoogle: () => Promise<User | null>
+  signOutGoogle: () => Promise<void>
+  saveConfigToGoogleAccount: (overrideSettings?: WebAppSettings) => Promise<boolean>
+  applyTransferCode: (rawCode: string) => Promise<boolean>
+
   notify: (text: string, tone?: ToastMessage['tone']) => void
   dismissToast: (id: string) => void
 
@@ -248,6 +271,22 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [toasts, setToasts] = useState<ToastMessage[]>([])
   const [isSyncing, setIsSyncing] = useState(false)
 
+  // Google Account Cloud Key Sync state
+  const [authUser, setAuthUser] = useState<User | null>(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [authFallbackUrl, setAuthFallbackUrl] = useState<string | null>(() =>
+    isEmbeddedFrame() ? getStandaloneBrowserUrl() : null
+  )
+  const [cloudConfigUpdatedAt, setCloudConfigUpdatedAt] = useState<string | null>(null)
+  const [hasCloudConfig, setHasCloudConfig] = useState(false)
+  const [isSavingCloudConfig, setIsSavingCloudConfig] = useState(false)
+
+  const dbRef = useRef(db)
+  dbRef.current = db
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
+  const autoSyncedSupaRef = useRef(false)
+
   useEffect(() => {
     try {
       localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db))
@@ -282,8 +321,165 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setToasts((prev) => [...prev.slice(-3), { id, tone, text }])
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id))
-    }, 4200)
+    }, 4500)
   }, [])
+
+  const triggerSupabaseSyncWithCreds = useCallback(
+    async (supabaseUrl: string, supabaseAnonKey: string, silentIfEmpty = true) => {
+      const url = supabaseUrl.trim()
+      const key = supabaseAnonKey.trim()
+      if (!url || !key) {
+        if (!silentIfEmpty) {
+          notify('Vui lòng nhập Supabase URL và Key trong Cài đặt trước khi đồng bộ.', 'warning')
+        }
+        return
+      }
+      setIsSyncing(true)
+      try {
+        const { mergedDb, report } = await syncTwoWayWithSupabase({ url, anonKey: key }, dbRef.current)
+        setDb(mergedDb)
+        setSettings((prev) => ({ ...prev, cloudSyncEnabled: true, lastSyncDate: new Date().toISOString() }))
+        notify(report.message, 'success')
+      } catch (err) {
+        notify(`Lỗi đồng bộ Supabase: ${err instanceof Error ? err.message : String(err)}`, 'error')
+      } finally {
+        setIsSyncing(false)
+      }
+    },
+    [notify]
+  )
+
+  // Consume 1-touch #setup=BHXCFG1:... magic link on initial load
+  useEffect(() => {
+    const fromHash = consumeSetupCodeFromUrlHash()
+    if (!fromHash) return
+    setSettings((prev) => ({ ...prev, ...fromHash }))
+    notify('Đã nạp tự động toàn bộ Key & Mẫu Zalo từ liên kết 1 chạm!', 'success')
+    if (fromHash.supabaseUrl && fromHash.supabaseAnonKey) {
+      autoSyncedSupaRef.current = true
+      void triggerSupabaseSyncWithCreds(fromHash.supabaseUrl, fromHash.supabaseAnonKey, true)
+    }
+  }, [notify, triggerSupabaseSyncWithCreds])
+
+  // Firebase Auth & Private Cloud Config Listener (strictly gated on signed-in user)
+  useEffect(() => {
+    let unsubConfig: (() => void) | null = null
+    const unsubAuth = subscribeAuthState((user) => {
+      unsubConfig?.()
+      unsubConfig = null
+      setAuthUser(user)
+      setAuthLoading(false)
+      if (!user) {
+        setHasCloudConfig(false)
+        setCloudConfigUpdatedAt(null)
+        return
+      }
+
+      unsubConfig = subscribeUserCloudConfig(
+        user.uid,
+        (snapshot) => {
+          if (!snapshot) {
+            setHasCloudConfig(false)
+            setCloudConfigUpdatedAt(null)
+            return
+          }
+          setHasCloudConfig(true)
+          setCloudConfigUpdatedAt(snapshot.updatedAtIso)
+          setSettings((prev) => ({
+            ...prev,
+            ...snapshot.settingsPatch,
+          }))
+          const sUrl = snapshot.settingsPatch.supabaseUrl || ''
+          const sKey = snapshot.settingsPatch.supabaseAnonKey || ''
+          if (sUrl && sKey && !autoSyncedSupaRef.current) {
+            autoSyncedSupaRef.current = true
+            void triggerSupabaseSyncWithCreds(sUrl, sKey, true)
+          }
+        },
+        (err) => {
+          notify(`Không thể đọc kho cấu hình tài khoản: ${err.message}`, 'error')
+        }
+      )
+    })
+
+    return () => {
+      unsubConfig?.()
+      unsubAuth()
+    }
+  }, [notify, triggerSupabaseSyncWithCreds])
+
+  const signInGoogle = useCallback(async (): Promise<User | null> => {
+    const res = await signInWithGooglePopup()
+    if (res.user) {
+      setAuthFallbackUrl(null)
+      notify(`Đã đăng nhập ${res.user.email || 'Google'} — đang tự động nạp cấu hình!`, 'success')
+      return res.user
+    }
+    if (res.needsExternalBrowser) {
+      setAuthFallbackUrl(getStandaloneBrowserUrl())
+      notify('Trình duyệt chặn popup đăng nhập — hãy bấm nút "Mở trên trình duyệt để đăng nhập".', 'warning')
+    } else if (res.message) {
+      notify(`Đăng nhập Google chưa thành công: ${res.message}`, 'error')
+    }
+    return null
+  }, [notify])
+
+  const signOutGoogle = useCallback(async () => {
+    await signOutGoogleAccount()
+    autoSyncedSupaRef.current = false
+    notify('Đã đăng xuất tài khoản Google (dữ liệu cục bộ vẫn được giữ).', 'info')
+  }, [notify])
+
+  const saveConfigToGoogleAccount = useCallback(
+    async (overrideSettings?: WebAppSettings): Promise<boolean> => {
+      const targetSettings = overrideSettings || settingsRef.current
+      let activeUser = authUser
+      if (!activeUser) {
+        activeUser = await signInGoogle()
+        if (!activeUser) return false
+      }
+      setIsSavingCloudConfig(true)
+      try {
+        await saveUserCloudConfig(activeUser.uid, targetSettings)
+        setHasCloudConfig(true)
+        setCloudConfigUpdatedAt(new Date().toISOString())
+        notify('Đã lưu toàn bộ Key & Mẫu Zalo lên Tài khoản Google — mở máy nào cũng tự có sẵn!', 'success')
+        return true
+      } catch (err) {
+        notify(`Lỗi lưu cấu hình tài khoản: ${err instanceof Error ? err.message : String(err)}`, 'error')
+        return false
+      } finally {
+        setIsSavingCloudConfig(false)
+      }
+    },
+    [authUser, notify, signInGoogle]
+  )
+
+  const applyTransferCode = useCallback(
+    async (rawCode: string): Promise<boolean> => {
+      try {
+        const patch = decodeTransferCode(rawCode)
+        const mergedSettings: WebAppSettings = { ...settingsRef.current, ...patch }
+        setSettings(mergedSettings)
+        notify(
+          `Đã nạp cấu hình 1 chạm (${mergedSettings.geminiKeyEntries.length} Gemini Key, ${mergedSettings.zaloTemplates.length} Mẫu Zalo)!`,
+          'success'
+        )
+        if (authUser) {
+          void saveUserCloudConfig(authUser.uid, mergedSettings).catch(() => {})
+        }
+        if (mergedSettings.supabaseUrl && mergedSettings.supabaseAnonKey) {
+          autoSyncedSupaRef.current = true
+          await triggerSupabaseSyncWithCreds(mergedSettings.supabaseUrl, mergedSettings.supabaseAnonKey, true)
+        }
+        return true
+      } catch (err) {
+        notify(`Mã cấu hình không hợp lệ: ${err instanceof Error ? err.message : String(err)}`, 'error')
+        return false
+      }
+    },
+    [authUser, notify, triggerSupabaseSyncWithCreds]
+  )
 
   const updateSettings = useCallback((patch: Partial<WebAppSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }))
@@ -454,7 +650,9 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
         ...prev,
         customers: prev.customers.filter((c) => c.id !== id),
         customerPhotos: prev.customerPhotos.filter((p) => p.customerId !== id),
-        orders: prev.orders.map((o) => (o.customerId === id ? { ...o, customerId: null, syncStatus: 'PENDING', updatedAt: now } : o)),
+        orders: prev.orders.map((o) =>
+          o.customerId === id ? { ...o, customerId: null, syncStatus: 'PENDING', updatedAt: now } : o
+        ),
         pendingDeletions: [...prev.pendingDeletions, { tableName: 'customers', recordId: id, deletedAt: now }],
       }))
       notify('Đã xóa khách hàng.', 'info')
@@ -943,25 +1141,8 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [settings.supabaseAnonKey, settings.supabaseUrl])
 
   const syncTwoWay = useCallback(async () => {
-    if (!settings.supabaseUrl.trim() || !settings.supabaseAnonKey.trim()) {
-      notify('Vui lòng nhập Supabase URL và Key trong Cài đặt trước khi đồng bộ.', 'warning')
-      return
-    }
-    setIsSyncing(true)
-    try {
-      const { mergedDb, report } = await syncTwoWayWithSupabase(
-        { url: settings.supabaseUrl, anonKey: settings.supabaseAnonKey },
-        db
-      )
-      setDb(mergedDb)
-      setSettings((prev) => ({ ...prev, cloudSyncEnabled: true, lastSyncDate: new Date().toISOString() }))
-      notify(report.message, 'success')
-    } catch (err) {
-      notify(`Lỗi đồng bộ Supabase: ${err instanceof Error ? err.message : String(err)}`, 'error')
-    } finally {
-      setIsSyncing(false)
-    }
-  }, [db, notify, settings.supabaseAnonKey, settings.supabaseUrl])
+    await triggerSupabaseSyncWithCreds(settings.supabaseUrl, settings.supabaseAnonKey, false)
+  }, [settings.supabaseAnonKey, settings.supabaseUrl, triggerSupabaseSyncWithCreds])
 
   const pullFromCloud = useCallback(async () => {
     if (!settings.supabaseUrl.trim() || !settings.supabaseAnonKey.trim()) {
@@ -1410,6 +1591,16 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     isSyncing,
     pendingSyncCount,
     reconciliation,
+    authUser,
+    authLoading,
+    authFallbackUrl,
+    cloudConfigUpdatedAt,
+    hasCloudConfig,
+    isSavingCloudConfig,
+    signInGoogle,
+    signOutGoogle,
+    saveConfigToGoogleAccount,
+    applyTransferCode,
     notify,
     dismissToast,
     updateSettings,

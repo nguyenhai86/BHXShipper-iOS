@@ -46,6 +46,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     db,
     settings,
     reconciliation,
+    authUser,
+    signInGoogle,
     resolveOrderCustomerName,
     toggleOrderCustomerPaid,
     togglePromiseCompleted,
@@ -164,8 +166,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           </div>
           <div className="row-stack">
-            <button className="btn btn-primary" onClick={() => onNavigate('settings')}>
-              <Cloud size={14} /> Kết nối Supabase / API Key
+            {!authUser && (
+              <button className="btn btn-primary" onClick={() => void signInGoogle()}>
+                <Cloud size={14} /> Đăng nhập Google (Lấy sẵn Key)
+              </button>
+            )}
+            <button className="btn" onClick={() => onNavigate('settings')}>
+              <Cloud size={14} /> Dán mã 1 chạm / Cài đặt Key
             </button>
             <label className="btn" style={{ cursor: 'pointer' }}>
               <Upload size={14} /> Nhập Backup iPhone (.json)

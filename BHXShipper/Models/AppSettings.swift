@@ -272,4 +272,63 @@ struct AppSettings: Codable, Equatable {
         }
         CellularHTTPClient.shared.forceCellularOnly = copy.forceCellularOnly
     }
+
+    /// Tạo mã cấu hình 1 chạm `BHXCFG1:...` chứa Supabase + toàn bộ Gemini API Key + Mẫu Zalo công thức để dán sang Web Laptop
+    func makeWebTransferCode() -> String? {
+        struct WebGeminiKeyPayload: Codable {
+            let id: String
+            let name: String
+            let apiKey: String
+            let model: String
+            let isEnabled: Bool
+        }
+        struct WebTransferPayload: Codable {
+            let v: Int
+            let supabaseUrl: String
+            let supabaseAnonKey: String
+            let cloudSyncEnabled: Bool
+            let geminiKeyEntries: [WebGeminiKeyPayload]
+            let zaloTemplates: [ZaloQuickTemplate]
+            let dailyOrderGoal: Int
+            let estimatedBonusPerOrder: Int
+            let openingChangeFund: Int
+        }
+
+        let cleanKeys = activeGeminiKeyEntries.map { entry in
+            WebGeminiKeyPayload(
+                id: entry.id,
+                name: entry.displayName,
+                apiKey: entry.cleanedKey,
+                model: entry.effectiveModel,
+                isEnabled: entry.isEnabled
+            )
+        }
+        let cleanUrl = supabaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAnon = supabaseAnonKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = WebTransferPayload(
+            v: 1,
+            supabaseUrl: cleanUrl,
+            supabaseAnonKey: cleanAnon,
+            cloudSyncEnabled: !cleanUrl.isEmpty && !cleanAnon.isEmpty,
+            geminiKeyEntries: cleanKeys,
+            zaloTemplates: zaloTemplates,
+            dailyOrderGoal: dailyOrderGoal,
+            estimatedBonusPerOrder: estimatedBonusPerOrder,
+            openingChangeFund: openingChangeFund
+        )
+        guard let data = try? JSONEncoder().encode(payload) else { return nil }
+        let b64url = data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "BHXCFG1:\(b64url)"
+    }
+
+    /// Tạo Link 1 chạm `#setup=BHXCFG1:...` mở thẳng Web Laptop và nạp toàn bộ Key tự động
+    func makeWebMagicLink(baseURL: String = "https://bhx-shipper-web-249474980688.asia-southeast1.run.app") -> String? {
+        guard let code = makeWebTransferCode() else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.~:"))
+        let encoded = code.addingPercentEncoding(withAllowedCharacters: allowed) ?? code
+        return "\(baseURL)/#setup=\(encoded)"
+    }
 }
