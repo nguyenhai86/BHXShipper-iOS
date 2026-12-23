@@ -337,7 +337,35 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
   }
 
   return (
-    <div className="col-stack" style={{ gap: 16 }}>
+    <div className="col-stack" style={{ gap: 18 }}>
+      {/* Holographic AI Scanner Command Banner */}
+      <div className="page-hero-banner banner-teal">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div className="banner-orb">
+            <ScanLine size={24} />
+          </div>
+          <div>
+            <div className="banner-kicker">Trạm quét AI 5 cấp độ · High-Res + QR 100%</div>
+            <h2 className="banner-title">Quét hóa đơn siêu nét hàng loạt</h2>
+            <div className="banner-sub">Tự giải mã QR khóa OV, cắt nền tối, trừ điểm VIP &amp; chống treo khi quét 8–20 phiếu</div>
+          </div>
+        </div>
+        <div className="banner-metrics">
+          <div className="banner-metric-chip">
+            <span className="banner-metric-label">API Key sẵn sàng</span>
+            <span className="banner-metric-val" style={{ color: '#6ee7b7' }}>
+              {activeKeyCount} key
+            </span>
+          </div>
+          <div className="banner-metric-chip">
+            <span className="banner-metric-label">Phiếu chờ lưu</span>
+            <span className="banner-metric-val" style={{ color: '#67e8f9' }}>
+              {drafts.length} đơn
+            </span>
+          </div>
+        </div>
+      </div>
+
       {activeKeyCount === 0 && (
         <div
           className="welcome-banner"
@@ -355,7 +383,7 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
         </div>
       )}
 
-      {/* Dropzone */}
+      {/* Cyber HUD Dropzone */}
       <div className="card">
         <div
           className={`scan-dropzone ${isDragging ? 'drag-over' : ''} ${isProcessing ? 'scanning' : ''}`}
@@ -371,6 +399,10 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
             void processFiles(Array.from(e.dataTransfer.files))
           }}
         >
+          <span className="hud-corner tl" aria-hidden="true" />
+          <span className="hud-corner tr" aria-hidden="true" />
+          <span className="hud-corner bl" aria-hidden="true" />
+          <span className="hud-corner br" aria-hidden="true" />
           <input
             ref={fileInputRef}
             type="file"
@@ -404,7 +436,7 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
               <div className="scan-icon-orb">
                 <ScanLine size={27} />
               </div>
-              <div style={{ fontWeight: 800, fontSize: 17, letterSpacing: '-0.015em' }}>
+              <div style={{ fontWeight: 800, fontSize: 17.5, letterSpacing: '-0.015em' }}>
                 Kéo thả nhiều ảnh hóa đơn BHX vào đây hoặc bấm để chọn
               </div>
               <div style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>

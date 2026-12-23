@@ -178,6 +178,8 @@ export interface ZaloQuickTemplate {
   body: string
 }
 
+export type VisualVibe = 'cyber' | 'hyper' | 'aurora'
+
 export interface WebAppSettings {
   supabaseUrl: string
   supabaseAnonKey: string
@@ -189,6 +191,7 @@ export interface WebAppSettings {
   openingChangeFund: number
   zaloTemplates: ZaloQuickTemplate[]
   theme: 'light' | 'dark'
+  vibe?: VisualVibe
 }
 
 export interface ShipperDatabase {

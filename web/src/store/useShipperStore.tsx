@@ -13,6 +13,7 @@ import type {
   PaymentMethod,
   ShiftCashReconciliation,
   ShipperDatabase,
+  VisualVibe,
   WebAppSettings,
   ZaloQuickTemplate,
 } from '../domain'
@@ -59,6 +60,7 @@ export interface ToastMessage {
 interface ShipperStoreValue {
   db: ShipperDatabase
   settings: WebAppSettings
+  activeVibe: VisualVibe
   cashCounter: CashCounterState
   toasts: ToastMessage[]
   isSyncing: boolean
@@ -79,6 +81,8 @@ interface ShipperStoreValue {
   // Settings
   updateSettings: (patch: Partial<WebAppSettings>) => void
   toggleTheme: () => void
+  setVibe: (vibe: VisualVibe) => void
+  cycleVibe: () => void
   setCashCount: (denomination: number, count: number) => void
   resetCashCounter: () => void
 
@@ -173,14 +177,18 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [db])
 
+  const activeVibe: VisualVibe = settings.vibe ?? 'cyber'
+
   useEffect(() => {
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings))
     } catch {
       // ignore
     }
-    document.documentElement.setAttribute('data-theme', settings.theme)
-  }, [settings])
+    const effectiveTheme = activeVibe === 'aurora' ? 'light' : 'dark'
+    document.documentElement.setAttribute('data-theme', effectiveTheme)
+    document.documentElement.setAttribute('data-vibe', activeVibe)
+  }, [activeVibe, settings])
 
   useEffect(() => {
     try {
@@ -358,8 +366,36 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setSettings((prev) => ({ ...prev, ...patch }))
   }, [])
 
+  const setVibe = useCallback((vibe: VisualVibe) => {
+    setSettings((prev) => ({
+      ...prev,
+      vibe,
+      theme: vibe === 'aurora' ? 'light' : 'dark',
+    }))
+  }, [])
+
+  const cycleVibe = useCallback(() => {
+    setSettings((prev) => {
+      const cur: VisualVibe = prev.vibe ?? 'cyber'
+      const next: VisualVibe = cur === 'cyber' ? 'hyper' : cur === 'hyper' ? 'aurora' : 'cyber'
+      return {
+        ...prev,
+        vibe: next,
+        theme: next === 'aurora' ? 'light' : 'dark',
+      }
+    })
+  }, [])
+
   const toggleTheme = useCallback(() => {
-    setSettings((prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }))
+    setSettings((prev) => {
+      const isCurrentlyLight = (prev.vibe ?? 'cyber') === 'aurora'
+      const nextVibe: VisualVibe = isCurrentlyLight ? 'cyber' : 'aurora'
+      return {
+        ...prev,
+        vibe: nextVibe,
+        theme: nextVibe === 'aurora' ? 'light' : 'dark',
+      }
+    })
   }, [])
 
   const setCashCount = useCallback((denomination: number, count: number) => {
@@ -1145,6 +1181,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const value: ShipperStoreValue = {
     db,
     settings,
+    activeVibe,
     cashCounter,
     toasts,
     isSyncing,
@@ -1162,6 +1199,8 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     dismissToast,
     updateSettings,
     toggleTheme,
+    setVibe,
+    cycleVibe,
     setCashCount,
     resetCashCounter,
     addCashier,

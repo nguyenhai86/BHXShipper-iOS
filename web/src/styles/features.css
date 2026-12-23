@@ -1,87 +1,134 @@
 /* ============================================================
-   SPECIALIZED COMPONENTS (AI SCANNER, CASH COUNTER, VIBRANT CHARTS)
+   V8 CYBER SCANNER HUD, NEON CHARTS & LUMINOUS CASH COUNTER
    ============================================================ */
 .scan-dropzone {
   position: relative;
   overflow: hidden;
-  border: 2px dashed var(--teal-border);
+  border: 2px dashed var(--cyan-border);
   border-radius: var(--radius-xl);
-  padding: 36px 24px;
+  padding: 40px 26px;
   text-align: center;
   background:
-    radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--teal-soft) 65%, transparent), transparent 65%),
-    var(--bg);
+    radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--cyan-soft) 95%, transparent), transparent 64%),
+    radial-gradient(circle at 50% 100%, color-mix(in srgb, var(--brand-soft) 75%, transparent), transparent 62%),
+    color-mix(in srgb, var(--bg) 75%, var(--surface));
   cursor: pointer;
-  transition: border-color 0.22s ease, background 0.22s ease, transform 0.22s var(--ease-spring),
-    box-shadow 0.22s ease;
+  transition: border-color 0.24s ease, background 0.24s ease, transform 0.24s var(--ease-spring),
+    box-shadow 0.24s ease;
+}
+
+/* Futuristic 4-Corner HUD Targeting Reticle Brackets */
+.hud-corner {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-color: var(--cyan);
+  border-style: solid;
+  pointer-events: none;
+  opacity: 0.72;
+  transition: transform 0.24s var(--ease-spring), opacity 0.24s ease, border-color 0.24s ease;
+}
+.hud-corner.tl {
+  top: 14px;
+  left: 14px;
+  border-width: 2.5px 0 0 2.5px;
+  border-top-left-radius: 6px;
+}
+.hud-corner.tr {
+  top: 14px;
+  right: 14px;
+  border-width: 2.5px 2.5px 0 0;
+  border-top-right-radius: 6px;
+}
+.hud-corner.bl {
+  bottom: 14px;
+  left: 14px;
+  border-width: 0 0 2.5px 2.5px;
+  border-bottom-left-radius: 6px;
+}
+.hud-corner.br {
+  bottom: 14px;
+  right: 14px;
+  border-width: 0 2.5px 2.5px 0;
+  border-bottom-right-radius: 6px;
+}
+
+.scan-dropzone:hover .hud-corner,
+.scan-dropzone.drag-over .hud-corner,
+.scan-dropzone.scanning .hud-corner {
+  opacity: 1;
+  border-color: var(--brand-bright);
+  transform: scale(1.16);
 }
 
 .scan-dropzone:hover {
-  border-color: var(--teal);
-  transform: translateY(-2px);
-  box-shadow: 0 14px 30px -12px rgba(13, 148, 136, 0.3);
+  border-color: var(--cyan);
+  transform: translateY(-3px);
+  box-shadow: 0 18px 42px -12px var(--cyan-glow);
 }
 
 .scan-dropzone.drag-over,
 .scan-dropzone.scanning {
   border-color: var(--brand-bright);
-  background:
-    radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--brand-soft) 85%, transparent), transparent 70%),
-    var(--bg);
-  box-shadow: 0 16px 36px -10px var(--brand-glow);
+  box-shadow: 0 20px 48px -10px var(--brand-glow), inset 0 0 36px -12px var(--cyan-glow);
 }
 
-/* Animated scanner laser beam during drag or active AI scan */
-.scan-dropzone.drag-over::after,
-.scan-dropzone.scanning::after {
+/* Always-subtle laser scan sweep on hover, full intensity on drag / scan */
+.scan-dropzone::after {
   content: '';
   position: absolute;
-  left: 6%;
-  right: 6%;
+  left: 5%;
+  right: 5%;
   height: 3px;
   border-radius: 999px;
-  background: linear-gradient(90deg, transparent, #14b8a6, #34d399, #14b8a6, transparent);
-  box-shadow: 0 0 18px 3px rgba(20, 184, 166, 0.55);
+  background: linear-gradient(90deg, transparent, #00e5ff, #00ffb3, #f472b6, #00e5ff, transparent);
+  box-shadow: 0 0 22px 4px rgba(0, 229, 255, 0.65);
   pointer-events: none;
-  animation: scanBeamSweep 2s ease-in-out infinite;
+  opacity: 0;
+}
+
+.scan-dropzone:hover::after,
+.scan-dropzone.drag-over::after,
+.scan-dropzone.scanning::after {
+  animation: scanBeamSweep 2.1s ease-in-out infinite;
 }
 
 .scan-icon-orb {
-  width: 58px;
-  height: 58px;
-  border-radius: 17px;
-  background: linear-gradient(135deg, #14b8a6 0%, #059669 100%);
-  color: #ffffff;
+  width: 66px;
+  height: 66px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, #00ffb3 0%, #06b6d4 55%, #3b82f6 100%);
+  color: #021c18;
   display: grid;
   place-items: center;
-  box-shadow: 0 12px 24px -6px rgba(13, 148, 136, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.35);
-  animation: floatGentle 3.2s ease-in-out infinite;
+  box-shadow: 0 0 30px rgba(0, 229, 255, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  animation: floatGentle 3.2s ease-in-out infinite, orbPulse 4s ease-in-out infinite;
 }
 
 .cash-note-row {
   display: grid;
-  grid-template-columns: 64px auto minmax(0, 1fr);
+  grid-template-columns: 66px auto minmax(0, 1fr);
   align-items: center;
   gap: 11px;
-  padding: 9px 12px;
-  border-radius: 12px;
+  padding: 9.5px 12px;
+  border-radius: 13px;
   border: 1px solid var(--border);
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg-subtle) 65%, var(--surface));
   min-width: 0;
-  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s var(--ease-spring),
-    box-shadow 0.16s ease;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s var(--ease-spring),
+    box-shadow 0.18s ease;
 }
 
 .cash-note-row:hover {
-  border-color: var(--border-strong);
-  background: var(--surface);
-  transform: translateX(2px);
+  border-color: var(--cyan-border);
+  background: var(--surface-elevated);
+  transform: translateX(3px);
 }
 
 .cash-note-row.has-count {
-  background: color-mix(in srgb, var(--brand-soft) 45%, var(--surface));
-  border-color: var(--brand-border);
-  box-shadow: var(--shadow-xs);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--brand-soft) 72%, var(--surface)), var(--surface-elevated));
+  border-color: var(--brand-bright);
+  box-shadow: 0 0 18px -6px var(--brand-glow);
 }
 
 .banknote-tag {
@@ -90,9 +137,9 @@
   font-weight: 800;
   color: #ffffff;
   text-align: center;
-  padding: 5.5px 6px;
-  border-radius: 8px;
-  box-shadow: 0 3px 8px -2px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  padding: 6px 6px;
+  border-radius: 9px;
+  box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.32);
 }
 
 .stepper {
@@ -105,38 +152,37 @@
   width: 30px;
   height: 30px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: 9px;
 }
 
 .stepper input {
-  width: 54px;
+  width: 56px;
   text-align: center;
   font-family: var(--font-mono);
   font-weight: 800;
   padding: 5px 4px;
   border-radius: 9px;
   border: 1px solid var(--border);
-  background: var(--surface);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  background: var(--surface-elevated);
 }
 
 .stepper input:focus {
   outline: none;
-  border-color: var(--brand);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 16%, transparent);
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cyan) 22%, transparent);
 }
 
 /* ============================================================
-   VIBRANT ANIMATED BAR CHART & SHIFT BARS
+   LUMINOUS NEON BAR CHART & TIME-OF-DAY SHIFT BARS
    ============================================================ */
 .bar-chart {
   display: flex;
   align-items: flex-end;
   gap: 9px;
-  height: 202px;
-  padding: 16px 6px 4px;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--bg) 68%, var(--surface));
+  height: 206px;
+  padding: 18px 8px 6px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg) 65%, var(--surface));
   border: 1px solid var(--border);
 }
 
@@ -164,10 +210,10 @@
 
 .bar-fill {
   width: 72%;
-  max-width: 38px;
-  border-radius: 9px 9px 3px 3px;
-  background: linear-gradient(180deg, #34d399 0%, #059669 100%);
-  box-shadow: 0 8px 18px -4px rgba(5, 150, 105, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  max-width: 40px;
+  border-radius: 10px 10px 3px 3px;
+  background: linear-gradient(180deg, #00ffb3 0%, #10b981 55%, #059669 100%);
+  box-shadow: 0 0 22px -3px rgba(0, 255, 179, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.55);
   transform-origin: bottom;
   animation: barRise 0.55s var(--ease-spring) both;
   transition: transform 0.22s var(--ease-spring), filter 0.2s ease, box-shadow 0.2s ease;
@@ -175,8 +221,8 @@
 }
 
 .bar-fill.past {
-  background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
-  box-shadow: 0 6px 14px -5px rgba(2, 132, 199, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  background: linear-gradient(180deg, #67e8f9 0%, #0ea5e9 55%, #2563eb 100%);
+  box-shadow: 0 0 18px -4px rgba(14, 165, 233, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
 .bar-fill.zero {
@@ -184,17 +230,17 @@
   height: 4px !important;
   background: var(--border-strong);
   box-shadow: none;
-  opacity: 0.65;
+  opacity: 0.5;
 }
 
 .bar-col:hover .bar-fill:not(.zero) {
-  transform: scaleY(1.05) scaleX(1.08);
-  filter: brightness(1.08);
+  transform: scaleY(1.06) scaleX(1.1);
+  filter: brightness(1.15);
 }
 
 .bar-val {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--text);
   line-height: 1;
@@ -202,8 +248,8 @@
 }
 
 .bar-col:hover .bar-val {
-  transform: translateY(-2px) scale(1.1);
-  color: var(--brand);
+  transform: translateY(-3px) scale(1.14);
+  color: var(--cyan);
 }
 
 .bar-label {
@@ -214,7 +260,7 @@
 }
 
 .bar-label.today {
-  color: var(--brand);
+  color: var(--brand-bright);
   font-weight: 800;
 }
 
@@ -223,28 +269,34 @@
   border-radius: 999px;
   background: var(--bg-subtle);
   overflow: hidden;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.14);
 }
 
 .progress-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #10b981 0%, #34d399 55%, #0ea5e9 100%);
+  background: linear-gradient(90deg, #10b981 0%, #00ffb3 45%, #06b6d4 100%);
   background-size: 200% 100%;
+  animation: progressShimmer 4s linear infinite;
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.55);
   transition: width 0.5s var(--ease-spring);
 }
 
 .progress-fill.shift-morning {
-  background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 100%);
+  background: linear-gradient(90deg, #f59e0b 0%, #fde047 100%);
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.55);
 }
 .progress-fill.shift-noon {
-  background: linear-gradient(90deg, #ea580c 0%, #fb923c 100%);
+  background: linear-gradient(90deg, #ea580c 0%, #fb7185 100%);
+  box-shadow: 0 0 12px rgba(249, 115, 22, 0.55);
 }
 .progress-fill.shift-afternoon {
-  background: linear-gradient(90deg, #0284c7 0%, #38bdf8 100%);
+  background: linear-gradient(90deg, #0284c7 0%, #22d3ee 100%);
+  box-shadow: 0 0 12px rgba(6, 182, 212, 0.55);
 }
 .progress-fill.shift-evening {
-  background: linear-gradient(90deg, #0d9488 0%, #2dd4bf 100%);
+  background: linear-gradient(90deg, #0d9488 0%, #34d399 100%);
+  box-shadow: 0 0 12px rgba(45, 212, 191, 0.55);
 }
 
 .empty-state {
@@ -276,28 +328,27 @@
   margin: 4px 0;
 }
 
-/* Reconcile live match banner */
 .reconcile-banner {
-  padding: 17px 18px;
+  padding: 18px 19px;
   border-radius: var(--radius-lg);
   border: 1.5px solid var(--border);
   transition: background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
 }
 
 .reconcile-banner.emerald {
-  background: linear-gradient(135deg, var(--brand-soft), color-mix(in srgb, var(--teal-soft) 50%, var(--surface)));
-  border-color: var(--brand-border);
-  box-shadow: 0 10px 24px -10px var(--brand-glow);
+  background: linear-gradient(135deg, var(--brand-soft), color-mix(in srgb, var(--cyan-soft) 65%, var(--surface)));
+  border-color: var(--brand-bright);
+  box-shadow: 0 0 28px -6px var(--brand-glow);
 }
 
 .reconcile-banner.blue {
-  background: linear-gradient(135deg, var(--blue-soft), var(--surface));
-  border-color: var(--blue-border);
-  box-shadow: 0 10px 24px -10px var(--blue-glow);
+  background: linear-gradient(135deg, var(--blue-soft), color-mix(in srgb, var(--cyan-soft) 50%, var(--surface)));
+  border-color: var(--cyan);
+  box-shadow: 0 0 28px -6px var(--cyan-glow);
 }
 
 .reconcile-banner.red {
-  background: linear-gradient(135deg, var(--red-soft), var(--surface));
-  border-color: var(--red-border);
-  box-shadow: 0 10px 24px -10px var(--red-glow);
+  background: linear-gradient(135deg, var(--red-soft), color-mix(in srgb, var(--pink-soft) 45%, var(--surface)));
+  border-color: var(--red-bright);
+  box-shadow: 0 0 28px -6px var(--red-glow);
 }

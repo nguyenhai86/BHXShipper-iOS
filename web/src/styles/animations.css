@@ -1,23 +1,33 @@
 /* ============================================================
-   BHX SHIPPER WEB V7 — MOTION & MICRO-ANIMATIONS
-   Hardware-accelerated transforms & opacity only
+   BHX SHIPPER WEB V8 — HOLOGRAPHIC & HYPER-MOTION ENGINE
    ============================================================ */
+
+@keyframes holoRotate {
+  from {
+    --holo-angle: 0deg;
+  }
+  to {
+    --holo-angle: 360deg;
+  }
+}
 
 @keyframes pageFadeSlide {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(14px) scale(0.99);
+    filter: blur(4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
+    filter: blur(0);
   }
 }
 
 @keyframes staggerReveal {
   from {
     opacity: 0;
-    transform: translateY(14px) scale(0.985);
+    transform: translateY(16px) scale(0.975);
   }
   to {
     opacity: 1;
@@ -28,11 +38,13 @@
 @keyframes modalPopIn {
   from {
     opacity: 0;
-    transform: translateY(14px) scale(0.955);
+    transform: translateY(18px) scale(0.93);
+    filter: blur(4px);
   }
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+    filter: blur(0);
   }
 }
 
@@ -48,7 +60,7 @@
 @keyframes drawerSlideIn {
   from {
     opacity: 0;
-    transform: translateX(36px);
+    transform: translateX(48px);
   }
   to {
     opacity: 1;
@@ -59,7 +71,7 @@
 @keyframes toastSlideIn {
   from {
     opacity: 0;
-    transform: translateX(28px) scale(0.95);
+    transform: translateX(34px) scale(0.92);
   }
   to {
     opacity: 1;
@@ -70,25 +82,25 @@
 @keyframes livePulseRing {
   0% {
     transform: scale(1);
-    opacity: 0.7;
+    opacity: 0.85;
   }
   70% {
-    transform: scale(2.35);
+    transform: scale(2.7);
     opacity: 0;
   }
   100% {
-    transform: scale(2.35);
+    transform: scale(2.7);
     opacity: 0;
   }
 }
 
 @keyframes heroSheenSweep {
   0% {
-    transform: translateX(-140%) skewX(-22deg);
+    transform: translateX(-160%) skewX(-24deg);
   }
-  28%,
+  26%,
   100% {
-    transform: translateX(240%) skewX(-22deg);
+    transform: translateX(260%) skewX(-24deg);
   }
 }
 
@@ -104,7 +116,7 @@
 @keyframes barRise {
   from {
     transform: scaleY(0);
-    opacity: 0.35;
+    opacity: 0.25;
   }
   to {
     transform: scaleY(1);
@@ -114,17 +126,17 @@
 
 @keyframes scanBeamSweep {
   0% {
-    top: 8%;
+    top: 6%;
     opacity: 0;
   }
-  12% {
+  10% {
     opacity: 1;
   }
-  88% {
+  90% {
     opacity: 1;
   }
   100% {
-    top: 90%;
+    top: 92%;
     opacity: 0;
   }
 }
@@ -132,10 +144,20 @@
 @keyframes floatGentle {
   0%,
   100% {
-    transform: translateY(0);
+    transform: translateY(0) rotate(0deg);
   }
   50% {
-    transform: translateY(-4px);
+    transform: translateY(-6px) rotate(1.5deg);
+  }
+}
+
+@keyframes orbPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 22px rgba(0, 229, 255, 0.45), 0 0 44px rgba(16, 185, 129, 0.25);
+  }
+  50% {
+    box-shadow: 0 0 34px rgba(0, 255, 179, 0.72), 0 0 64px rgba(236, 72, 153, 0.35);
   }
 }
 
@@ -150,10 +172,10 @@
 
 @keyframes copiedPop {
   0% {
-    transform: scale(0.92);
+    transform: scale(0.9);
   }
   50% {
-    transform: scale(1.06);
+    transform: scale(1.1);
   }
   100% {
     transform: scale(1);
@@ -161,28 +183,27 @@
 }
 
 .page-stage {
-  animation: pageFadeSlide 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: pageFadeSlide 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .spin {
-  animation: spin 0.9s linear infinite;
+  animation: spin 0.85s linear infinite;
 }
 
-/* Staggered KPI grid entrance */
 .kpi-grid > .kpi-card {
-  animation: staggerReveal 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: staggerReveal 0.44s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .kpi-grid > .kpi-card:nth-child(1) {
   animation-delay: 0.03s;
 }
 .kpi-grid > .kpi-card:nth-child(2) {
-  animation-delay: 0.08s;
+  animation-delay: 0.09s;
 }
 .kpi-grid > .kpi-card:nth-child(3) {
-  animation-delay: 0.13s;
+  animation-delay: 0.15s;
 }
 .kpi-grid > .kpi-card:nth-child(4) {
-  animation-delay: 0.18s;
+  animation-delay: 0.21s;
 }
 
 @media (prefers-reduced-motion: reduce) {

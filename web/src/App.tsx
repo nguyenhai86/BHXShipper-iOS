@@ -13,13 +13,15 @@ import {
   ScanLine,
   Search,
   Settings,
+  Sparkles,
   Sun,
   Truck,
   Users,
   X,
+  Zap,
 } from 'lucide-react'
 import { ShipperStoreProvider, useShipperStore } from './store/useShipperStore'
-import type { Customer } from './domain'
+import type { Customer, VisualVibe } from './domain'
 import { isCustomerOwing, needsCashHandover } from './domain'
 import { DashboardPage } from './pages/DashboardPage'
 import { OrdersPage } from './pages/OrdersPage'
@@ -39,9 +41,16 @@ import {
 import type { ZaloModalContext } from './components/modals'
 import { buildMagicSetupLink } from './utils/configTransfer'
 import { copyTextReliable } from './components/common/CopyOVButton'
+import { AuroraStage } from './components/common/AuroraStage'
 
 type TabKey = 'dashboard' | 'orders' | 'scan' | 'customers' | 'sales' | 'reconcile' | 'settings'
 type NavAccent = 'emerald' | 'blue' | 'teal' | 'amber' | 'sky' | 'orange' | 'slate'
+
+const VIBE_LABELS: Record<VisualVibe, { label: string; color: string }> = {
+  cyber: { label: 'Cyber Ảo Ma', color: '#22d3ee' },
+  hyper: { label: 'Hyper Neon', color: '#00ffb3' },
+  aurora: { label: 'Pha Lê Sáng', color: '#0ea5e9' },
+}
 
 const PAGE_META: Record<
   TabKey,
@@ -69,11 +78,13 @@ const AppShell: React.FC = () => {
   const {
     db,
     settings,
+    activeVibe,
     toasts,
     isSyncing,
     pendingSyncCount,
     dismissToast,
     toggleTheme,
+    cycleVibe,
     syncTwoWay,
     notify,
   } = useShipperStore()
@@ -116,6 +127,7 @@ const AppShell: React.FC = () => {
   const hasSupabase = Boolean(settings.supabaseUrl.trim() && settings.supabaseAnonKey.trim())
   const currentMeta = PAGE_META[activeTab]
   const TopbarIcon = currentMeta.icon
+  const vibeMeta = VIBE_LABELS[activeVibe]
 
   const navigateTo = (tab: string) => {
     setActiveTab(tab as TabKey)
@@ -135,209 +147,224 @@ const AppShell: React.FC = () => {
   }
 
   return (
-    <div className="app-shell">
-      {mobileMenuOpen && <div className="sidebar-scrim" onClick={() => setMobileMenuOpen(false)} />}
+    <>
+      <AuroraStage vibe={activeVibe} />
+      <div className="app-shell">
+        {mobileMenuOpen && <div className="sidebar-scrim" onClick={() => setMobileMenuOpen(false)} />}
 
-      {/* Command Center Sidebar */}
-      <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`}>
-        <div className="sidebar-brand">
-          <div className="brand-mark">
-            <Truck size={21} />
-          </div>
-          <div>
-            <div className="brand-title">BHX Shipper</div>
-            <div className="brand-sub">Command Laptop V7.0</div>
-          </div>
-        </div>
-
-        <nav className="sidebar-nav">
-          <div className="nav-section-label">Điều hành ca</div>
-          <button
-            className={`nav-item ${activeTab === 'dashboard' ? 'active' : ''}`}
-            data-accent="emerald"
-            onClick={() => navigateTo('dashboard')}
-          >
-            <span className="nav-icon-box">
-              <LayoutDashboard size={16} />
-            </span>
-            <span>Tổng quan</span>
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'orders' ? 'active' : ''}`}
-            data-accent="blue"
-            onClick={() => navigateTo('orders')}
-          >
-            <span className="nav-icon-box">
-              <ClipboardList size={16} />
-            </span>
-            <span>Đơn hàng</span>
-            {badges.unpaid > 0 ? (
-              <span className="nav-badge danger">{badges.unpaid} nợ</span>
-            ) : (
-              <span className="nav-badge">{db.orders.length}</span>
-            )}
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'scan' ? 'active' : ''}`}
-            data-accent="teal"
-            onClick={() => navigateTo('scan')}
-          >
-            <span className="nav-icon-box">
-              <ScanLine size={16} />
-            </span>
-            <span>Quét AI hóa đơn</span>
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'reconcile' ? 'active' : ''}`}
-            data-accent="amber"
-            onClick={() => navigateTo('reconcile')}
-          >
-            <span className="nav-icon-box">
-              <Banknote size={16} />
-            </span>
-            <span>Đối soát &amp; Đếm tiền</span>
-            {badges.pendingCash > 0 && <span className="nav-badge warn">{badges.pendingCash}</span>}
-          </button>
-
-          <div className="nav-section-label">Khách hàng &amp; Bán thêm</div>
-          <button
-            className={`nav-item ${activeTab === 'customers' ? 'active' : ''}`}
-            data-accent="sky"
-            onClick={() => navigateTo('customers')}
-          >
-            <span className="nav-icon-box">
-              <Users size={16} />
-            </span>
-            <span>Khách hàng</span>
-            <span className="nav-badge">{db.customers.length}</span>
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'sales' ? 'active' : ''}`}
-            data-accent="orange"
-            onClick={() => navigateTo('sales')}
-          >
-            <span className="nav-icon-box">
-              <CalendarClock size={16} />
-            </span>
-            <span>Hẹn &amp; Chào hàng</span>
-            {badges.openPromises > 0 && <span className="nav-badge warn">{badges.openPromises}</span>}
-          </button>
-
-          <div className="nav-section-label">Hệ thống</div>
-          <button
-            className={`nav-item ${activeTab === 'settings' ? 'active' : ''}`}
-            data-accent="slate"
-            onClick={() => navigateTo('settings')}
-          >
-            <span className="nav-icon-box">
-              <Settings size={16} />
-            </span>
-            <span>Cài đặt &amp; Đồng bộ</span>
-          </button>
-        </nav>
-
-        <div className="sidebar-footer">
-          <div className="sync-pill">
-            <span
-              className={`sync-dot ${!hasSupabase ? '' : pendingSyncCount > 0 ? 'pending' : 'online'}`}
-            />
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontWeight: 700, fontSize: 12 }}>
-                {!hasSupabase
-                  ? 'Chưa kết nối Supabase'
-                  : pendingSyncCount > 0
-                    ? `${pendingSyncCount} thay đổi chờ đồng bộ`
-                    : 'Đã đồng bộ Cloud'}
-              </div>
-              <div className="field-hint" style={{ fontSize: 11 }}>
-                {hasSupabase ? 'iPhone ↔ Laptop 2 chiều' : 'Nhấn Cài đặt để kết nối'}
-              </div>
+        {/* Command Center Sidebar */}
+        <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`}>
+          <div className="sidebar-brand">
+            <div className="brand-mark">
+              <Truck size={21} />
             </div>
-          </div>
-          {hasSupabase ? (
-            <button
-              className="btn btn-primary btn-sm"
-              style={{ width: '100%' }}
-              disabled={isSyncing}
-              onClick={() => void syncTwoWay()}
-            >
-              {isSyncing ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
-              Đồng bộ ngay
-            </button>
-          ) : (
-            <button className="btn btn-sm" style={{ width: '100%' }} onClick={() => navigateTo('settings')}>
-              <Cloud size={13} /> Nhập Key kết nối iPhone
-            </button>
-          )}
-        </div>
-      </aside>
-
-      {/* Main Column */}
-      <div className="main-col">
-        <header className="topbar">
-          <div className="topbar-left">
-            <button
-              className="btn btn-icon mobile-menu-btn"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Mở menu"
-            >
-              <Menu size={18} />
-            </button>
-            <div className={`topbar-page-badge accent-${currentMeta.accent}`}>
-              <TopbarIcon size={18} />
-            </div>
-            <div style={{ minWidth: 0 }}>
-              <h1 className="topbar-title">{currentMeta.title}</h1>
-              <div className="topbar-date">{formatTodayVN()}</div>
+            <div>
+              <div className="brand-title">BHX Shipper</div>
+              <div className="brand-sub">Hyper-Aurora V8.0</div>
             </div>
           </div>
 
-          <div className="topbar-right">
-            <button className="search-trigger" onClick={() => setQuickSearchOpen(true)}>
-              <Search size={14} />
-              <span>Tìm nhanh đơn, khách...</span>
-              <span className="kbd">Ctrl K</span>
+          <nav className="sidebar-nav">
+            <div className="nav-section-label">Điều hành ca</div>
+            <button
+              className={`nav-item ${activeTab === 'dashboard' ? 'active' : ''}`}
+              data-accent="emerald"
+              onClick={() => navigateTo('dashboard')}
+            >
+              <span className="nav-icon-box">
+                <LayoutDashboard size={16} />
+              </span>
+              <span>Tổng quan</span>
             </button>
 
-            {hasSupabase && (
-              <>
-                <button
-                  className="btn btn-sm"
-                  onClick={() => void handleCopyQuickLink()}
-                  title="Copy Link Riêng mở trên mọi máy không cần đăng nhập hay nhập lại Key"
-                >
-                  <Link2 size={14} />
-                  <span>Link 1 chạm</span>
-                </button>
-                <button
-                  className="btn btn-sm btn-primary"
-                  disabled={isSyncing}
-                  onClick={() => void syncTwoWay()}
-                  title="Đồng bộ 2 chiều với Supabase"
-                >
-                  {isSyncing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-                  <span>Sync</span>
-                </button>
-              </>
-            )}
-
             <button
-              className="btn btn-icon"
-              onClick={toggleTheme}
-              title={settings.theme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
+              className={`nav-item ${activeTab === 'orders' ? 'active' : ''}`}
+              data-accent="blue"
+              onClick={() => navigateTo('orders')}
             >
-              {settings.theme === 'dark' ? (
-                <Sun size={16} color="#fbbf24" />
+              <span className="nav-icon-box">
+                <ClipboardList size={16} />
+              </span>
+              <span>Đơn hàng</span>
+              {badges.unpaid > 0 ? (
+                <span className="nav-badge danger">{badges.unpaid} nợ</span>
               ) : (
-                <Moon size={16} color="#0284c7" />
+                <span className="nav-badge">{db.orders.length}</span>
               )}
             </button>
+
+            <button
+              className={`nav-item ${activeTab === 'scan' ? 'active' : ''}`}
+              data-accent="teal"
+              onClick={() => navigateTo('scan')}
+            >
+              <span className="nav-icon-box">
+                <ScanLine size={16} />
+              </span>
+              <span>Quét AI hóa đơn</span>
+            </button>
+
+            <button
+              className={`nav-item ${activeTab === 'reconcile' ? 'active' : ''}`}
+              data-accent="amber"
+              onClick={() => navigateTo('reconcile')}
+            >
+              <span className="nav-icon-box">
+                <Banknote size={16} />
+              </span>
+              <span>Đối soát &amp; Đếm tiền</span>
+              {badges.pendingCash > 0 && <span className="nav-badge warn">{badges.pendingCash}</span>}
+            </button>
+
+            <div className="nav-section-label">Khách hàng &amp; Bán thêm</div>
+            <button
+              className={`nav-item ${activeTab === 'customers' ? 'active' : ''}`}
+              data-accent="sky"
+              onClick={() => navigateTo('customers')}
+            >
+              <span className="nav-icon-box">
+                <Users size={16} />
+              </span>
+              <span>Khách hàng</span>
+              <span className="nav-badge">{db.customers.length}</span>
+            </button>
+
+            <button
+              className={`nav-item ${activeTab === 'sales' ? 'active' : ''}`}
+              data-accent="orange"
+              onClick={() => navigateTo('sales')}
+            >
+              <span className="nav-icon-box">
+                <CalendarClock size={16} />
+              </span>
+              <span>Hẹn &amp; Chào hàng</span>
+              {badges.openPromises > 0 && <span className="nav-badge warn">{badges.openPromises}</span>}
+            </button>
+
+            <div className="nav-section-label">Hệ thống</div>
+            <button
+              className={`nav-item ${activeTab === 'settings' ? 'active' : ''}`}
+              data-accent="slate"
+              onClick={() => navigateTo('settings')}
+            >
+              <span className="nav-icon-box">
+                <Settings size={16} />
+              </span>
+              <span>Cài đặt &amp; Đồng bộ</span>
+            </button>
+          </nav>
+
+          <div className="sidebar-footer">
+            <div className="sync-pill">
+              <span
+                className={`sync-dot ${!hasSupabase ? '' : pendingSyncCount > 0 ? 'pending' : 'online'}`}
+              />
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontWeight: 700, fontSize: 12 }}>
+                  {!hasSupabase
+                    ? 'Chưa kết nối Supabase'
+                    : pendingSyncCount > 0
+                      ? `${pendingSyncCount} thay đổi chờ đồng bộ`
+                      : 'Đã đồng bộ Cloud'}
+                </div>
+                <div className="field-hint" style={{ fontSize: 11 }}>
+                  {hasSupabase ? 'iPhone ↔ Laptop 2 chiều' : 'Nhấn Cài đặt để kết nối'}
+                </div>
+              </div>
+            </div>
+            {hasSupabase ? (
+              <button
+                className="btn btn-primary btn-sm"
+                style={{ width: '100%' }}
+                disabled={isSyncing}
+                onClick={() => void syncTwoWay()}
+              >
+                {isSyncing ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
+                Đồng bộ ngay
+              </button>
+            ) : (
+              <button className="btn btn-sm" style={{ width: '100%' }} onClick={() => navigateTo('settings')}>
+                <Cloud size={13} /> Nhập Key kết nối iPhone
+              </button>
+            )}
           </div>
-        </header>
+        </aside>
+
+        {/* Main Column */}
+        <div className="main-col">
+          <header className="topbar">
+            <div className="topbar-left">
+              <button
+                className="btn btn-icon mobile-menu-btn"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Mở menu"
+              >
+                <Menu size={18} />
+              </button>
+              <div className={`topbar-page-badge accent-${currentMeta.accent}`}>
+                <TopbarIcon size={18} />
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <h1 className="topbar-title">{currentMeta.title}</h1>
+                <div className="topbar-date">{formatTodayVN()}</div>
+              </div>
+            </div>
+
+            <div className="topbar-right">
+              <button className="search-trigger" onClick={() => setQuickSearchOpen(true)}>
+                <Search size={14} />
+                <span>Tìm nhanh đơn, khách...</span>
+                <span className="kbd">Ctrl K</span>
+              </button>
+
+              <button
+                className="vibe-pill"
+                onClick={cycleVibe}
+                title="Đổi chế độ Ảo Ma: Cyber Ảo Ma → Hyper Neon → Pha Lê Sáng"
+              >
+                {activeVibe === 'hyper' ? (
+                  <Zap size={14} color={vibeMeta.color} />
+                ) : (
+                  <Sparkles size={14} color={vibeMeta.color} />
+                )}
+                <span className="vibe-label-text">{vibeMeta.label}</span>
+              </button>
+
+              {hasSupabase && (
+                <>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => void handleCopyQuickLink()}
+                    title="Copy Link Riêng mở trên mọi máy không cần đăng nhập hay nhập lại Key"
+                  >
+                    <Link2 size={14} />
+                    <span>Link 1 chạm</span>
+                  </button>
+                  <button
+                    className="btn btn-sm btn-primary"
+                    disabled={isSyncing}
+                    onClick={() => void syncTwoWay()}
+                    title="Đồng bộ 2 chiều với Supabase"
+                  >
+                    {isSyncing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                    <span>Sync</span>
+                  </button>
+                </>
+              )}
+
+              <button
+                className="btn btn-icon"
+                onClick={toggleTheme}
+                title={activeVibe === 'aurora' ? 'Chuyển sang Cyber Ảo Ma (Tối)' : 'Chuyển sang Pha Lê Sáng'}
+              >
+                {activeVibe === 'aurora' ? (
+                  <Moon size={16} color="#0284c7" />
+                ) : (
+                  <Sun size={16} color="#fbbf24" />
+                )}
+              </button>
+            </div>
+          </header>
 
         <main className="page-body">
           <div key={activeTab} className="page-stage">
@@ -437,6 +464,7 @@ const AppShell: React.FC = () => {
         ))}
       </div>
     </div>
+    </>
   )
 }
 

@@ -121,7 +121,36 @@ export const SalesAndPromisesPage: React.FC<SalesAndPromisesPageProps> = ({ onOp
   }
 
   return (
-    <div className="grid-2" style={{ alignItems: 'start' }}>
+    <div className="col-stack" style={{ gap: 18 }}>
+      {/* Holographic Sales Radar Banner */}
+      <div className="page-hero-banner banner-orange">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div className="banner-orb">
+            <Sparkles size={23} />
+          </div>
+          <div>
+            <div className="banner-kicker">Radar chăm sóc &amp; bán thêm</div>
+            <h2 className="banner-title">Hẹn có hàng, nợ hàng &amp; chào hàng Zalo</h2>
+            <div className="banner-sub">Không bỏ sót lời hứa giao bù — gom nhóm khách theo món khuyến mãi để nhắn 1 chạm</div>
+          </div>
+        </div>
+        <div className="banner-metrics">
+          <div className="banner-metric-chip">
+            <span className="banner-metric-label">Lời hẹn đang mở</span>
+            <span className="banner-metric-val" style={{ color: '#fde68a' }}>
+              {db.customerPromises.filter((p) => !p.isCompleted).length} việc
+            </span>
+          </div>
+          <div className="banner-metric-chip">
+            <span className="banner-metric-label">Khách chào hàng</span>
+            <span className="banner-metric-val" style={{ color: '#6ee7b7' }}>
+              {db.customerInterests.length} khách
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid-2" style={{ alignItems: 'start' }}>
       {/* LEFT: PROMISES */}
       <div className="card col-stack" style={{ gap: 14 }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
@@ -456,6 +485,7 @@ export const SalesAndPromisesPage: React.FC<SalesAndPromisesPageProps> = ({ onOp
           </div>
         )}
       </div>
+    </div>
     </div>
   )
 }

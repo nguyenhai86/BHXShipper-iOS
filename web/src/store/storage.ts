@@ -81,7 +81,8 @@ export function createInitialSettings(): WebAppSettings {
     estimatedBonusPerOrder: 5000,
     openingChangeFund: 200000,
     zaloTemplates: DEFAULT_ZALO_TEMPLATES,
-    theme: 'light',
+    theme: 'dark',
+    vibe: 'cyber',
   }
 }
 

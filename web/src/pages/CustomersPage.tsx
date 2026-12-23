@@ -166,7 +166,37 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
   const activeAvatar = activeCustomer ? customerAvatarStyle(activeCustomer.name) : null
 
   return (
-    <div className="grid-crm">
+    <div className="col-stack" style={{ gap: 18 }}>
+      {/* Holographic CRM Command Banner */}
+      <div className="page-hero-banner banner-sky">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div className="banner-orb">
+            <UserPlus size={23} />
+          </div>
+          <div>
+            <div className="banner-kicker">Hệ thống quản lý khách hàng CRM</div>
+            <h2 className="banner-title">Danh bạ, định vị GPS &amp; lịch sử giao</h2>
+            <div className="banner-sub">Tra cứu nhanh ảnh nhà, phân loại rủi ro, nhắc nợ Zalo &amp; lịch sử mua hàng</div>
+          </div>
+        </div>
+        <div className="banner-metrics">
+          <div className="banner-metric-chip">
+            <span className="banner-metric-label">Tổng khách hàng</span>
+            <span className="banner-metric-val">{db.customers.length} khách</span>
+          </div>
+          <div className="banner-metric-chip">
+            <span className="banner-metric-label">Có tọa độ GPS</span>
+            <span className="banner-metric-val" style={{ color: '#6ee7b7' }}>
+              {db.customers.filter((c) => c.latitude != null && c.longitude != null).length} nhà
+            </span>
+          </div>
+          <button className="btn btn-white" onClick={() => onOpenCustomerForm({})}>
+            <UserPlus size={15} /> Thêm khách mới
+          </button>
+        </div>
+      </div>
+
+      <div className="grid-crm">
       {/* Left Master List */}
       <div className="card" style={{ padding: 16 }}>
         <div className="row-stack" style={{ marginBottom: 11 }}>
@@ -590,6 +620,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
           </div>
         )}
       </div>
+    </div>
     </div>
   )
 }

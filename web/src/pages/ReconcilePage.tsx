@@ -56,7 +56,39 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({ onOpenHandover, on
         : `ĐANG THIẾU ${formatVND(Math.abs(cashDelta))}`
 
   return (
-    <div className="grid-asymmetric" style={{ alignItems: 'start' }}>
+    <div className="col-stack" style={{ gap: 18 }}>
+      {/* Holographic Cash Vault Banner */}
+      <div className="page-hero-banner banner-amber">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div className="banner-orb">
+            <Banknote size={24} />
+          </div>
+          <div>
+            <div className="banner-kicker">Két tiền &amp; đối soát cuối ca</div>
+            <h2 className="banner-title">Kiểm đếm tiền mặt 9 mệnh giá</h2>
+            <div className="banner-sub">Tự động tách quỹ tiền thối đầu ca, tiền mặt đang cầm, CK cá nhân &amp; khách nợ</div>
+          </div>
+        </div>
+        <div className="banner-metrics">
+          <div className="banner-metric-chip">
+            <span className="banner-metric-label">Phải nộp siêu thị</span>
+            <span className="banner-metric-val" style={{ color: '#6ee7b7' }}>
+              {formatVND(reconciliation.totalPendingToShop)}
+            </span>
+          </div>
+          <div className="banner-metric-chip">
+            <span className="banner-metric-label">Trạng thái đếm</span>
+            <span
+              className="banner-metric-val"
+              style={{ color: cashDelta === 0 ? '#6ee7b7' : cashDelta > 0 ? '#67e8f9' : '#fecdd3' }}
+            >
+              {cashDelta === 0 ? 'KHỚP 100%' : cashDelta > 0 ? `+${formatVND(cashDelta)}` : `-${formatVND(Math.abs(cashDelta))}`}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid-asymmetric" style={{ alignItems: 'start' }}>
       {/* LEFT: Cash Reconciliation + Checklist + Handover Batches */}
       <div className="col-stack" style={{ gap: 18 }}>
         <div className="card col-stack" style={{ gap: 16 }}>
@@ -328,6 +360,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({ onOpenHandover, on
           })}
         </div>
       </div>
+    </div>
     </div>
   )
 }

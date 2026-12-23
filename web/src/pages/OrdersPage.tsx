@@ -214,7 +214,49 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
   }
 
   return (
-    <div className="col-stack" style={{ gap: 16 }}>
+    <div className="col-stack" style={{ gap: 18 }}>
+      {/* Holographic Orders Command Banner */}
+      <div className="page-hero-banner banner-blue">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div className="banner-orb">
+            <Wallet size={23} />
+          </div>
+          <div>
+            <div className="banner-kicker">Trung tâm điều phối đơn hàng</div>
+            <h2 className="banner-title">
+              {dateFilter === 'today'
+                ? 'Đơn giao hôm nay'
+                : dateFilter === 'yesterday'
+                  ? 'Đơn giao hôm qua'
+                  : dateFilter === '7d'
+                    ? 'Đơn trong 7 ngày qua'
+                    : dateFilter === 'month'
+                      ? 'Đơn trong tháng này'
+                      : 'Toàn bộ sổ đơn hàng'}
+            </h2>
+            <div className="banner-sub">Bấm vào mã OV để sao chép siêu tốc · Bấm dòng bất kỳ để mở chi tiết</div>
+          </div>
+        </div>
+        <div className="banner-metrics">
+          <div className="banner-metric-chip">
+            <span className="banner-metric-label">Số đơn lọc</span>
+            <span className="banner-metric-val">{filteredSummary.count} đơn</span>
+          </div>
+          <div className="banner-metric-chip">
+            <span className="banner-metric-label">Tổng cần thu</span>
+            <span className="banner-metric-val" style={{ color: '#6ee7b7' }}>
+              {formatVND(filteredSummary.collect)}
+            </span>
+          </div>
+          <div className="banner-metric-chip">
+            <span className="banner-metric-label">Đang chờ nộp</span>
+            <span className="banner-metric-val" style={{ color: '#fde68a' }}>
+              {formatVND(filteredSummary.pending)}
+            </span>
+          </div>
+        </div>
+      </div>
+
       {/* Filter & Search Card */}
       <div className="card" style={{ padding: '16px 18px' }}>
         <div className="toolbar" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
