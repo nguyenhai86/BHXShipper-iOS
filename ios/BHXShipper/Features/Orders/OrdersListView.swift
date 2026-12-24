@@ -34,6 +34,7 @@ struct OrdersListView: View {
     @State private var searchText: String = ""
     @State private var filterStatus: OrderStatus? = nil
     @State private var filterOnlyUnpaidByCustomer: Bool = false
+    @State private var filterOnlyDistanceComplaints: Bool = false
     @State private var filterOrderType: OrderType? = nil
     @State private var filterPayment: PaymentMethod? = nil
 
@@ -95,6 +96,7 @@ struct OrdersListView: View {
 
         return dateScopedOrders.filter { order in
             if filterOnlyUnpaidByCustomer && !order.isCustomerOwing { return false }
+            if filterOnlyDistanceComplaints && !order.needsDistanceComplaint { return false }
             if let st = filterStatus, order.status != st { return false }
             if let ot = filterOrderType, order.orderType != ot { return false }
             if let pm = filterPayment, order.paymentMethod != pm { return false }
@@ -210,14 +212,18 @@ struct OrdersListView: View {
                 // Status chips (Icon-first)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        statusChip("Tất cả (\(dateScopedOrders.count))", icon: nil, active: filterStatus == nil && !filterOnlyUnpaidByCustomer) {
+                        statusChip("Tất cả (\(dateScopedOrders.count))", icon: nil, active: filterStatus == nil && !filterOnlyUnpaidByCustomer && !filterOnlyDistanceComplaints) {
                             filterStatus = nil
                             filterOnlyUnpaidByCustomer = false
+                            filterOnlyDistanceComplaints = false
                         }
                         let unpaidCount = dateScopedOrders.filter { $0.isCustomerOwing }.count
                         Button {
                             filterOnlyUnpaidByCustomer.toggle()
-                            if filterOnlyUnpaidByCustomer { filterStatus = nil }
+                            if filterOnlyUnpaidByCustomer {
+                                filterStatus = nil
+                                filterOnlyDistanceComplaints = false
+                            }
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "exclamationmark.circle.fill")
@@ -227,15 +233,38 @@ struct OrdersListView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(filterOnlyUnpaidByCustomer ? Color.red : (unpaidCount > 0 ? Color.red.opacity(0.14) : Color(.secondarySystemBackground)))
+                            .background(filterOnlyUnpaidByCustomer ? Color.red : (unpaidCount > 0 ? Color.red.opacity(0.14) : Color.primary.opacity(0.08)))
                             .foregroundColor(filterOnlyUnpaidByCustomer ? .white : (unpaidCount > 0 ? .red : .primary))
                             .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
 
-                        ForEach(quickStatuses) { st in
-                            statusChip(st.displayName, icon: st.iconName, active: filterStatus == st && !filterOnlyUnpaidByCustomer) {
+                        let complaintCount = dateScopedOrders.filter { $0.needsDistanceComplaint }.count
+                        Button {
+                            filterOnlyDistanceComplaints.toggle()
+                            if filterOnlyDistanceComplaints {
+                                filterStatus = nil
                                 filterOnlyUnpaidByCustomer = false
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "flag.fill")
+                                    .font(.caption2)
+                                Text(complaintCount > 0 ? "Phản ánh km (\(complaintCount))" : "Phản ánh km")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(filterOnlyDistanceComplaints ? BHXTheme.neonAmber : (complaintCount > 0 ? BHXTheme.neonAmber.opacity(0.16) : Color.primary.opacity(0.08)))
+                            .foregroundColor(filterOnlyDistanceComplaints ? .white : (complaintCount > 0 ? BHXTheme.neonAmber : .primary))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        ForEach(quickStatuses) { st in
+                            statusChip(st.displayName, icon: st.iconName, active: filterStatus == st && !filterOnlyUnpaidByCustomer && !filterOnlyDistanceComplaints) {
+                                filterOnlyUnpaidByCustomer = false
+                                filterOnlyDistanceComplaints = false
                                 filterStatus = (filterStatus == st) ? nil : st
                             }
                         }

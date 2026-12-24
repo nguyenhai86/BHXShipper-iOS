@@ -12,7 +12,7 @@ import {
 import { useShipperStore } from '../store/useShipperStore'
 import { CopyOVButton, copyTextReliable } from '../components/common/CopyOVButton'
 import type { Order } from '../domain'
-import { formatVND, shortDateTimeVN, shortDateVN, vietnameseNormalized } from '../utils/format'
+import { formatVND, isToday, shortDateTimeVN, shortDateVN, vietnameseNormalized } from '../utils/format'
 
 interface ComplaintsPageProps {
   onOpenOrder: (orderId: string) => void
@@ -27,6 +27,7 @@ function monthKeyFromIso(iso: string): string {
 }
 
 function formatMonthLabel(key: string): string {
+  if (key === 'TODAY') return 'Hôm nay'
   if (key === 'ALL') return 'Tất cả các tháng'
   const [y, m] = key.split('-')
   return `Tháng ${Number(m)}/${y}`
@@ -76,6 +77,11 @@ export const ComplaintsPage: React.FC<ComplaintsPageProps> = ({ onOpenOrder }) =
     [db.orders]
   )
 
+  const todayFlaggedCount = useMemo(
+    () => allFlagged.filter((o) => isToday(o.deliveryTime)).length,
+    [allFlagged]
+  )
+
   const availableMonths = useMemo(() => {
     const set = new Set<string>([currentMonthKey])
     for (const o of allFlagged) {
@@ -88,7 +94,11 @@ export const ComplaintsPage: React.FC<ComplaintsPageProps> = ({ onOpenOrder }) =
   const filtered = useMemo(() => {
     const q = vietnameseNormalized(query)
     return allFlagged.filter((o) => {
-      if (monthFilter !== 'ALL' && monthKeyFromIso(o.deliveryTime) !== monthFilter) return false
+      if (monthFilter === 'TODAY') {
+        if (!isToday(o.deliveryTime)) return false
+      } else if (monthFilter !== 'ALL' && monthKeyFromIso(o.deliveryTime) !== monthFilter) {
+        return false
+      }
       if (statusFilter === 'PENDING' && o.distanceComplaintResolved) return false
       if (statusFilter === 'RESOLVED' && !o.distanceComplaintResolved) return false
       if (q) {
@@ -192,7 +202,7 @@ export const ComplaintsPage: React.FC<ComplaintsPageProps> = ({ onOpenOrder }) =
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `phan_anh_lech_km_${monthFilter === 'ALL' ? 'tat_ca' : monthFilter}.csv`
+    a.download = `phan_anh_lech_km_${monthFilter === 'ALL' ? 'tat_ca' : monthFilter === 'TODAY' ? 'hom_nay' : monthFilter}.csv`
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -269,10 +279,11 @@ export const ComplaintsPage: React.FC<ComplaintsPageProps> = ({ onOpenOrder }) =
 
             <select
               className="select"
-              style={{ width: 175, flexShrink: 0 }}
+              style={{ width: 185, flexShrink: 0 }}
               value={monthFilter}
               onChange={(e) => setMonthFilter(e.target.value)}
             >
+              <option value="TODAY">Hôm nay ({todayFlaggedCount})</option>
               {availableMonths.map((m) => (
                 <option key={m} value={m}>
                   {formatMonthLabel(m)}
@@ -300,6 +311,19 @@ export const ComplaintsPage: React.FC<ComplaintsPageProps> = ({ onOpenOrder }) =
 
         <div className="row-stack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
           <div className="row-stack" style={{ flexWrap: 'wrap' }}>
+            <button
+              className={`chip ${monthFilter === 'TODAY' ? 'active' : ''}`}
+              onClick={() => setMonthFilter(monthFilter === 'TODAY' ? currentMonthKey : 'TODAY')}
+            >
+              Hôm nay ({todayFlaggedCount})
+            </button>
+            <button
+              className={`chip ${monthFilter === currentMonthKey ? 'active' : ''}`}
+              onClick={() => setMonthFilter(currentMonthKey)}
+            >
+              {formatMonthLabel(currentMonthKey)}
+            </button>
+            <span style={{ width: 1, height: 18, background: 'var(--border)', margin: '0 2px' }} />
             {(
               [
                 ['ALL', `Tất cả (${stats.total})`],

@@ -55,6 +55,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
   const [statusFilter, setStatusFilter] = useState<'ALL' | OrderStatus>('ALL')
   const [paymentFilter, setPaymentFilter] = useState<'ALL' | PaymentMethod>('ALL')
   const [onlyUnpaid, setOnlyUnpaid] = useState(false)
+  const [onlyComplaints, setOnlyComplaints] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [showAddModal, setShowAddModal] = useState(false)
 
@@ -90,6 +91,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
       if (statusFilter !== 'ALL' && o.status !== statusFilter) return false
       if (paymentFilter !== 'ALL' && o.paymentMethod !== paymentFilter) return false
       if (onlyUnpaid && !isCustomerOwing(o)) return false
+      if (onlyComplaints && !o.needsDistanceComplaint) return false
       if (q) {
         const hay = vietnameseNormalized(
           `${o.invoiceCode} ${o.deliveryCode} ${resolveOrderCustomerName(o)} ${o.customerPhone || ''} ${o.customerPhoneHint} ${o.customerPhoneLast4} ${o.deliveryAddress} ${o.summary} ${o.note} ${o.cashierName}`
@@ -98,7 +100,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
       }
       return true
     })
-  }, [dateFilter, db.orders, onlyUnpaid, paymentFilter, query, resolveOrderCustomerName, statusFilter])
+  }, [dateFilter, db.orders, onlyComplaints, onlyUnpaid, paymentFilter, query, resolveOrderCustomerName, statusFilter])
 
   const filteredSummary = useMemo(() => {
     const active = filteredOrders.filter((o) => o.status !== 'HUY_HOAN')
@@ -355,6 +357,17 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
               onClick={() => setOnlyUnpaid((v) => !v)}
             >
               Chỉ đơn khách nợ
+            </button>
+            <button
+              className={`chip ${onlyComplaints ? 'active' : ''}`}
+              style={
+                onlyComplaints
+                  ? undefined
+                  : { borderColor: 'rgba(245, 158, 11, 0.45)', color: 'var(--amber)' }
+              }
+              onClick={() => setOnlyComplaints((v) => !v)}
+            >
+              <Flag size={12} /> Phản ánh km
             </button>
           </div>
 

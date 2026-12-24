@@ -32,12 +32,18 @@ struct DistanceComplaintsView: View {
     }
 
     private static func monthDisplayLabel(for key: String) -> String {
+        if key == "TODAY" { return "Hôm nay" }
         if key == "ALL" { return "Tất cả tháng" }
         let parts = key.split(separator: "-")
         if parts.count == 2 {
             return "Tháng \(parts[1])/\(parts[0])"
         }
         return key
+    }
+
+    private var todayComplaintCount: Int {
+        let cal = Calendar.current
+        return store.distanceComplaintOrders.filter { cal.isDateInToday($0.deliveryTime) }.count
     }
 
     private var availableMonthKeys: [String] {
@@ -50,6 +56,10 @@ struct DistanceComplaintsView: View {
     }
 
     private var monthScopedOrders: [Order] {
+        if selectedMonthKey == "TODAY" {
+            let cal = Calendar.current
+            return store.distanceComplaintOrders.filter { cal.isDateInToday($0.deliveryTime) }
+        }
         if selectedMonthKey == "ALL" {
             return store.distanceComplaintOrders
         }
@@ -194,6 +204,14 @@ struct DistanceComplaintsView: View {
     private var monthFilterStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
+                filterPill(
+                    title: "Hôm nay (\(todayComplaintCount))",
+                    active: selectedMonthKey == "TODAY",
+                    tint: BHXTheme.neonAmber
+                ) {
+                    BHXHaptic.light()
+                    selectedMonthKey = "TODAY"
+                }
                 ForEach(availableMonthKeys, id: \.self) { key in
                     filterPill(
                         title: Self.monthDisplayLabel(for: key),
