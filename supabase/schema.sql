@@ -89,6 +89,11 @@ create table if not exists public.orders (
   note text not null default '',
   staff_code text not null default '',
   customer_paid boolean not null default true,
+  needs_distance_complaint boolean not null default false,
+  system_distance_km double precision,
+  actual_distance_km double precision,
+  distance_complaint_note text not null default '',
+  distance_complaint_resolved boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

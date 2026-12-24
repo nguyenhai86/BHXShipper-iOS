@@ -18,7 +18,10 @@ extension DatabaseManager {
                receiver_name, receiver_phone, delivery_address,
                cashier_name, handover_time,
                local_image_path, cloud_image_url, original_batch_image_path,
-               ocr_status, sync_status, note, staff_code, customer_paid, created_at, updated_at
+               ocr_status, sync_status, note, staff_code, customer_paid,
+               needs_distance_complaint, system_distance_km, actual_distance_km,
+               distance_complaint_note, distance_complaint_resolved,
+               created_at, updated_at
         FROM orders
         ORDER BY delivery_time DESC, created_at DESC;
         """
@@ -52,8 +55,11 @@ extension DatabaseManager {
             receiver_name, receiver_phone, delivery_address,
             cashier_name, handover_time,
             local_image_path, cloud_image_url, original_batch_image_path,
-            ocr_status, sync_status, note, staff_code, customer_paid, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ocr_status, sync_status, note, staff_code, customer_paid,
+            needs_distance_complaint, system_distance_km, actual_distance_km,
+            distance_complaint_note, distance_complaint_resolved,
+            created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             customer_id = excluded.customer_id,
             customer_phone = excluded.customer_phone,
@@ -88,6 +94,11 @@ extension DatabaseManager {
             note = excluded.note,
             staff_code = excluded.staff_code,
             customer_paid = excluded.customer_paid,
+            needs_distance_complaint = excluded.needs_distance_complaint,
+            system_distance_km = excluded.system_distance_km,
+            actual_distance_km = excluded.actual_distance_km,
+            distance_complaint_note = excluded.distance_complaint_note,
+            distance_complaint_resolved = excluded.distance_complaint_resolved,
             updated_at = excluded.updated_at;
         """
 
@@ -132,8 +143,13 @@ extension DatabaseManager {
             bindText(stmt, 32, order.note)
             bindText(stmt, 33, order.staffCode)
             sqlite3_bind_int(stmt, 34, order.customerPaid ? 1 : 0)
-            sqlite3_bind_double(stmt, 35, order.createdAt.timeIntervalSince1970)
-            sqlite3_bind_double(stmt, 36, order.updatedAt.timeIntervalSince1970)
+            sqlite3_bind_int(stmt, 35, order.needsDistanceComplaint ? 1 : 0)
+            bindDouble(stmt, 36, order.systemDistanceKm)
+            bindDouble(stmt, 37, order.actualDistanceKm)
+            bindText(stmt, 38, order.distanceComplaintNote)
+            sqlite3_bind_int(stmt, 39, order.distanceComplaintResolved ? 1 : 0)
+            sqlite3_bind_double(stmt, 40, order.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 41, order.updatedAt.timeIntervalSince1970)
             let rc = sqlite3_step(stmt)
             if rc != SQLITE_DONE {
                 let err = String(cString: sqlite3_errmsg(db))
@@ -198,8 +214,13 @@ extension DatabaseManager {
             note: columnString(stmt, 31),
             staffCode: columnString(stmt, 32),
             customerPaid: sqlite3_column_int(stmt, 33) != 0,
-            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 34)),
-            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 35))
+            needsDistanceComplaint: sqlite3_column_int(stmt, 34) != 0,
+            systemDistanceKm: columnOptionalDouble(stmt, 35),
+            actualDistanceKm: columnOptionalDouble(stmt, 36),
+            distanceComplaintNote: columnString(stmt, 37),
+            distanceComplaintResolved: sqlite3_column_int(stmt, 38) != 0,
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 39)),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 40))
         )
     }
 

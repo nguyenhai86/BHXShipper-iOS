@@ -22,6 +22,7 @@ struct DashboardView: View {
     @State private var showDeliveryCockpit = false
     @State private var deliveryCockpitInitialTab: DeliveryCockpitTab = .cockpit
     @State private var expandedCashierGroupIds: Set<String> = []
+    @State private var showDistanceComplaintsSheet = false
 
     private var dayOrders: [Order] {
         store.orders(on: selectedDate)
@@ -91,6 +92,10 @@ struct DashboardView: View {
                         dailyGoalStripCard
                     }
 
+                    if store.unresolvedDistanceComplaintCount > 0 {
+                        distanceComplaintsShortcutCard
+                    }
+
                     if !store.unpaidCustomerOrders.isEmpty {
                         unpaidCustomerDebtCard
                     }
@@ -113,11 +118,16 @@ struct DashboardView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 108)
             }
-            .background(Color(.systemGroupedBackground))
+            .bhxAuroraScreen()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
             .fullScreenCover(isPresented: $showDeliveryCockpit) {
                 DeliveryCockpitView(initialTab: deliveryCockpitInitialTab)
+            }
+            .sheet(isPresented: $showDistanceComplaintsSheet) {
+                NavigationStack {
+                    DistanceComplaintsView(isSheet: true)
+                }
             }
             .sheet(isPresented: $showCashReconcileSheet) {
                 CashReconciliationSheet(
@@ -205,12 +215,14 @@ struct DashboardView: View {
     // MARK: - Subviews
 
     private var shiftHeaderBar: some View {
-        HStack(spacing: 10) {
+        let vibe = store.settings.visualVibe
+        let accent = BHXTheme.accentColor(for: vibe)
+        return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Image(systemName: BHXTheme.shiftIconName)
                         .font(.caption.weight(.bold))
-                        .foregroundColor(.orange)
+                        .foregroundColor(BHXTheme.neonAmber)
                     Text(BHXTheme.shiftGreeting)
                         .font(.caption.weight(.semibold))
                         .foregroundColor(.secondary)
@@ -219,18 +231,43 @@ struct DashboardView: View {
                             .font(.system(size: 9, weight: .heavy))
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
-                            .background(BHXTheme.emerald.opacity(0.14))
-                            .foregroundColor(BHXTheme.emerald)
+                            .background(BHXTheme.neonEmerald.opacity(0.18))
+                            .foregroundColor(vibe.isDark ? BHXTheme.neonEmerald : BHXTheme.deepEmerald)
                             .clipShape(Capsule())
                     }
                 }
                 Text("BHX Shipper")
                     .font(.title2.weight(.heavy))
+                    .foregroundStyle(BHXTheme.titleGradient(for: vibe))
             }
 
             Spacer()
 
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
+                // Nút đổi giao diện Hyper-Aurora V8 1 chạm (Cyber -> Hyper -> Pha Lê)
+                Button {
+                    BHXHaptic.light()
+                    var nextSettings = store.settings
+                    nextSettings.visualVibe = vibe.next
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                        store.updateSettings(nextSettings)
+                    }
+                    store.showToast("Giao diện: \(nextSettings.visualVibe.displayName)")
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: vibe.iconName)
+                            .font(.caption.weight(.bold))
+                        Text(vibe.shortLabel)
+                            .font(.caption2.weight(.heavy))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .foregroundColor(accent)
+                    .bhxModernCard(cornerRadius: 19)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Đổi phong cách giao diện")
+
                 Button {
                     BHXHaptic.light()
                     deliveryCockpitInitialTab = .map
@@ -238,11 +275,9 @@ struct DashboardView: View {
                 } label: {
                     Image(systemName: "map.fill")
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 38, height: 38)
-                        .background(Color(.secondarySystemGroupedBackground))
-                        .foregroundColor(.blue)
-                        .clipShape(Circle())
-                        .shadow(color: Color.black.opacity(0.05), radius: 4, y: 2)
+                        .frame(width: 36, height: 36)
+                        .foregroundColor(BHXTheme.neonCyan)
+                        .bhxModernCard(cornerRadius: 18)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Bản đồ địa bàn")
@@ -253,11 +288,9 @@ struct DashboardView: View {
                 } label: {
                     Image(systemName: "chart.bar.xaxis")
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 38, height: 38)
-                        .background(Color(.secondarySystemGroupedBackground))
-                        .foregroundColor(BHXTheme.emerald)
-                        .clipShape(Circle())
-                        .shadow(color: Color.black.opacity(0.05), radius: 4, y: 2)
+                        .frame(width: 36, height: 36)
+                        .foregroundColor(BHXTheme.neonEmerald)
+                        .bhxModernCard(cornerRadius: 18)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Thống kê biểu đồ")
@@ -275,7 +308,7 @@ struct DashboardView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(BHXTheme.emerald)
+                        .foregroundColor(BHXTheme.accentColor(for: store.settings.visualVibe))
                     Text("Tìm tên, SĐT, mã OV...")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
@@ -319,7 +352,7 @@ struct DashboardView: View {
                 Image(systemName: "person.text.rectangle")
                     .font(.subheadline.weight(.semibold))
                     .frame(width: 42, height: 40)
-                    .foregroundColor(BHXTheme.emerald)
+                    .foregroundColor(BHXTheme.neonEmerald)
                     .bhxModernCard(cornerRadius: 13)
             }
             .buttonStyle(.plain)
@@ -345,15 +378,24 @@ struct DashboardView: View {
     }
 
     private func pillDateButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let accent = BHXTheme.accentColor(for: store.settings.visualVibe)
+        return Button(action: action) {
             Text(title)
                 .font(.caption.weight(.bold))
                 .padding(.horizontal, 13)
                 .padding(.vertical, 7)
-                .background(active ? BHXTheme.emerald : Color(.secondarySystemGroupedBackground))
+                .background(
+                    active
+                        ? AnyShapeStyle(BHXTheme.captureOrbGradient(for: store.settings.visualVibe))
+                        : AnyShapeStyle(Color.clear)
+                )
                 .foregroundColor(active ? .white : .primary)
                 .clipShape(Capsule())
-                .shadow(color: active ? BHXTheme.emerald.opacity(0.25) : .clear, radius: 4, y: 2)
+                .overlay(
+                    Capsule()
+                        .strokeBorder(active ? Color.white.opacity(0.35) : Color.primary.opacity(0.14), lineWidth: 0.9)
+                )
+                .shadow(color: active ? accent.opacity(0.40) : .clear, radius: 6, y: 2)
         }
         .buttonStyle(.plain)
     }
@@ -511,9 +553,14 @@ struct DashboardView: View {
             }
         }
         .padding(16)
-        .background(cashHoldingToday > 0 ? BHXTheme.amberGradient : BHXTheme.emeraldGradient)
+        .background(BHXTheme.heroGradient(for: store.settings.visualVibe, pendingCash: cashHoldingToday > 0))
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(color: (cashHoldingToday > 0 ? Color.orange : BHXTheme.emerald).opacity(0.30), radius: 12, y: 6)
+        .bhxHoloBorder(cornerRadius: 20, lineWidth: 1.8)
+        .shadow(
+            color: (cashHoldingToday > 0 ? BHXTheme.neonAmber : BHXTheme.accentColor(for: store.settings.visualVibe)).opacity(0.36),
+            radius: 16,
+            y: 7
+        )
     }
 
     private func heroMiniPill(icon: String, text: String) -> some View {
@@ -529,6 +576,44 @@ struct DashboardView: View {
         .background(Color.white.opacity(0.18))
         .foregroundColor(.white)
         .clipShape(Capsule())
+    }
+
+    private var distanceComplaintsShortcutCard: some View {
+        let pending = store.distanceComplaintOrders.filter { !$0.distanceComplaintResolved }
+        let totalMissingKm = pending.compactMap { $0.distanceGapKm }.filter { $0 > 0 }.reduce(0, +)
+        return Button {
+            BHXHaptic.light()
+            showDistanceComplaintsSheet = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "flag.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(BHXTheme.neonAmber)
+                    .frame(width: 34, height: 34)
+                    .background(BHXTheme.neonAmber.opacity(0.18))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Phản ánh lệch km cuối tháng")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.primary)
+                    let kmPart = totalMissingKm > 0 ? String(format: " • Thiếu +%.1f km", totalMissingKm) : ""
+                    Text("\(pending.count) đơn chờ gửi cấp trên\(kmPart)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(BHXTheme.neonAmber)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .bhxModernCard(cornerRadius: 15, accentStrip: BHXTheme.neonAmber)
+        }
+        .buttonStyle(.plain)
     }
 
     /// Thẻ Chuyến Đi Giao & Bản đồ Địa bàn V6.0 (lối vào 1 chạm ngay trên Tổng quan)

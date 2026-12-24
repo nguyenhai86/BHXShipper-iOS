@@ -561,10 +561,71 @@ final class SupabaseSyncService {
         try await postUpsert(url: url, payload: payload, apiKey: apiKey)
     }
 
+    /// Mã hóa gọn thông tin phản ánh km vào cuối `note` CHỈ khi bảng Supabase chưa có 5 cột mới (tự động fallback 0 lỗi)
+    private func encodeComplaintFallbackNote(baseNote: String, order: Order) -> String {
+        let cleanBase = stripComplaintMarker(from: baseNote)
+        guard order.needsDistanceComplaint else { return cleanBase }
+        let sStr = order.systemDistanceKm.map { $0.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int($0))" : String(format: "%.1f", $0) } ?? ""
+        let aStr = order.actualDistanceKm.map { $0.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int($0))" : String(format: "%.1f", $0) } ?? ""
+        let rStr = order.distanceComplaintResolved ? "1" : "0"
+        let encodedNote = order.distanceComplaintNote
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let marker = "[[KM_PA:s=\(sStr);a=\(aStr);r=\(rStr);n=\(encodedNote)]]"
+        return cleanBase.isEmpty ? marker : "\(cleanBase)\n\(marker)"
+    }
+
+    private func stripComplaintMarker(from raw: String) -> String {
+        guard let range = raw.range(of: #"\s*\[\[KM_PA:[^\]]*\]\]\s*$"#, options: .regularExpression) else {
+            return raw
+        }
+        return String(raw[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func extractComplaintMarker(from raw: String) -> (cleanNote: String, flagged: Bool, sys: Double?, act: Double?, resolved: Bool, cNote: String) {
+        guard let regex = try? NSRegularExpression(pattern: #"\s*\[\[KM_PA:([^\]]*)\]\]\s*$"#),
+              let match = regex.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+              let fullRange = Range(match.range, in: raw),
+              let innerRange = Range(match.range(at: 1), in: raw) else {
+            return (raw, false, nil, nil, false, "")
+        }
+        let clean = String(raw[..<fullRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let inner = String(raw[innerRange])
+        var sys: Double? = nil
+        var act: Double? = nil
+        var resolved = false
+        var cNote = ""
+        for part in inner.split(separator: ";") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2 else { continue }
+            let k = String(kv[0])
+            let v = String(kv[1])
+            switch k {
+            case "s": sys = Double(v)
+            case "a": act = Double(v)
+            case "r": resolved = (v == "1")
+            case "n": cNote = v.removingPercentEncoding ?? v
+            default: break
+            }
+        }
+        return (clean, true, sys, act, resolved, cNote)
+    }
+
+    private func isMissingDistanceColumnError(_ error: Error) -> Bool {
+        let msg = error.localizedDescription.lowercased()
+        return msg.contains("needs_distance_complaint")
+            || msg.contains("system_distance_km")
+            || msg.contains("actual_distance_km")
+            || msg.contains("distance_complaint")
+            || msg.contains("pgrst204")
+            || msg.contains("schema cache")
+    }
+
     private func upsertOrderRow(_ o: Order, baseURL: String, apiKey: String) async throws {
         guard let url = URL(string: "\(baseURL)/rest/v1/orders?on_conflict=id") else { return }
         let fkPhone = (o.customerPhone ?? "").normalizedVNPhone
-        let payload: [String: Any] = [
+        let cleanNote = stripComplaintMarker(from: o.note)
+        let basePayload: [String: Any] = [
             "id": o.id,
             "customer_id": jsonNullable(o.customerId),
             "customer_phone": jsonNullable(fkPhone.isEmpty ? nil : fkPhone),
@@ -593,13 +654,31 @@ final class SupabaseSyncService {
             "handover_time": jsonNullable(o.handoverTime?.iso8601String),
             "cloud_image_url": jsonNullable(o.cloudImageUrl),
             "ocr_status": o.ocrStatus.rawValue,
-            "note": o.note,
+            "note": cleanNote,
             "staff_code": o.staffCode,
             "customer_paid": o.customerPaid,
             "created_at": o.createdAt.iso8601String,
             "updated_at": o.updatedAt.iso8601String
         ]
-        try await postUpsert(url: url, payload: payload, apiKey: apiKey)
+
+        var fullPayload = basePayload
+        fullPayload["needs_distance_complaint"] = o.needsDistanceComplaint
+        fullPayload["system_distance_km"] = o.systemDistanceKm.map { $0 as Any } ?? NSNull()
+        fullPayload["actual_distance_km"] = o.actualDistanceKm.map { $0 as Any } ?? NSNull()
+        fullPayload["distance_complaint_note"] = o.distanceComplaintNote
+        fullPayload["distance_complaint_resolved"] = o.distanceComplaintResolved
+
+        do {
+            try await postUpsert(url: url, payload: fullPayload, apiKey: apiKey)
+        } catch {
+            if isMissingDistanceColumnError(error) {
+                var fallbackPayload = basePayload
+                fallbackPayload["note"] = encodeComplaintFallbackNote(baseNote: cleanNote, order: o)
+                try await postUpsert(url: url, payload: fallbackPayload, apiKey: apiKey)
+            } else {
+                throw error
+            }
+        }
     }
 
     private func upsertCustomerPromiseRow(_ p: CustomerPromise, baseURL: String, apiKey: String) async throws {
@@ -817,9 +896,26 @@ final class SupabaseSyncService {
         )
     }
 
+    private func parseRemoteDouble(_ value: Any?) -> Double? {
+        if let d = value as? Double { return d }
+        if let i = value as? Int { return Double(i) }
+        if let n = value as? NSNumber { return n.doubleValue }
+        if let s = value as? String { return Double(s) }
+        return nil
+    }
+
     private func parseRemoteOrder(_ row: [String: Any]) -> Order? {
         guard let id = row["id"] as? String, !id.isEmpty else { return nil }
         let rawFKPhone = (row["customer_phone"] as? String)?.normalizedVNPhone
+        let rawNote = row["note"] as? String ?? ""
+        let marker = extractComplaintMarker(from: rawNote)
+        let hasNativeCol = row["needs_distance_complaint"] != nil && !(row["needs_distance_complaint"] is NSNull)
+        let needsComplaint = hasNativeCol ? (row["needs_distance_complaint"] as? Bool ?? false) : marker.flagged
+        let sysKm = hasNativeCol ? parseRemoteDouble(row["system_distance_km"]) : marker.sys
+        let actKm = hasNativeCol ? parseRemoteDouble(row["actual_distance_km"]) : marker.act
+        let cNote = hasNativeCol ? (row["distance_complaint_note"] as? String ?? "") : marker.cNote
+        let cResolved = hasNativeCol ? (row["distance_complaint_resolved"] as? Bool ?? false) : marker.resolved
+
         return Order(
             id: id,
             customerId: row["customer_id"] as? String,
@@ -852,9 +948,14 @@ final class SupabaseSyncService {
             originalBatchImagePath: nil,
             ocrStatus: OcrStatus(rawValue: row["ocr_status"] as? String ?? "DONE") ?? .done,
             syncStatus: .synced,
-            note: row["note"] as? String ?? "",
+            note: marker.cleanNote,
             staffCode: row["staff_code"] as? String ?? "",
             customerPaid: row["customer_paid"] as? Bool ?? true,
+            needsDistanceComplaint: needsComplaint,
+            systemDistanceKm: sysKm,
+            actualDistanceKm: actKm,
+            distanceComplaintNote: cNote,
+            distanceComplaintResolved: cResolved,
             createdAt: parseSupabaseISO8601(row["created_at"]) ?? Date(),
             updatedAt: parseSupabaseISO8601(row["updated_at"]) ?? Date()
         )

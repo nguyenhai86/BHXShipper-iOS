@@ -4,6 +4,7 @@ import {
   CalendarClock,
   ClipboardList,
   Cloud,
+  Flag,
   LayoutDashboard,
   Link2,
   Loader2,
@@ -29,6 +30,7 @@ import { ScanAIPage } from './pages/ScanAIPage'
 import { CustomersPage } from './pages/CustomersPage'
 import { SalesAndPromisesPage } from './pages/SalesAndPromisesPage'
 import { ReconcilePage } from './pages/ReconcilePage'
+import { ComplaintsPage } from './pages/ComplaintsPage'
 import { SettingsPage } from './pages/SettingsPage'
 import {
   ChangeCalculatorModal,
@@ -43,7 +45,7 @@ import { buildMagicSetupLink } from './utils/configTransfer'
 import { copyTextReliable } from './components/common/CopyOVButton'
 import { AuroraStage } from './components/common/AuroraStage'
 
-type TabKey = 'dashboard' | 'orders' | 'scan' | 'customers' | 'sales' | 'reconcile' | 'settings'
+type TabKey = 'dashboard' | 'orders' | 'scan' | 'customers' | 'sales' | 'reconcile' | 'complaints' | 'settings'
 type NavAccent = 'emerald' | 'blue' | 'teal' | 'amber' | 'sky' | 'orange' | 'slate'
 
 const VIBE_LABELS: Record<VisualVibe, { label: string; color: string }> = {
@@ -62,6 +64,7 @@ const PAGE_META: Record<
   customers: { title: 'Danh bạ khách hàng (CRM)', accent: 'sky', icon: Users },
   sales: { title: 'Hẹn hàng & Khách chào hàng', accent: 'orange', icon: CalendarClock },
   reconcile: { title: 'Đối soát ca & Đếm tiền mặt', accent: 'amber', icon: Banknote },
+  complaints: { title: 'Phản ánh lệch km cuối tháng', accent: 'orange', icon: Flag },
   settings: { title: 'Cài đặt & Đồng bộ', accent: 'slate', icon: Settings },
 }
 
@@ -121,7 +124,8 @@ const AppShell: React.FC = () => {
     const pendingCash = db.orders.filter(needsCashHandover).length
     const unpaid = db.orders.filter(isCustomerOwing).length
     const openPromises = db.customerPromises.filter((p) => !p.isCompleted).length
-    return { pendingCash, unpaid, openPromises }
+    const openComplaints = db.orders.filter((o) => Boolean(o.needsDistanceComplaint) && !o.distanceComplaintResolved).length
+    return { pendingCash, unpaid, openPromises, openComplaints }
   }, [db.customerPromises, db.orders])
 
   const hasSupabase = Boolean(settings.supabaseUrl.trim() && settings.supabaseAnonKey.trim())
@@ -214,6 +218,18 @@ const AppShell: React.FC = () => {
               </span>
               <span>Đối soát &amp; Đếm tiền</span>
               {badges.pendingCash > 0 && <span className="nav-badge warn">{badges.pendingCash}</span>}
+            </button>
+
+            <button
+              className={`nav-item ${activeTab === 'complaints' ? 'active' : ''}`}
+              data-accent="orange"
+              onClick={() => navigateTo('complaints')}
+            >
+              <span className="nav-icon-box">
+                <Flag size={16} />
+              </span>
+              <span>Phản ánh cuối tháng</span>
+              {badges.openComplaints > 0 && <span className="nav-badge danger">{badges.openComplaints}</span>}
             </button>
 
             <div className="nav-section-label">Khách hàng &amp; Bán thêm</div>
@@ -401,6 +417,7 @@ const AppShell: React.FC = () => {
                 onOpenChangeCalc={(amount, title) => setChangeCalc({ amount, title })}
               />
             )}
+            {activeTab === 'complaints' && <ComplaintsPage onOpenOrder={setSelectedOrderId} />}
             {activeTab === 'settings' && <SettingsPage focusSection={settingsFocus} />}
           </div>
         </main>

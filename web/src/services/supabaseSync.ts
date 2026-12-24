@@ -429,7 +429,84 @@ function mapBatchToRemote(b: HandoverBatch, validCashierIds: Set<string>): Recor
   }
 }
 
+const KM_MARKER_REGEX = /\s*\[\[KM_PA:([^\]]*)\]\]\s*$/
+
+function stripKmMarker(raw: string): string {
+  return (raw || '').replace(KM_MARKER_REGEX, '').trim()
+}
+
+function encodeKmMarkerIntoNote(baseNote: string, o: Order): string {
+  const clean = stripKmMarker(baseNote)
+  if (!o.needsDistanceComplaint) return clean
+  const fmt = (v?: number | null) =>
+    v !== undefined && v !== null && Number.isFinite(v) ? (Number.isInteger(v) ? String(v) : v.toFixed(1)) : ''
+  const r = o.distanceComplaintResolved ? '1' : '0'
+  const n = encodeURIComponent((o.distanceComplaintNote || '').trim())
+  const marker = `[[KM_PA:s=${fmt(o.systemDistanceKm)};a=${fmt(o.actualDistanceKm)};r=${r};n=${n}]]`
+  return clean ? `${clean}\n${marker}` : marker
+}
+
+function extractKmMarker(raw: string): {
+  cleanNote: string
+  flagged: boolean
+  sys: number | null
+  act: number | null
+  resolved: boolean
+  cNote: string
+} {
+  const match = (raw || '').match(KM_MARKER_REGEX)
+  if (!match) {
+    return { cleanNote: raw || '', flagged: false, sys: null, act: null, resolved: false, cNote: '' }
+  }
+  const cleanNote = (raw || '').replace(KM_MARKER_REGEX, '').trim()
+  let sys: number | null = null
+  let act: number | null = null
+  let resolved = false
+  let cNote = ''
+  for (const part of (match[1] || '').split(';')) {
+    const idx = part.indexOf('=')
+    if (idx <= 0) continue
+    const k = part.slice(0, idx)
+    const v = part.slice(idx + 1)
+    if (k === 's' && v !== '') {
+      const num = Number(v)
+      if (Number.isFinite(num)) sys = num
+    } else if (k === 'a' && v !== '') {
+      const num = Number(v)
+      if (Number.isFinite(num)) act = num
+    } else if (k === 'r') {
+      resolved = v === '1'
+    } else if (k === 'n') {
+      try {
+        cNote = decodeURIComponent(v)
+      } catch {
+        cNote = v
+      }
+    }
+  }
+  return { cleanNote, flagged: true, sys, act, resolved, cNote }
+}
+
+function asNullableNumber(v: unknown): number | null {
+  if (v === null || v === undefined || v === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
 function mapOrderFromRemote(r: Record<string, unknown>): Order {
+  const rawNote = String(r.note ?? '')
+  const marker = extractKmMarker(rawNote)
+  const hasNativeCol = r.needs_distance_complaint !== undefined && r.needs_distance_complaint !== null
+  const needsDistanceComplaint = hasNativeCol ? Boolean(r.needs_distance_complaint) : marker.flagged
+  const systemDistanceKm = hasNativeCol ? asNullableNumber(r.system_distance_km) : marker.sys
+  const actualDistanceKm = hasNativeCol ? asNullableNumber(r.actual_distance_km) : marker.act
+  const distanceComplaintNote = hasNativeCol
+    ? String(r.distance_complaint_note ?? '')
+    : marker.cNote
+  const distanceComplaintResolved = hasNativeCol
+    ? Boolean(r.distance_complaint_resolved)
+    : marker.resolved
+
   return {
     id: String(r.id ?? ''),
     customerId: emptyToNull(r.customer_id as string | null),
@@ -479,9 +556,14 @@ function mapOrderFromRemote(r: Record<string, unknown>): Order {
     originalBatchImagePath: null,
     ocrStatus: r.ocr_status === 'PENDING' ? 'PENDING' : r.ocr_status === 'MANUAL' ? 'MANUAL' : 'DONE',
     syncStatus: 'SYNCED',
-    note: String(r.note ?? ''),
+    note: marker.cleanNote,
     staffCode: String(r.staff_code ?? ''),
     customerPaid: r.customer_paid === undefined || r.customer_paid === null ? true : Boolean(r.customer_paid),
+    needsDistanceComplaint,
+    systemDistanceKm,
+    actualDistanceKm,
+    distanceComplaintNote,
+    distanceComplaintResolved,
     createdAt: asIsoOrNow(r.created_at),
     updatedAt: asIsoOrNow(r.updated_at),
   }
@@ -492,13 +574,15 @@ function mapOrderToRemote(
   validCustomerIds: Set<string>,
   validPhones: Set<string>,
   validBatchIds: Set<string>,
-  validCashierIds: Set<string>
+  validCashierIds: Set<string>,
+  useLegacyFallback = false
 ): Record<string, unknown> {
   const cId = emptyToNull(o.customerId)
   const cPhone = emptyToNull(o.customerPhone)
   const bId = emptyToNull(o.handoverBatchId)
   const caId = emptyToNull(o.cashierId)
-  return {
+  const cleanNote = stripKmMarker(o.note)
+  const base: Record<string, unknown> = {
     id: o.id,
     customer_id: cId && validCustomerIds.has(cId) ? cId : null,
     customer_phone: cPhone && validPhones.has(cPhone) ? cPhone : null,
@@ -527,12 +611,20 @@ function mapOrderToRemote(
     handover_time: o.handoverTime,
     cloud_image_url: emptyToNull(o.cloudImageUrl),
     ocr_status: o.ocrStatus,
-    note: o.note,
+    note: useLegacyFallback ? encodeKmMarkerIntoNote(cleanNote, o) : cleanNote,
     staff_code: o.staffCode,
     customer_paid: o.customerPaid,
     created_at: o.createdAt,
     updated_at: o.updatedAt,
   }
+  if (!useLegacyFallback) {
+    base.needs_distance_complaint = Boolean(o.needsDistanceComplaint)
+    base.system_distance_km = o.systemDistanceKm ?? null
+    base.actual_distance_km = o.actualDistanceKm ?? null
+    base.distance_complaint_note = o.distanceComplaintNote || ''
+    base.distance_complaint_resolved = Boolean(o.distanceComplaintResolved)
+  }
+  return base
 }
 
 function mapPromiseFromRemote(r: Record<string, unknown>): CustomerPromise {
@@ -740,11 +832,31 @@ export async function pushPendingToSupabase(
     'handover_batches',
     batchesToPush.map((b) => mapBatchToRemote(b, validCashierIds))
   )
-  await upsertTable(
-    cfg,
-    'orders',
-    ordersToPush.map((o) => mapOrderToRemote(o, validCustomerIds, validPhones, validBatchIds, validCashierIds))
-  )
+  try {
+    await upsertTable(
+      cfg,
+      'orders',
+      ordersToPush.map((o) => mapOrderToRemote(o, validCustomerIds, validPhones, validBatchIds, validCashierIds, false))
+    )
+  } catch (err) {
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase()
+    if (
+      msg.includes('needs_distance_complaint') ||
+      msg.includes('system_distance_km') ||
+      msg.includes('actual_distance_km') ||
+      msg.includes('distance_complaint') ||
+      msg.includes('pgrst204') ||
+      msg.includes('schema cache')
+    ) {
+      await upsertTable(
+        cfg,
+        'orders',
+        ordersToPush.map((o) => mapOrderToRemote(o, validCustomerIds, validPhones, validBatchIds, validCashierIds, true))
+      )
+    } else {
+      throw err
+    }
+  }
   await upsertTable(
     cfg,
     'customer_promises',

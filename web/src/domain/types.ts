@@ -106,6 +106,11 @@ export interface Order {
   note: string
   staffCode: string
   customerPaid: boolean
+  needsDistanceComplaint?: boolean
+  systemDistanceKm?: number | null
+  actualDistanceKm?: number | null
+  distanceComplaintNote?: string
+  distanceComplaintResolved?: boolean
   createdAt: string
   updatedAt: string
 }

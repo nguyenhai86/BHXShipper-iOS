@@ -1264,6 +1264,10 @@
   gap: 15px;
 }
 
+.modal-body > * {
+  flex-shrink: 0;
+}
+
 .modal-footer {
   padding: 14px 22px;
   border-top: 1px solid var(--border);

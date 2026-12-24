@@ -36,6 +36,69 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                // 0. Giao diện Hyper-Aurora V8 (3 phong cách đồng bộ bản Web Laptop)
+                Section {
+                    HStack(spacing: 8) {
+                        ForEach(VisualVibeOption.allCases) { option in
+                            let isSelected = draftSettings.visualVibe == option
+                            Button {
+                                BHXHaptic.light()
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                                    draftSettings.visualVibe = option
+                                }
+                                saveSettings()
+                            } label: {
+                                VStack(spacing: 6) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(vibePreviewGradient(for: option))
+                                            .frame(height: 44)
+                                            .overlay(
+                                                Image(systemName: option.iconName)
+                                                    .font(.subheadline.weight(.bold))
+                                                    .foregroundColor(option == .aurora ? BHXTheme.deepEmerald : .white)
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                    .strokeBorder(
+                                                        isSelected ? BHXTheme.accentColor(for: option) : Color.primary.opacity(0.12),
+                                                        lineWidth: isSelected ? 2.0 : 0.8
+                                                    )
+                                            )
+
+                                        if isSelected {
+                                            VStack {
+                                                HStack {
+                                                    Spacer()
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .font(.caption.weight(.bold))
+                                                        .foregroundColor(BHXTheme.accentColor(for: option))
+                                                        .background(Circle().fill(Color.black.opacity(0.6)))
+                                                        .padding(4)
+                                                }
+                                                Spacer()
+                                            }
+                                        }
+                                    }
+
+                                    Text(option.shortLabel)
+                                        .font(.caption.weight(isSelected ? .heavy : .semibold))
+                                        .foregroundColor(isSelected ? BHXTheme.accentColor(for: option) : .primary)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+                } header: {
+                    Text("Giao diện Hyper-Aurora V8")
+                } footer: {
+                    Text(draftSettings.visualVibe.subtitle)
+                }
+
                 // 1. Mạng 4G & AI Đọc Hóa Đơn (bắt buộc dùng Gemini AI cho hóa đơn giấy in nhiệt)
                 Section {
                     Toggle(isOn: $draftSettings.forceCellularOnly) {
@@ -366,6 +429,7 @@ struct SettingsView: View {
                         .listRowBackground(Color.clear)
                 }
             }
+            .bhxAuroraScreen()
             .navigationTitle("Cài đặt")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { draftSettings = store.settings }
@@ -406,6 +470,41 @@ struct SettingsView: View {
             } message: {
                 Text("Ảnh chưa lên Cloud sẽ không bị xóa.")
             }
+        }
+    }
+
+    private func vibePreviewGradient(for option: VisualVibeOption) -> LinearGradient {
+        switch option {
+        case .cyber:
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.03, green: 0.14, blue: 0.28),
+                    Color(red: 0.06, green: 0.42, blue: 0.48),
+                    Color(red: 0.24, green: 0.14, blue: 0.52)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        case .hyper:
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.54, green: 0.10, blue: 0.48),
+                    Color(red: 0.28, green: 0.12, blue: 0.58),
+                    Color(red: 0.06, green: 0.38, blue: 0.62)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        case .aurora:
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.86, green: 0.96, blue: 1.00),
+                    Color(red: 0.92, green: 0.90, blue: 1.00),
+                    Color(red: 0.85, green: 0.99, blue: 0.93)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         }
     }
 

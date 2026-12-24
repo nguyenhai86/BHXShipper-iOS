@@ -180,9 +180,10 @@ struct CustomersListView: View {
                             .listRowSeparator(.hidden)
                     }
                     .listStyle(.plain)
-                    .background(Color(.systemGroupedBackground))
+                    .scrollContentBackground(.hidden)
                 }
             }
+            .bhxAuroraScreen()
             .navigationTitle("Khách hàng")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "Tên, SĐT...")

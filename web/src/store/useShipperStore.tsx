@@ -103,6 +103,8 @@ interface ShipperStoreValue {
   deleteOrder: (id: string) => void
   toggleOrderCustomerPaid: (id: string) => void
   markOrdersCustomerPaid: (ids: string[], paid: boolean) => void
+  toggleOrderDistanceComplaint: (id: string) => void
+  markDistanceComplaintsResolved: (ids: string[], resolved: boolean) => void
   cancelOrRestoreOrder: (id: string) => void
   handoverOrders: (orderIds: string[], cashierId: string, note?: string) => HandoverBatch | null
   deleteHandoverBatch: (batchId: string) => void
@@ -628,6 +630,11 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       note: input.note || '',
       staffCode: input.staffCode || '',
       customerPaid: input.customerPaid ?? true,
+      needsDistanceComplaint: Boolean(input.needsDistanceComplaint),
+      systemDistanceKm: input.systemDistanceKm ?? null,
+      actualDistanceKm: input.actualDistanceKm ?? null,
+      distanceComplaintNote: input.distanceComplaintNote || '',
+      distanceComplaintResolved: Boolean(input.distanceComplaintResolved),
       createdAt: now,
       updatedAt: now,
     }
@@ -679,6 +686,50 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       ),
     }))
   }, [])
+
+  const toggleOrderDistanceComplaint = useCallback(
+    (id: string) => {
+      const now = new Date().toISOString()
+      let nextFlag = false
+      setDb((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) => {
+          if (o.id !== id) return o
+          nextFlag = !o.needsDistanceComplaint
+          return {
+            ...o,
+            needsDistanceComplaint: nextFlag,
+            distanceComplaintResolved: nextFlag ? Boolean(o.distanceComplaintResolved) : false,
+            syncStatus: 'PENDING',
+            updatedAt: now,
+          }
+        }),
+      }))
+      notify(
+        nextFlag ? 'Đã tích phản ánh lệch km cuối tháng!' : 'Đã bỏ tích phản ánh lệch km.',
+        nextFlag ? 'warning' : 'info'
+      )
+    },
+    [notify]
+  )
+
+  const markDistanceComplaintsResolved = useCallback(
+    (ids: string[], resolved: boolean) => {
+      const idSet = new Set(ids)
+      const now = new Date().toISOString()
+      setDb((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) =>
+          idSet.has(o.id) ? { ...o, distanceComplaintResolved: resolved, syncStatus: 'PENDING', updatedAt: now } : o
+        ),
+      }))
+      notify(
+        resolved ? `Đã đánh dấu ${ids.length} đơn đã phản ánh xong!` : 'Đã mở lại trạng thái chờ phản ánh.',
+        'success'
+      )
+    },
+    [notify]
+  )
 
   const cancelOrRestoreOrder = useCallback((id: string) => {
     const now = new Date().toISOString()
@@ -1215,6 +1266,8 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     deleteOrder,
     toggleOrderCustomerPaid,
     markOrdersCustomerPaid,
+    toggleOrderDistanceComplaint,
+    markDistanceComplaintsResolved,
     cancelOrRestoreOrder,
     handoverOrders,
     deleteHandoverBatch,

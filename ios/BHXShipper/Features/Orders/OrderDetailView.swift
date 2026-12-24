@@ -34,6 +34,12 @@ struct OrderDetailView: View {
     @State private var showChangeCalculator: Bool = false
     @State private var zaloContext: ZaloTemplateContext? = nil
 
+    // Phản ánh lệch km cuối tháng (nhập nhanh ngay trong Chi tiết đơn)
+    @State private var complaintSystemKmText: String = ""
+    @State private var complaintActualKmText: String = ""
+    @State private var complaintNoteText: String = ""
+    @State private var complaintHydratedKey: String = ""
+
     private var order: Order? {
         store.orders.first { $0.id == orderId }
     }
@@ -198,6 +204,9 @@ struct OrderDetailView: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                // 3.55. Phản ánh lệch km cuối tháng (VD: giao 7km nhưng hệ thống chỉ tính 4km)
+                distanceComplaintCard(order)
 
                 // 3.6. Nợ hàng / Hẹn hàng gắn trực tiếp với đơn này (FK10 `order_id`)
                 VStack(alignment: .leading, spacing: 8) {
@@ -552,7 +561,10 @@ struct OrderDetailView: View {
             .padding(.top, 14)
             .padding(.bottom, 98)
         }
-        .background(Color(.systemGroupedBackground))
+        .bhxAuroraScreen()
+        .onAppear {
+            hydrateComplaintFieldsIfNeeded(order)
+        }
         .sheet(isPresented: $showChangeCalculator) {
             QuickChangeCalculatorSheet(
                 collectAmount: order.collectAmount,
@@ -695,6 +707,181 @@ struct OrderDetailView: View {
             }
             Button("Hủy", role: .cancel) {}
         }
+    }
+
+    // MARK: - Thẻ Tích Phản Ánh Lệch KM Cuối Tháng
+
+    private func distanceComplaintCard(_ order: Order) -> some View {
+        let isFlagged = order.needsDistanceComplaint
+        let isResolved = order.distanceComplaintResolved
+        let accent: Color = isFlagged ? (isResolved ? BHXTheme.neonEmerald : BHXTheme.neonAmber) : .secondary
+        let sysVal = parseKmInput(complaintSystemKmText)
+        let actVal = parseKmInput(complaintActualKmText)
+        let liveGap: Double? = (sysVal != nil && actVal != nil) ? (actVal! - sysVal!) : nil
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Button {
+                BHXHaptic.light()
+                hydrateComplaintFieldsIfNeeded(order)
+                store.toggleOrderDistanceComplaint(order)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: isFlagged ? "checkmark.square.fill" : "square")
+                        .font(.title3.weight(.bold))
+                        .foregroundColor(isFlagged ? accent : .secondary)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Phản ánh lệch km cuối tháng")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(.primary)
+                        Text(
+                            isFlagged
+                                ? (isResolved ? "Đã gửi phản ánh cấp trên" : "Đang lưu trong tab Phản ánh cuối tháng")
+                                : "Tích nếu app tính thiếu km (VD: giao 7km chỉ tính 4km)"
+                        )
+                        .font(.caption2)
+                        .foregroundColor(isFlagged ? accent : .secondary)
+                    }
+
+                    Spacer()
+
+                    if isFlagged {
+                        Text(isResolved ? "Đã gửi" : "Phản ánh")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(accent.opacity(0.18))
+                            .foregroundColor(accent)
+                            .clipShape(Capsule())
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+
+            if isFlagged {
+                Divider().opacity(0.45)
+
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("App tính (km)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        TextField("VD: 4", text: $complaintSystemKmText)
+                            .keyboardType(.decimalPad)
+                            .font(.subheadline.monospacedDigit().weight(.bold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Color.primary.opacity(0.06))
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Thực tế giao (km)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        TextField("VD: 7", text: $complaintActualKmText)
+                            .keyboardType(.decimalPad)
+                            .font(.subheadline.monospacedDigit().weight(.bold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Color.primary.opacity(0.06))
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                }
+
+                if let gap = liveGap, gap > 0 {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                        Text(String(format: "Lệch thiếu +%.1f km so với hệ thống", gap))
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(BHXTheme.neonAmber)
+                }
+
+                TextField("Ghi chú lý do (VD: hẻm vòng xa, định vị sai...)", text: $complaintNoteText)
+                    .font(.caption)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.primary.opacity(0.06))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                HStack(spacing: 8) {
+                    Button {
+                        BHXHaptic.light()
+                        store.updateOrderDistanceComplaint(
+                            order,
+                            needsComplaint: true,
+                            systemKm: parseKmInput(complaintSystemKmText),
+                            actualKm: parseKmInput(complaintActualKmText),
+                            note: complaintNoteText,
+                            resolved: !isResolved
+                        )
+                    } label: {
+                        Label(
+                            isResolved ? "Mở lại chờ gửi" : "Đánh dấu đã gửi",
+                            systemImage: isResolved ? "arrow.uturn.backward" : "checkmark.circle.fill"
+                        )
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(isResolved ? Color.orange.opacity(0.16) : BHXTheme.neonEmerald.opacity(0.18))
+                        .foregroundColor(isResolved ? .orange : BHXTheme.neonEmerald)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Button {
+                        BHXHaptic.success()
+                        store.updateOrderDistanceComplaint(
+                            order,
+                            needsComplaint: true,
+                            systemKm: parseKmInput(complaintSystemKmText),
+                            actualKm: parseKmInput(complaintActualKmText),
+                            note: complaintNoteText,
+                            resolved: isResolved
+                        )
+                    } label: {
+                        Label("Lưu km", systemImage: "square.and.arrow.down.fill")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(BHXTheme.captureOrbGradient(for: store.settings.visualVibe))
+                            .foregroundColor(.white)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .bhxModernCard(cornerRadius: 14, accentStrip: isFlagged ? accent : nil)
+    }
+
+    private func hydrateComplaintFieldsIfNeeded(_ order: Order) {
+        let key = "\(order.id)_\(order.updatedAt.timeIntervalSince1970)"
+        guard complaintHydratedKey != key else { return }
+        complaintHydratedKey = key
+        complaintSystemKmText = order.systemDistanceKm.map { formatKmPlain($0) } ?? ""
+        complaintActualKmText = order.actualDistanceKm.map { formatKmPlain($0) } ?? ""
+        complaintNoteText = order.distanceComplaintNote
+    }
+
+    private func formatKmPlain(_ val: Double) -> String {
+        if val.truncatingRemainder(dividingBy: 1) == 0 {
+            return String(Int(val))
+        }
+        return String(format: "%.1f", val)
+    }
+
+    private func parseKmInput(_ text: String) -> Double? {
+        let cleaned = text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard !cleaned.isEmpty, let v = Double(cleaned), v >= 0 else { return nil }
+        return v
     }
 
     private func triggerQuickGPS(for order: Order, linkedCustomer: Customer?) {

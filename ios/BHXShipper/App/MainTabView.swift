@@ -32,6 +32,8 @@ struct MainTabView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
+            BHXAuroraBackground()
+
             TabView(selection: $selectedTab) {
                 DashboardView()
                     .toolbar(.hidden, for: .tabBar)
@@ -54,7 +56,7 @@ struct MainTabView: View {
                     .tag(4)
             }
 
-            // Thanh điều hướng kính mờ nổi + nút Chụp AI đồng bộ cùng hàng
+            // Thanh điều hướng kính mờ lăng kính nổi + nút Chụp AI vòng Hologram
             FloatingGlassDock(
                 selectedTab: $selectedTab,
                 items: dockItems,
@@ -64,13 +66,14 @@ struct MainTabView: View {
             )
             .ignoresSafeArea(.keyboard)
 
-            // Global Toast Banner hiện đại (nổi phía trên, kính mờ sắc nét)
+            // Global Toast Banner Hyper-Aurora V8
             if let toast = store.toastMessage {
+                let accent = BHXTheme.accentColor(for: store.settings.visualVibe)
                 VStack {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.subheadline.weight(.bold))
-                            .foregroundColor(BHXTheme.mintHighlight)
+                            .foregroundColor(BHXTheme.neonEmerald)
                         Text(toast)
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(.white)
@@ -78,9 +81,13 @@ struct MainTabView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Color.black.opacity(0.86))
+                    .background(Color(red: 0.04, green: 0.08, blue: 0.16).opacity(0.92))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(accent.opacity(0.65), lineWidth: 1.0)
+                    )
                     .clipShape(Capsule())
-                    .shadow(color: Color.black.opacity(0.22), radius: 10, y: 4)
+                    .shadow(color: accent.opacity(0.32), radius: 12, y: 4)
                     .padding(.horizontal, 20)
                     .padding(.top, 10)
                     Spacer()

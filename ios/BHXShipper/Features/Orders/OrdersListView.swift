@@ -21,9 +21,16 @@ enum QuickShiftPreset: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum OrdersSectionMode: String, CaseIterable, Identifiable {
+    case orders = "Đơn hàng"
+    case complaints = "Phản ánh"
+    var id: String { rawValue }
+}
+
 struct OrdersListView: View {
     @EnvironmentObject private var store: AppStore
 
+    @State private var sectionMode: OrdersSectionMode = .orders
     @State private var searchText: String = ""
     @State private var filterStatus: OrderStatus? = nil
     @State private var filterOnlyUnpaidByCustomer: Bool = false
@@ -150,6 +157,28 @@ struct OrdersListView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                // Thanh chuyển 1 chạm: Danh sách đơn hàng | Phản ánh lệch km cuối tháng
+                HStack(spacing: 6) {
+                    modeSegmentButton(
+                        mode: .orders,
+                        title: "Đơn hàng",
+                        icon: "doc.text.fill",
+                        badge: 0
+                    )
+                    modeSegmentButton(
+                        mode: .complaints,
+                        title: "Phản ánh cuối tháng",
+                        icon: "flag.fill",
+                        badge: store.unresolvedDistanceComplaintCount
+                    )
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+
+                if sectionMode == .complaints {
+                    DistanceComplaintsView(isSheet: false)
+                } else {
                 // Quick Date Tabs (Mặc định: Hôm nay)
                 HStack(spacing: 4) {
                     ForEach(quickDateTabs) { tab in
@@ -165,7 +194,7 @@ struct OrdersListView: View {
                                 .padding(.vertical, 7)
                                 .background(
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(isActive ? Color.accentColor : Color.clear)
+                                        .fill(isActive ? BHXTheme.accentColor(for: store.settings.visualVibe) : Color.clear)
                                 )
                                 .foregroundColor(isActive ? .white : .primary)
                         }
@@ -173,12 +202,9 @@ struct OrdersListView: View {
                     }
                 }
                 .padding(3)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(.secondarySystemBackground))
-                )
+                .bhxModernCard(cornerRadius: 11)
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
+                .padding(.top, 4)
                 .padding(.bottom, 2)
 
                 // Status chips (Icon-first)
@@ -388,6 +414,15 @@ struct OrdersListView: View {
                                             )
                                         }
                                     }
+                                    Button {
+                                        BHXHaptic.light()
+                                        store.toggleOrderDistanceComplaint(order)
+                                    } label: {
+                                        Label(
+                                            order.needsDistanceComplaint ? "Bỏ phản ánh lệch km" : "Tích phản ánh lệch km",
+                                            systemImage: order.needsDistanceComplaint ? "flag.slash" : "flag.fill"
+                                        )
+                                    }
                                     if !order.invoiceCode.isEmpty {
                                         Button {
                                             UIPasteboard.general.string = order.invoiceCode
@@ -416,7 +451,7 @@ struct OrdersListView: View {
                             .listRowSeparator(.hidden)
                     }
                     .listStyle(.plain)
-                    .background(Color(.systemGroupedBackground))
+                    .scrollContentBackground(.hidden)
                 }
 
                 if isBatchMode {
@@ -491,30 +526,34 @@ struct OrdersListView: View {
                     .padding(.bottom, 74)
                     .background(Color(.systemBackground).shadow(color: .black.opacity(0.08), radius: 5, y: -2))
                 }
+                }
             }
-            .navigationTitle("Đơn hàng")
+            .bhxAuroraScreen()
+            .navigationTitle(sectionMode == .complaints ? "Phản ánh cuối tháng" : "Đơn hàng")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "Tên, SĐT, mã OV...")
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button {
-                        withAnimation {
-                            isBatchMode.toggle()
-                            selectedIdsForHandover.removeAll()
-                        }
-                    } label: {
-                        if isBatchMode {
-                            Text("Xong").fontWeight(.bold)
-                        } else {
-                            Label("Chọn", systemImage: "checklist")
+                if sectionMode == .orders {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button {
+                            withAnimation {
+                                isBatchMode.toggle()
+                                selectedIdsForHandover.removeAll()
+                            }
+                        } label: {
+                            if isBatchMode {
+                                Text("Xong").fontWeight(.bold)
+                            } else {
+                                Label("Chọn", systemImage: "checklist")
+                            }
                         }
                     }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        showFilterSheet = true
-                    } label: {
-                        Image(systemName: hasExtraFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button {
+                            showFilterSheet = true
+                        } label: {
+                            Image(systemName: hasExtraFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        }
                     }
                 }
             }
@@ -657,6 +696,53 @@ struct OrdersListView: View {
         }
     }
 
+    private func modeSegmentButton(mode: OrdersSectionMode, title: String, icon: String, badge: Int) -> some View {
+        let isActive = sectionMode == mode
+        let tint: Color = (mode == .complaints) ? BHXTheme.neonAmber : BHXTheme.accentColor(for: store.settings.visualVibe)
+        return Button {
+            BHXHaptic.light()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                sectionMode = mode
+                if mode == .complaints {
+                    isBatchMode = false
+                    selectedIdsForHandover.removeAll()
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.bold))
+                Text(title)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                if badge > 0 {
+                    Text("\(badge)")
+                        .font(.system(size: 10, weight: .heavy))
+                        .monospacedDigit()
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(isActive ? Color.white.opacity(0.28) : BHXTheme.neonAmber)
+                        .foregroundColor(.white)
+                        .clipShape(Capsule())
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .padding(.horizontal, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isActive ? tint : Color.clear)
+            )
+            .foregroundColor(isActive ? .white : .primary)
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(isActive ? Color.white.opacity(0.32) : Color.primary.opacity(0.12), lineWidth: 0.9)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     private func statusChip(_ title: String, icon: String?, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
@@ -669,7 +755,7 @@ struct OrdersListView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(active ? Color.accentColor : Color(.secondarySystemBackground))
+            .background(active ? BHXTheme.accentColor(for: store.settings.visualVibe) : Color.primary.opacity(0.08))
             .foregroundColor(active ? .white : .primary)
             .clipShape(Capsule())
         }
@@ -812,6 +898,27 @@ struct OrderRowCard: View {
                         .padding(.vertical, 1)
                         .background(Color.red.opacity(0.14))
                         .foregroundColor(.red)
+                        .clipShape(Capsule())
+                    }
+                    if order.needsDistanceComplaint {
+                        let tint: Color = order.distanceComplaintResolved ? BHXTheme.neonEmerald : BHXTheme.neonAmber
+                        let label: String = {
+                            if let s = order.systemDistanceKm, let a = order.actualDistanceKm {
+                                let sTxt = s.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(s))" : String(format: "%.1f", s)
+                                let aTxt = a.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(a))" : String(format: "%.1f", a)
+                                return "\(sTxt)→\(aTxt)km"
+                            }
+                            return order.distanceComplaintResolved ? "Đã PA km" : "Lệch km"
+                        }()
+                        HStack(spacing: 2) {
+                            Image(systemName: "flag.fill")
+                            Text(label)
+                        }
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(tint.opacity(0.16))
+                        .foregroundColor(tint)
                         .clipShape(Capsule())
                     }
                     Spacer()

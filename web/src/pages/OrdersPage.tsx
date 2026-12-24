@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Download,
+  Flag,
   MapPin,
   MessageCircle,
   Navigation,
@@ -44,6 +45,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
     createOrder,
     resolveOrderCustomerName,
     toggleOrderCustomerPaid,
+    toggleOrderDistanceComplaint,
     markOrdersCustomerPaid,
     notify,
   } = useShipperStore()
@@ -498,13 +500,26 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
                         )}
                       </td>
                       <td style={{ maxWidth: 320 }}>
-                        <div className="row-stack" style={{ gap: 6 }}>
+                        <div className="row-stack" style={{ gap: 6, flexWrap: 'wrap' }}>
                           <strong>{custName}</strong>
                           {!o.customerPaid && o.status !== 'HUY_HOAN' && (
                             <span className="badge red">Chưa trả</span>
                           )}
                           {o.pointsUsed > 0 && (
                             <span className="badge teal">-{formatVND(o.pointsUsed)} điểm</span>
+                          )}
+                          {o.needsDistanceComplaint && (
+                            <span
+                              className={`badge ${o.distanceComplaintResolved ? 'green' : 'amber'}`}
+                              title={o.distanceComplaintNote || 'Đơn đánh dấu phản ánh lệch km cuối tháng'}
+                            >
+                              <Flag size={10} />{' '}
+                              {o.systemDistanceKm != null && o.actualDistanceKm != null
+                                ? `${o.systemDistanceKm}→${o.actualDistanceKm}km`
+                                : o.distanceComplaintResolved
+                                  ? 'Đã phản ánh km'
+                                  : 'Phản ánh km'}
+                            </span>
                           )}
                         </div>
                         <div
@@ -547,6 +562,35 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
                       <td onClick={(e) => e.stopPropagation()} style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div className="row-stack" style={{ justifyContent: 'flex-end', gap: 5 }}>
                           {o.invoiceCode && <CopyOVButton code={o.invoiceCode} variant="icon" />}
+                          <button
+                            className={`btn btn-sm ${o.needsDistanceComplaint && o.distanceComplaintResolved ? 'btn-primary' : ''}`}
+                            style={
+                              o.needsDistanceComplaint && !o.distanceComplaintResolved
+                                ? {
+                                    borderColor: 'rgba(245, 158, 11, 0.72)',
+                                    background: 'rgba(245, 158, 11, 0.16)',
+                                    color: 'var(--amber)',
+                                  }
+                                : undefined
+                            }
+                            title={
+                              o.needsDistanceComplaint
+                                ? 'Bỏ tích phản ánh lệch km'
+                                : 'Tích phản ánh lệch km cuối tháng'
+                            }
+                            onClick={() => {
+                              const wasFlagged = !!o.needsDistanceComplaint
+                              toggleOrderDistanceComplaint(o.id)
+                              notify(
+                                wasFlagged
+                                  ? 'Đã bỏ tích phản ánh lệch km.'
+                                  : 'Đã tích phản ánh lệch km (xem trong tab Phản ánh cuối tháng)!',
+                                wasFlagged ? 'info' : 'success'
+                              )
+                            }}
+                          >
+                            <Flag size={13} />
+                          </button>
                           <button
                             className="btn btn-sm"
                             title="Nhắn Zalo mẫu"

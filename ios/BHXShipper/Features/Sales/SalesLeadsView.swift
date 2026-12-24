@@ -101,7 +101,7 @@ struct SalesLeadsView: View {
                     leadsList
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .bhxAuroraScreen()
             .navigationTitle("Chào hàng")
             .searchable(
                 text: $searchText,
@@ -312,7 +312,7 @@ struct SalesLeadsView: View {
                 .listRowSeparator(.hidden)
         }
         .listStyle(.plain)
-        .background(Color(.systemGroupedBackground))
+        .scrollContentBackground(.hidden)
     }
 
     // MARK: - Row: Hẹn có hàng (Ưu tiên)

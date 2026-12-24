@@ -176,6 +176,11 @@ final class DatabaseManager {
             note TEXT NOT NULL DEFAULT '',
             staff_code TEXT NOT NULL DEFAULT '',
             customer_paid INTEGER NOT NULL DEFAULT 1,
+            needs_distance_complaint INTEGER NOT NULL DEFAULT 0,
+            system_distance_km REAL,
+            actual_distance_km REAL,
+            distance_complaint_note TEXT NOT NULL DEFAULT '',
+            distance_complaint_resolved INTEGER NOT NULL DEFAULT 0,
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
         );
@@ -262,6 +267,12 @@ final class DatabaseManager {
 
         // Bổ sung cột mới `customer_paid` (mặc định 1 = khách đã trả) cho máy đã cài V4 trước đó
         execSilent("ALTER TABLE orders ADD COLUMN customer_paid INTEGER NOT NULL DEFAULT 1;")
+        // Bổ sung 5 cột phản ánh lệch km cuối tháng (tự động migrate không mất dữ liệu cũ)
+        execSilent("ALTER TABLE orders ADD COLUMN needs_distance_complaint INTEGER NOT NULL DEFAULT 0;")
+        execSilent("ALTER TABLE orders ADD COLUMN system_distance_km REAL;")
+        execSilent("ALTER TABLE orders ADD COLUMN actual_distance_km REAL;")
+        execSilent("ALTER TABLE orders ADD COLUMN distance_complaint_note TEXT NOT NULL DEFAULT '';")
+        execSilent("ALTER TABLE orders ADD COLUMN distance_complaint_resolved INTEGER NOT NULL DEFAULT 0;")
 
         // Chuẩn hóa phone rỗng -> NULL (an toàn tuyệt đối sau khi đã có `phone TEXT UNIQUE` nullable)
         execSilent("UPDATE customers SET phone = NULL WHERE phone = '';")

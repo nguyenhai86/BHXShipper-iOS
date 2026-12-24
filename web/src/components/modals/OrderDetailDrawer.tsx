@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Calculator, Check, CheckCircle2, MapPin, MessageCircle, Plus, RotateCcw, Trash2, Wallet, X } from 'lucide-react'
+import { Calculator, Check, CheckCircle2, Flag, MapPin, MessageCircle, Plus, RotateCcw, Trash2, Wallet, X } from 'lucide-react'
 import type { Order, OrderType, PaymentMethod } from '../../domain'
 import { needsCashHandover } from '../../domain'
 import { useShipperStore } from '../../store/useShipperStore'
@@ -21,6 +21,7 @@ export const OrderDetailDrawer: React.FC<{
     updateOrder,
     deleteOrder,
     toggleOrderCustomerPaid,
+    toggleOrderDistanceComplaint,
     cancelOrRestoreOrder,
     resolveOrderCustomerName,
     upsertPromise,
@@ -41,12 +42,18 @@ export const OrderDetailDrawer: React.FC<{
   const [editing, setEditing] = useState(false)
   const [form, setForm] = useState<Partial<Order>>({})
   const [newPromiseItem, setNewPromiseItem] = useState('')
+  const [sysKmInput, setSysKmInput] = useState('')
+  const [actKmInput, setActKmInput] = useState('')
+  const [complaintNoteInput, setComplaintNoteInput] = useState('')
 
   useEffect(() => {
     if (order) {
       setForm(order)
       setEditing(false)
       setNewPromiseItem('')
+      setSysKmInput(order.systemDistanceKm != null ? String(order.systemDistanceKm) : '')
+      setActKmInput(order.actualDistanceKm != null ? String(order.actualDistanceKm) : '')
+      setComplaintNoteInput(order.distanceComplaintNote || '')
     }
   }, [order])
 
@@ -88,6 +95,18 @@ export const OrderDetailDrawer: React.FC<{
     notify('Đã lưu chỉnh sửa đơn hàng.', 'success')
   }
 
+  const saveDistanceComplaintDetails = () => {
+    const parsedSys = sysKmInput.trim() === '' ? null : Number(sysKmInput.replace(',', '.'))
+    const parsedAct = actKmInput.trim() === '' ? null : Number(actKmInput.replace(',', '.'))
+    updateOrder(order.id, {
+      needsDistanceComplaint: true,
+      systemDistanceKm: parsedSys !== null && Number.isFinite(parsedSys) && parsedSys >= 0 ? parsedSys : null,
+      actualDistanceKm: parsedAct !== null && Number.isFinite(parsedAct) && parsedAct >= 0 ? parsedAct : null,
+      distanceComplaintNote: complaintNoteInput.trim(),
+    })
+    notify('Đã lưu chi tiết phản ánh lệch km!', 'success')
+  }
+
   const handleAddPromise = () => {
     if (!newPromiseItem.trim()) return
     upsertPromise({
@@ -103,6 +122,13 @@ export const OrderDetailDrawer: React.FC<{
     notify('Đã ghi nhận nợ hàng / hẹn giao bù cho đơn này.', 'success')
   }
 
+  const previewSys = sysKmInput.trim() === '' ? null : Number(sysKmInput.replace(',', '.'))
+  const previewAct = actKmInput.trim() === '' ? null : Number(actKmInput.replace(',', '.'))
+  const previewGap =
+    previewSys != null && previewAct != null && Number.isFinite(previewSys) && Number.isFinite(previewAct) && previewAct > previewSys
+      ? Number((previewAct - previewSys).toFixed(1))
+      : null
+
   return (
     <div className="drawer-backdrop" onClick={onClose}>
       <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
@@ -112,6 +138,11 @@ export const OrderDetailDrawer: React.FC<{
               <h3 className="modal-title">{custName}</h3>
               <span className={`badge ${st.tone}`}>{st.label}</span>
               {!order.customerPaid && order.status !== 'HUY_HOAN' && <span className="badge red">Khách chưa trả</span>}
+              {order.needsDistanceComplaint && (
+                <span className={`badge ${order.distanceComplaintResolved ? 'emerald' : 'amber'}`}>
+                  <Flag size={11} /> {order.distanceComplaintResolved ? 'Đã phản ánh km' : 'Phản ánh lệch km'}
+                </span>
+              )}
             </div>
             <div className="row-stack" style={{ marginTop: 4 }}>
               {order.invoiceCode ? (
@@ -246,6 +277,96 @@ export const OrderDetailDrawer: React.FC<{
               </button>
             </div>
           )}
+
+          {/* Distance Complaint Toggle & Details Card (Phản ánh lệch km cuối tháng) */}
+          <div
+            className="col-stack"
+            style={{
+              padding: '12px 14px',
+              borderRadius: 13,
+              border: `1.5px solid ${order.needsDistanceComplaint ? 'var(--amber-border)' : 'var(--border)'}`,
+              background: order.needsDistanceComplaint ? 'var(--amber-soft)' : 'var(--bg)',
+              gap: 10,
+            }}
+          >
+            <label
+              className="row-stack"
+              style={{ justifyContent: 'space-between', cursor: 'pointer', flexWrap: 'nowrap' }}
+            >
+              <div className="row-stack" style={{ gap: 9 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(order.needsDistanceComplaint)}
+                  onChange={() => toggleOrderDistanceComplaint(order.id)}
+                  style={{ width: 18, height: 18, accentColor: '#f59e0b', cursor: 'pointer' }}
+                />
+                <div>
+                  <div style={{ fontWeight: 800, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Flag size={14} color="var(--amber)" /> Phản ánh lệch km cuối tháng
+                  </div>
+                  <div className="field-hint">
+                    Tích nếu giao xa hơn hệ thống tính (VD giao 7km nhưng app tính 4km)
+                  </div>
+                </div>
+              </div>
+              {previewGap != null && order.needsDistanceComplaint && (
+                <span className="badge red">Thiếu +{previewGap} km</span>
+              )}
+            </label>
+
+            {order.needsDistanceComplaint && (
+              <div className="col-stack" style={{ gap: 8, paddingTop: 4 }}>
+                <div className="grid-2" style={{ gap: 8 }}>
+                  <div className="field">
+                    <label className="field-label">App tính (km)</label>
+                    <input
+                      className="input mono"
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      placeholder="VD: 4"
+                      value={sysKmInput}
+                      onChange={(e) => setSysKmInput(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label">Thực tế giao (km)</label>
+                    <input
+                      className="input mono"
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      placeholder="VD: 7"
+                      value={actKmInput}
+                      onChange={(e) => setActKmInput(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label className="field-label">Ghi chú lý do lệch km (tùy chọn)</label>
+                  <input
+                    className="input"
+                    placeholder="VD: Đường vòng qua cầu, định vị sai vị trí..."
+                    value={complaintNoteInput}
+                    onChange={(e) => setComplaintNoteInput(e.target.value)}
+                  />
+                </div>
+                <div className="row-stack" style={{ justifyContent: 'space-between' }}>
+                  <label className="row-stack" style={{ fontSize: 12.5, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(order.distanceComplaintResolved)}
+                      onChange={(e) => updateOrder(order.id, { distanceComplaintResolved: e.target.checked })}
+                    />
+                    Đã gửi phản ánh / xử lý xong
+                  </label>
+                  <button className="btn btn-sm btn-primary" onClick={saveDistanceComplaintDetails}>
+                    <Check size={13} /> Lưu thông tin km
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* Receipt Cloud Image */}
           {order.cloudImageUrl && (

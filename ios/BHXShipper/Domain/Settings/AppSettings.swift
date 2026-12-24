@@ -75,6 +75,59 @@ struct GeminiAPIKeyEntry: Identifiable, Codable, Equatable {
     }
 }
 
+/// 3 phong cách giao diện Hyper-Aurora V8 đồng bộ thẩm mỹ với bản Web Laptop
+enum VisualVibeOption: String, CaseIterable, Identifiable, Codable {
+    case cyber = "cyber"
+    case hyper = "hyper"
+    case aurora = "aurora"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .cyber: return "Cyber Ảo Ma"
+        case .hyper: return "Hyper Neon"
+        case .aurora: return "Pha Lê Sáng"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .cyber: return "Cyber"
+        case .hyper: return "Hyper"
+        case .aurora: return "Pha Lê"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .cyber: return "Vũ trụ cực quang Cyan · Emerald · Violet"
+        case .hyper: return "Đêm Neon Hồng Tím · Viền Hologram rực rỡ"
+        case .aurora: return "Kính Pha Lê sáng rõ nét ngoài trời nắng"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .cyber: return "sparkles"
+        case .hyper: return "flame.fill"
+        case .aurora: return "sun.max.fill"
+        }
+    }
+
+    var isDark: Bool {
+        self != .aurora
+    }
+
+    var next: VisualVibeOption {
+        switch self {
+        case .cyber: return .hyper
+        case .hyper: return .aurora
+        case .aurora: return .cyber
+        }
+    }
+}
+
 struct AppSettings: Codable, Equatable {
     // Danh sách nhiều Gemini API Key (mỗi Key có Tên + API Key + Loại Model riêng!)
     var geminiKeyEntries: [GeminiAPIKeyEntry] = []
@@ -119,6 +172,9 @@ struct AppSettings: Codable, Equatable {
     var openingChangeFund: Int = 0
     var zaloTemplates: [ZaloQuickTemplate] = ZaloQuickTemplate.defaults
 
+    // V8.0: Giao diện Hyper-Aurora (Cyber Ảo Ma / Hyper Neon / Pha Lê Sáng)
+    var visualVibe: VisualVibeOption = .cyber
+
     init() {}
 
     /// Decoder tương thích ngược: tự động chuyển đổi API Key cũ sang danh sách `geminiKeyEntries` mà KHÔNG mất key đã lưu!
@@ -152,6 +208,7 @@ struct AppSettings: Codable, Equatable {
         } else {
             zaloTemplates = ZaloQuickTemplate.defaults
         }
+        visualVibe = (try? c.decodeIfPresent(VisualVibeOption.self, forKey: .visualVibe)) ?? .cyber
 
         // Tự động di chuyển các Key cũ (nếu chưa có trong danh sách mới)
         if geminiKeyEntries.isEmpty && !geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

@@ -37,6 +37,64 @@ extension AppStore {
         }
     }
 
+    // MARK: - Phản ánh lệch km cuối tháng
+
+    var distanceComplaintOrders: [Order] {
+        orders
+            .filter { $0.needsDistanceComplaint }
+            .sorted { $0.deliveryTime > $1.deliveryTime }
+    }
+
+    var unresolvedDistanceComplaintCount: Int {
+        orders.filter { $0.needsDistanceComplaint && !$0.distanceComplaintResolved }.count
+    }
+
+    func toggleOrderDistanceComplaint(_ order: Order) {
+        var updated = order
+        updated.needsDistanceComplaint.toggle()
+        if !updated.needsDistanceComplaint {
+            updated.distanceComplaintResolved = false
+        }
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertOrder(updated)
+        reloadAll()
+        showToast(updated.needsDistanceComplaint ? "Đã tích phản ánh lệch km cuối tháng" : "Đã bỏ tích phản ánh km")
+    }
+
+    func updateOrderDistanceComplaint(
+        _ order: Order,
+        needsComplaint: Bool,
+        systemKm: Double?,
+        actualKm: Double?,
+        note: String,
+        resolved: Bool
+    ) {
+        var updated = order
+        updated.needsDistanceComplaint = needsComplaint
+        updated.systemDistanceKm = systemKm
+        updated.actualDistanceKm = actualKm
+        updated.distanceComplaintNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.distanceComplaintResolved = needsComplaint ? resolved : false
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertOrder(updated)
+        reloadAll()
+        showToast("Đã lưu thông tin phản ánh km")
+    }
+
+    func markDistanceComplaintsResolved(orderIds: [String], resolved: Bool) {
+        let idSet = Set(orderIds)
+        for var ord in orders where idSet.contains(ord.id) {
+            ord.distanceComplaintResolved = resolved
+            ord.updatedAt = Date()
+            ord.syncStatus = .pending
+            DatabaseManager.shared.upsertOrder(ord)
+        }
+        reloadAll()
+        showToast(resolved ? "Đã đánh dấu \(idSet.count) đơn đã phản ánh xong" : "Đã mở lại trạng thái chờ phản ánh")
+    }
+
     func refreshDebtReminderNotification() {
         DebtReminderNotificationService.shared.rescheduleDailyReminder(
             orders: orders,
