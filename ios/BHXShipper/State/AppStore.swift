@@ -21,6 +21,9 @@ final class AppStore: ObservableObject {
     @Published var lastSyncMessage: String? = nil
     @Published var toastMessage: String? = nil
 
+    var autoSyncDebounceTask: Task<Void, Never>? = nil
+    var lastAutoForegroundSyncAt: Date = .distantPast
+
     /// V6.0: Trạng thái chuyến đi giao trong ngày & máy đếm tờ tiền nộp két (lưu cục bộ)
     @Published var deliveryRun: DeliveryRunState = DeliveryRunState.loadForToday()
     @Published var cashCounter: CashDenominationCounter = CashDenominationCounter.load()
@@ -66,6 +69,7 @@ final class AppStore: ObservableObject {
         customerInterests = DatabaseManager.shared.fetchAllCustomerInterests()
         pendingDeletionCount = DatabaseManager.shared.fetchPendingDeletions().count
         refreshDebtReminderNotification()
+        scheduleDebouncedAutoPushIfEligible()
     }
 
     func updateSettings(_ newSettings: AppSettings) {

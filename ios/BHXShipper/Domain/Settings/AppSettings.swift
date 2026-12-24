@@ -175,6 +175,21 @@ struct AppSettings: Codable, Equatable {
     // V8.0: Giao diện Hyper-Aurora (Cyber Ảo Ma / Hyper Neon / Pha Lê Sáng)
     var visualVibe: VisualVibeOption = .cyber
 
+    // V8.1: Tọa độ siêu thị BHX để tự động đo quãng đường thực tế bằng Apple MapKit (phản ánh lệch km)
+    var storeName: String = ""
+    var storeLatitude: Double? = nil
+    var storeLongitude: Double? = nil
+
+    var hasStoreLocation: Bool {
+        guard let lat = storeLatitude, let lng = storeLongitude else { return false }
+        return lat != 0 || lng != 0
+    }
+
+    var storeCoordinateDisplay: String {
+        guard let lat = storeLatitude, let lng = storeLongitude else { return "Chưa lưu" }
+        return String(format: "%.5f, %.5f", lat, lng)
+    }
+
     init() {}
 
     /// Decoder tương thích ngược: tự động chuyển đổi API Key cũ sang danh sách `geminiKeyEntries` mà KHÔNG mất key đã lưu!
@@ -209,6 +224,9 @@ struct AppSettings: Codable, Equatable {
             zaloTemplates = ZaloQuickTemplate.defaults
         }
         visualVibe = (try? c.decodeIfPresent(VisualVibeOption.self, forKey: .visualVibe)) ?? .cyber
+        storeName = (try? c.decodeIfPresent(String.self, forKey: .storeName)) ?? ""
+        storeLatitude = try? c.decodeIfPresent(Double.self, forKey: .storeLatitude)
+        storeLongitude = try? c.decodeIfPresent(Double.self, forKey: .storeLongitude)
 
         // Tự động di chuyển các Key cũ (nếu chưa có trong danh sách mới)
         if geminiKeyEntries.isEmpty && !geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

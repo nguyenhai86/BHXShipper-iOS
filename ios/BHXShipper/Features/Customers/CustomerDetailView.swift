@@ -602,7 +602,7 @@ struct CustomerDetailView: View {
             .padding(.top, 14)
             .padding(.bottom, 98)
         }
-        .background(Color(.systemGroupedBackground))
+        .bhxAuroraScreen()
         .sheet(item: $zaloContext) { ctx in
             ZaloQuickTemplateSheet(context: ctx)
         }

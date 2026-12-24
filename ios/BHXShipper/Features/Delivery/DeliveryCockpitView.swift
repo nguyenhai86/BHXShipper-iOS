@@ -82,6 +82,7 @@ struct DeliveryCockpitView: View {
     @State private var pickerPendingGPS: Bool = false
     @State private var gpsConfirmCustomer: Customer? = nil
     @State private var detailCustomerTarget: Customer? = nil
+    @State private var complaintTargetOrder: Order? = nil
 
     init(initialTab: DeliveryCockpitTab = .cockpit, initialOrderIds: [String]? = nil) {
         self.initialTab = initialTab
@@ -125,7 +126,7 @@ struct DeliveryCockpitView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-                .background(Color(.systemBackground))
+                .background(.ultraThinMaterial)
 
                 switch activeTab {
                 case .cockpit:
@@ -136,7 +137,7 @@ struct DeliveryCockpitView: View {
                     routeTabContent
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .bhxAuroraScreen()
             .navigationTitle("Chuyến đi giao")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -208,6 +209,9 @@ struct DeliveryCockpitView: View {
                         completeStopAndAdvance(ord, customerPaid: true)
                     }
                 )
+            }
+            .sheet(item: $complaintTargetOrder) { ord in
+                QuickDistanceComplaintSheet(order: ord)
             }
             .sheet(item: $zaloContext) { ctx in
                 ZaloQuickTemplateSheet(context: ctx)
@@ -507,7 +511,7 @@ struct DeliveryCockpitView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 8)
-            .background(Color(.systemBackground))
+            .background(.ultraThinMaterial)
 
             ScrollView {
                 VStack(spacing: 12) {
@@ -833,6 +837,38 @@ struct DeliveryCockpitView: View {
                         }
                         .buttonStyle(.plain)
                     }
+
+                    // 6.5. Nút 1 chạm Đo km thực tế (GPS/MapKit) & Tích phản ánh lệch km ngay khi đứng trước nhà khách!
+                    Button {
+                        BHXHaptic.light()
+                        complaintTargetOrder = order
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: order.needsDistanceComplaint ? "flag.fill" : "road.lanes")
+                                .font(.subheadline.weight(.bold))
+                            if order.needsDistanceComplaint {
+                                let kmText: String = {
+                                    if let s = order.systemDistanceKm, let a = order.actualDistanceKm {
+                                        return String(format: "Đã tích lệch km (%.1f → %.1f km)", s, a)
+                                    }
+                                    return "Đã tích phản ánh lệch km (bấm sửa / đo km)"
+                                }()
+                                Text(kmText)
+                                    .font(.caption.weight(.bold))
+                            } else {
+                                Text("Đo km thực tế & Phản ánh lệch km")
+                                    .font(.caption.weight(.bold))
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.bold))
+                        }
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 11)
+                        .foregroundColor(order.needsDistanceComplaint ? BHXTheme.neonAmber : BHXTheme.neonCyan)
+                        .bhxModernCard(cornerRadius: 12, accentStrip: order.needsDistanceComplaint ? BHXTheme.neonAmber : BHXTheme.neonCyan)
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(16)
             }
@@ -852,7 +888,7 @@ struct DeliveryCockpitView: View {
                         }
                         .frame(width: 82)
                         .padding(.vertical, 10)
-                        .background(Color.red.opacity(0.14))
+                        .background(Color.red.opacity(0.16))
                         .foregroundColor(.red)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
@@ -876,16 +912,16 @@ struct DeliveryCockpitView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 15)
-                    .background(isDelivered ? Color.orange : BHXTheme.emerald)
+                    .background(isDelivered ? BHXTheme.amberGradient : BHXTheme.captureOrbGradient(for: store.settings.visualVibe))
                     .foregroundColor(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .shadow(color: (isDelivered ? Color.orange : BHXTheme.emerald).opacity(0.32), radius: 8, y: 3)
+                    .shadow(color: (isDelivered ? BHXTheme.neonAmber : BHXTheme.accentColor(for: store.settings.visualVibe)).opacity(0.38), radius: 10, y: 4)
                 }
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(Color(.systemBackground).shadow(color: Color.black.opacity(0.08), radius: 6, y: -2))
+            .background(.ultraThinMaterial)
         }
     }
 

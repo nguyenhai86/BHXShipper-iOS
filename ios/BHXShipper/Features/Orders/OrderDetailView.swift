@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreLocation
 
 struct OrderDetailView: View {
     @EnvironmentObject private var store: AppStore
@@ -34,11 +35,13 @@ struct OrderDetailView: View {
     @State private var showChangeCalculator: Bool = false
     @State private var zaloContext: ZaloTemplateContext? = nil
 
-    // Phản ánh lệch km cuối tháng (nhập nhanh ngay trong Chi tiết đơn)
+    // Phản ánh lệch km cuối tháng (nhập nhanh + đo tự động bằng Apple MapKit)
     @State private var complaintSystemKmText: String = ""
     @State private var complaintActualKmText: String = ""
     @State private var complaintNoteText: String = ""
     @State private var complaintHydratedKey: String = ""
+    @State private var isMeasuringDistance: Bool = false
+    @State private var lastMeasuredDistance: DistanceMeasurementResult? = nil
 
     private var order: Order? {
         store.orders.first { $0.id == orderId }
@@ -761,6 +764,56 @@ struct OrderDetailView: View {
             if isFlagged {
                 Divider().opacity(0.45)
 
+                // Nút đo quãng đường thực tế 1 chạm từ Siêu thị BHX -> Nhà khách (Apple MapKit miễn phí)
+                HStack(spacing: 8) {
+                    Button {
+                        measureDistanceForOrder(order, forceCurrentGPS: false)
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isMeasuringDistance {
+                                ProgressView().scaleEffect(0.7)
+                            } else {
+                                Image(systemName: "road.lanes")
+                            }
+                            Text("Đo km tự động")
+                                .font(.caption.weight(.bold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(BHXTheme.neonCyan.opacity(0.16))
+                        .foregroundColor(BHXTheme.neonCyan)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isMeasuringDistance)
+
+                    Button {
+                        measureDistanceForOrder(order, forceCurrentGPS: true)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "location.fill")
+                            Text("Đo tại đây")
+                                .font(.caption.weight(.bold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(BHXTheme.neonEmerald.opacity(0.16))
+                        .foregroundColor(BHXTheme.neonEmerald)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isMeasuringDistance)
+                }
+
+                if let measured = lastMeasuredDistance {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.seal.fill")
+                        Text("Đường chạy \(measured.formattedRoadKm) km • Thẳng \(measured.formattedStraightKm) km (\(measured.sourceLabel))")
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(BHXTheme.neonEmerald)
+                }
+
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("App tính (km)")
@@ -858,6 +911,84 @@ struct OrderDetailView: View {
         .padding(.horizontal, 13)
         .padding(.vertical, 11)
         .bhxModernCard(cornerRadius: 14, accentStrip: isFlagged ? accent : nil)
+    }
+
+    private func measureDistanceForOrder(_ order: Order, forceCurrentGPS: Bool) {
+        guard let sLat = store.settings.storeLatitude,
+              let sLng = store.settings.storeLongitude,
+              store.settings.hasStoreLocation else {
+            store.showToast("Vào Cài đặt → Vị trí Siêu thị BHX để lưu tọa độ siêu thị trước nhé!")
+            return
+        }
+        let storeCoord = CLLocationCoordinate2D(latitude: sLat, longitude: sLng)
+        let linkedCustomer = store.customer(forOrder: order)
+        isMeasuringDistance = true
+
+        Task {
+            defer { isMeasuringDistance = false }
+
+            var destCoord: CLLocationCoordinate2D? = nil
+            var sourceLabel = "GPS hiện tại"
+
+            if forceCurrentGPS {
+                do {
+                    destCoord = try await LocationService.shared.requestCurrentLocation()
+                    sourceLabel = "GPS tại cửa khách"
+                } catch {
+                    store.showToast(error.localizedDescription)
+                    return
+                }
+            } else if let cust = linkedCustomer,
+                      cust.hasCoordinates,
+                      let cLat = cust.latitude,
+                      let cLng = cust.longitude {
+                destCoord = CLLocationCoordinate2D(latitude: cLat, longitude: cLng)
+                sourceLabel = "GPS nhà khách"
+            } else {
+                let addr = !order.deliveryAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? order.deliveryAddress
+                    : (linkedCustomer?.address ?? "")
+                if !addr.isEmpty {
+                    destCoord = await LocationService.shared.geocodeAddress(addr, near: storeCoord)
+                    sourceLabel = "Địa chỉ hóa đơn"
+                }
+                if destCoord == nil {
+                    do {
+                        destCoord = try await LocationService.shared.requestCurrentLocation()
+                        sourceLabel = "GPS hiện tại"
+                    } catch {
+                        store.showToast("Không định vị được địa chỉ & chưa bật GPS")
+                        return
+                    }
+                }
+            }
+
+            guard let target = destCoord else {
+                store.showToast("Không xác định được vị trí nhà khách")
+                return
+            }
+
+            let result = await LocationService.shared.measureRouteDistance(
+                from: storeCoord,
+                to: target,
+                sourceLabel: sourceLabel
+            )
+            lastMeasuredDistance = result
+            complaintActualKmText = result.formattedRoadKm
+            if complaintNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                complaintNoteText = result.suggestedComplaintNote
+            }
+            store.updateOrderDistanceComplaint(
+                order,
+                needsComplaint: true,
+                systemKm: parseKmInput(complaintSystemKmText),
+                actualKm: result.roadDistanceKm,
+                note: complaintNoteText,
+                resolved: order.distanceComplaintResolved
+            )
+            BHXHaptic.success()
+            store.showToast("Đo xong: \(result.formattedRoadKm) km (\(sourceLabel))")
+        }
     }
 
     private func hydrateComplaintFieldsIfNeeded(_ order: Order) {

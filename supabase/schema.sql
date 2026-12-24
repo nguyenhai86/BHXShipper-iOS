@@ -139,3 +139,13 @@ alter table public.customer_interests disable row level security;
 insert into storage.buckets (id, name, public)
 values ('receipts', 'receipts', true), ('house-photos', 'house-photos', true), ('collages', 'collages', true)
 on conflict (id) do nothing;
+
+-- Performance indexes for fast sync & monthly distance complaint queries
+create index if not exists idx_orders_delivery_time on public.orders (delivery_time desc);
+create index if not exists idx_orders_updated_at on public.orders (updated_at desc);
+create index if not exists idx_orders_invoice_code on public.orders (invoice_code);
+create index if not exists idx_orders_distance_complaint
+  on public.orders (needs_distance_complaint, delivery_time desc)
+  where needs_distance_complaint = true;
+create index if not exists idx_customers_updated_at on public.customers (updated_at desc);
+create index if not exists idx_customer_promises_order_id on public.customer_promises (order_id);

@@ -93,10 +93,10 @@ struct CustomerPromisesSheet: View {
                         }
                     }
                     .listStyle(.plain)
-                    .background(Color(.systemGroupedBackground))
+                    .scrollContentBackground(.hidden)
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .bhxAuroraScreen()
             .navigationTitle("Hẹn & Nợ hàng")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tìm món hàng (VD: sữa chua), tên khách...")

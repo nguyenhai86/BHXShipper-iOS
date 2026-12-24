@@ -4,6 +4,7 @@ import {
   CalendarClock,
   ClipboardList,
   Cloud,
+  Download,
   Flag,
   LayoutDashboard,
   Link2,
@@ -44,6 +45,11 @@ import type { ZaloModalContext } from './components/modals'
 import { buildMagicSetupLink } from './utils/configTransfer'
 import { copyTextReliable } from './components/common/CopyOVButton'
 import { AuroraStage } from './components/common/AuroraStage'
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
+}
 
 type TabKey = 'dashboard' | 'orders' | 'scan' | 'customers' | 'sales' | 'reconcile' | 'complaints' | 'settings'
 type NavAccent = 'emerald' | 'blue' | 'teal' | 'amber' | 'sky' | 'orange' | 'slate'
@@ -104,6 +110,22 @@ const AppShell: React.FC = () => {
   const [changeCalc, setChangeCalc] = useState<{ amount: number; title: string } | null>(null)
   const [customerFormTarget, setCustomerFormTarget] = useState<Partial<Customer> | null>(null)
   const [quickSearchOpen, setQuickSearchOpen] = useState(false)
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
+
+  // Bắt sự kiện cài PWA thành phần mềm Desktop (Chrome / Edge)
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault()
+      setInstallPrompt(e as BeforeInstallPromptEvent)
+    }
+    const onInstalled = () => setInstallPrompt(null)
+    window.addEventListener('beforeinstallprompt', onBeforeInstall)
+    window.addEventListener('appinstalled', onInstalled)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall)
+      window.removeEventListener('appinstalled', onInstalled)
+    }
+  }, [])
 
   // Ctrl+K / Cmd+K global shortcut
   useEffect(() => {
@@ -281,10 +303,10 @@ const AppShell: React.FC = () => {
                     ? 'Chưa kết nối Supabase'
                     : pendingSyncCount > 0
                       ? `${pendingSyncCount} thay đổi chờ đồng bộ`
-                      : 'Đã đồng bộ Cloud'}
+                      : 'Tự đồng bộ Cloud đang bật'}
                 </div>
                 <div className="field-hint" style={{ fontSize: 11 }}>
-                  {hasSupabase ? 'iPhone ↔ Laptop 2 chiều' : 'Nhấn Cài đặt để kết nối'}
+                  {hasSupabase ? 'Auto-Sync iPhone ↔ Laptop' : 'Nhấn Cài đặt để kết nối'}
                 </div>
               </div>
             </div>
@@ -301,6 +323,26 @@ const AppShell: React.FC = () => {
             ) : (
               <button className="btn btn-sm" style={{ width: '100%' }} onClick={() => navigateTo('settings')}>
                 <Cloud size={13} /> Nhập Key kết nối iPhone
+              </button>
+            )}
+            {installPrompt && (
+              <button
+                className="btn btn-sm"
+                style={{ width: '100%' }}
+                onClick={async () => {
+                  try {
+                    await installPrompt.prompt()
+                    const res = await installPrompt.userChoice
+                    if (res.outcome === 'accepted') {
+                      setInstallPrompt(null)
+                      notify('Đang cài BHX Shipper thành App riêng trên máy tính!', 'success')
+                    }
+                  } catch {
+                    // ignore
+                  }
+                }}
+              >
+                <Download size={13} /> Cài App ra Desktop
               </button>
             )}
           </div>

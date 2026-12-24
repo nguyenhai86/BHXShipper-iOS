@@ -170,6 +170,8 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const kvAvailableRef = useRef(kvAvailable)
   kvAvailableRef.current = kvAvailable
   const bootSyncedRef = useRef(false)
+  const isSyncingRef = useRef(false)
+  const lastAutoSyncMsRef = useRef(0)
 
   useEffect(() => {
     try {
@@ -256,7 +258,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [notify])
 
   const triggerSupabaseSyncWithCreds = useCallback(
-    async (supabaseUrl: string, supabaseAnonKey: string, silentIfEmpty = true) => {
+    async (supabaseUrl: string, supabaseAnonKey: string, silentIfEmpty = true, silentSuccess = false) => {
       const url = normalizeSupabaseUrl(supabaseUrl)
       const key = cleanSupabaseKey(supabaseAnonKey)
       if (!url || !key) {
@@ -265,9 +267,12 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }
         return
       }
+      if (isSyncingRef.current) return
+      isSyncingRef.current = true
       setIsSyncing(true)
       try {
         const { mergedDb, report } = await syncTwoWayWithSupabase({ url, anonKey: key }, dbRef.current)
+        lastAutoSyncMsRef.current = Date.now()
         setDb(mergedDb)
         setSettings((prev) => ({
           ...prev,
@@ -276,10 +281,15 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
           cloudSyncEnabled: true,
           lastSyncDate: new Date().toISOString(),
         }))
-        notify(report.message, 'success')
+        if (!silentSuccess) {
+          notify(report.message, 'success')
+        }
       } catch (err) {
-        notify(`Lỗi đồng bộ Supabase: ${err instanceof Error ? err.message : String(err)}`, 'error')
+        if (!silentSuccess) {
+          notify(`Lỗi đồng bộ Supabase: ${err instanceof Error ? err.message : String(err)}`, 'error')
+        }
       } finally {
+        isSyncingRef.current = false
         setIsSyncing(false)
       }
     },
@@ -1228,6 +1238,50 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       db.pendingDeletions.length
     )
   }, [db])
+
+  // Auto-Sync 1: Tự động đẩy ngầm lên Supabase 2.5s sau khi có thay đổi cục bộ trên Web Laptop
+  useEffect(() => {
+    if (pendingSyncCount <= 0) return
+    const cur = settingsRef.current
+    if (!cur.supabaseUrl.trim() || !cur.supabaseAnonKey.trim()) return
+    const timer = window.setTimeout(() => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return
+      const latest = settingsRef.current
+      if (!latest.supabaseUrl.trim() || !latest.supabaseAnonKey.trim()) return
+      void triggerSupabaseSyncWithCreds(latest.supabaseUrl, latest.supabaseAnonKey, true, true)
+    }, 2500)
+    return () => window.clearTimeout(timer)
+  }, [pendingSyncCount, triggerSupabaseSyncWithCreds])
+
+  // Auto-Sync 2 & 3: Tự đồng bộ ngầm mỗi khi quay lại tab / có mạng trở lại / định kỳ mỗi 50 giây
+  useEffect(() => {
+    const maybeSilentPull = (minGapMs: number) => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return
+      const cur = settingsRef.current
+      if (!cur.supabaseUrl.trim() || !cur.supabaseAnonKey.trim()) return
+      if (Date.now() - lastAutoSyncMsRef.current < minGapMs) return
+      void triggerSupabaseSyncWithCreds(cur.supabaseUrl, cur.supabaseAnonKey, true, true)
+    }
+
+    const onFocusOrVisible = () => maybeSilentPull(15_000)
+    const onOnline = () => maybeSilentPull(3_000)
+
+    window.addEventListener('focus', onFocusOrVisible)
+    document.addEventListener('visibilitychange', onFocusOrVisible)
+    window.addEventListener('online', onOnline)
+
+    const intervalId = window.setInterval(() => {
+      maybeSilentPull(48_000)
+    }, 50_000)
+
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible)
+      document.removeEventListener('visibilitychange', onFocusOrVisible)
+      window.removeEventListener('online', onOnline)
+      window.clearInterval(intervalId)
+    }
+  }, [triggerSupabaseSyncWithCreds])
 
   const value: ShipperStoreValue = {
     db,

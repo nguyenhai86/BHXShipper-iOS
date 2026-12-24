@@ -193,13 +193,49 @@ extension AppStore {
         }
     }
 
-    func triggerIdleWiFiSyncIfEligible() {
-        guard settings.isSupabaseConfigured, pendingSyncCount > 0 else { return }
+    private var canAutoSyncOnCurrentNetwork: Bool {
+        guard settings.isSupabaseConfigured else { return false }
         if !settings.forceCellularOnly && settings.syncWifiOnly && !BackgroundSyncManager.shared.isOnWiFi {
-            return
+            return false
         }
+        return true
+    }
+
+    /// Tự động đẩy ngầm lên Supabase sau 3 giây khi vừa lưu/sửa đơn hoặc tích phản ánh km trên iPhone
+    func scheduleDebouncedAutoPushIfEligible() {
+        guard canAutoSyncOnCurrentNetwork, pendingSyncCount > 0, !isSyncing else { return }
+        autoSyncDebounceTask?.cancel()
+        autoSyncDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            guard self.canAutoSyncOnCurrentNetwork, self.pendingSyncCount > 0, !self.isSyncing else { return }
+            await self.syncNow(silentIfNotConfigured: true)
+        }
+    }
+
+    /// Tự động đồng bộ 2 chiều (đẩy thay đổi pending + kéo dữ liệu mới từ Web Laptop) mỗi khi quay lại app
+    func triggerIdleWiFiSyncIfEligible() {
+        guard canAutoSyncOnCurrentNetwork, !isSyncing else { return }
+        let hasPending = pendingSyncCount > 0
+        let shouldPull = Date().timeIntervalSince(lastAutoForegroundSyncAt) >= 45
+        guard hasPending || shouldPull else { return }
+
         Task {
-            await syncNow(silentIfNotConfigured: true)
+            if hasPending {
+                await syncNow(silentIfNotConfigured: true)
+            }
+            if shouldPull && !isSyncing {
+                lastAutoForegroundSyncAt = Date()
+                isSyncing = true
+                let summary = await SupabaseSyncService.shared.pullFromSupabase(settings: settings)
+                isSyncing = false
+                if summary.errorMessage == nil {
+                    var updated = settings
+                    updated.lastSyncDate = Date()
+                    updateSettings(updated)
+                    reloadAll()
+                }
+            }
         }
     }
 }

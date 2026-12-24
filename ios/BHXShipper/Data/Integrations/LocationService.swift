@@ -1,6 +1,28 @@
 import Foundation
 import Combine
 import CoreLocation
+import MapKit
+
+struct DistanceMeasurementResult {
+    let roadDistanceKm: Double
+    let straightDistanceKm: Double
+    let destinationCoordinate: CLLocationCoordinate2D
+    let sourceLabel: String
+    let usedFallbackEstimate: Bool
+
+    var formattedRoadKm: String {
+        String(format: "%.1f", roadDistanceKm)
+    }
+
+    var formattedStraightKm: String {
+        String(format: "%.1f", straightDistanceKm)
+    }
+
+    var suggestedComplaintNote: String {
+        let approx = usedFallbackEstimate ? " (ước lượng)" : ""
+        return "Đo thực tế từ siêu thị (\(sourceLabel)): \(formattedRoadKm) km\(approx), đường thẳng \(formattedStraightKm) km"
+    }
+}
 
 @MainActor
 final class LocationService: NSObject, ObservableObject, CLLocationManagerDelegate {
@@ -73,6 +95,92 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
             self.continuation?.resume(throwing: error)
             self.continuation = nil
         }
+    }
+
+    // MARK: - Đo Quãng Đường Thực Tế Từ Siêu Thị BHX (Apple MapKit — Miễn Phí 100%)
+
+    /// Tính quãng đường đường bộ thực tế (MKDirections) + đường chim bay giữa Siêu thị BHX và điểm giao
+    func measureRouteDistance(
+        from storeCoord: CLLocationCoordinate2D,
+        to destCoord: CLLocationCoordinate2D,
+        sourceLabel: String
+    ) async -> DistanceMeasurementResult {
+        let storeLoc = CLLocation(latitude: storeCoord.latitude, longitude: storeCoord.longitude)
+        let destLoc = CLLocation(latitude: destCoord.latitude, longitude: destCoord.longitude)
+        let straightMeters = storeLoc.distance(from: destLoc)
+        let straightKm = max(0.1, (straightMeters / 1000.0 * 10.0).rounded() / 10.0)
+
+        // Thử đo đường ô tô trước, nếu thất bại thử đường đi bộ (hẻm nhỏ)
+        let transportTypes: [MKDirectionsTransportType] = [.automobile, .walking]
+        for transport in transportTypes {
+            let req = MKDirections.Request()
+            req.source = MKMapItem(placemark: MKPlacemark(coordinate: storeCoord))
+            req.destination = MKMapItem(placemark: MKPlacemark(coordinate: destCoord))
+            req.transportType = transport
+            req.requestsAlternateRoutes = false
+
+            let directions = MKDirections(request: req)
+            if let response = try? await directions.calculate(),
+               let route = response.routes.first,
+               route.distance > 0 {
+                let roadKm = max(0.1, (route.distance / 1000.0 * 10.0).rounded() / 10.0)
+                return DistanceMeasurementResult(
+                    roadDistanceKm: roadKm,
+                    straightDistanceKm: straightKm,
+                    destinationCoordinate: destCoord,
+                    sourceLabel: sourceLabel,
+                    usedFallbackEstimate: false
+                )
+            }
+        }
+
+        // Fallback an toàn nếu offline hoặc hẻm chưa có trên bản đồ Apple
+        let estimatedKm = max(0.1, (straightKm * 1.25 * 10.0).rounded() / 10.0)
+        return DistanceMeasurementResult(
+            roadDistanceKm: estimatedKm,
+            straightDistanceKm: straightKm,
+            destinationCoordinate: destCoord,
+            sourceLabel: sourceLabel,
+            usedFallbackEstimate: true
+        )
+    }
+
+    /// Đổi địa chỉ giao hàng trên hóa đơn thành tọa độ GPS để đo km từ xa (khi không đứng ở nhà khách)
+    func geocodeAddress(_ address: String, near storeCoord: CLLocationCoordinate2D? = nil) async -> CLLocationCoordinate2D? {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Nếu địa chỉ chứa sẵn tọa độ/link Google Maps
+        if let direct = await Self.extractCoordinates(from: trimmed) {
+            return CLLocationCoordinate2D(latitude: direct.lat, longitude: direct.lng)
+        }
+
+        // 1. Thử MKLocalSearch gần siêu thị BHX (chính xác cao tại địa phương)
+        if let near = storeCoord {
+            let searchReq = MKLocalSearch.Request()
+            searchReq.naturalLanguageQuery = trimmed
+            searchReq.region = MKCoordinateRegion(
+                center: near,
+                latitudinalMeters: 25_000,
+                longitudinalMeters: 25_000
+            )
+            let search = MKLocalSearch(request: searchReq)
+            if let res = try? await search.start(),
+               let coord = res.mapItems.first?.placemark.coordinate {
+                return coord
+            }
+        }
+
+        // 2. Fallback CLGeocoder kèm Việt Nam
+        let query = trimmed.lowercased().contains("việt nam") || trimmed.lowercased().contains("vietnam")
+            ? trimmed
+            : "\(trimmed), Việt Nam"
+        let geocoder = CLGeocoder()
+        if let placemarks = try? await geocoder.geocodeAddressString(query),
+           let coord = placemarks.first?.location?.coordinate {
+            return coord
+        }
+        return nil
     }
 
     // MARK: - Google Maps Link & Coordinate Parser

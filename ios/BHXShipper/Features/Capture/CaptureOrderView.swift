@@ -47,6 +47,7 @@ struct CaptureOrderView: View {
                 }
             }
             .navigationTitle(drafts.isEmpty ? "Chụp / Nhập đơn" : "Xác nhận (\(drafts.filter { $0.isSelected }.count) đơn)")
+            .bhxAuroraScreen()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -430,7 +431,7 @@ struct CaptureOrderView: View {
                 }
                 .padding(14)
             }
-            .background(Color(.systemGroupedBackground))
+            .scrollContentBackground(.hidden)
 
             // Sticky Commit Footer
             VStack(spacing: 4) {

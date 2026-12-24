@@ -1,0 +1,26 @@
+{
+  "name": "BHX Shipper — Điều Phối Laptop",
+  "short_name": "BHX Shipper",
+  "description": "Trạm điều phối đơn hàng, quét hóa đơn AI, phản ánh lệch km cuối tháng và đồng bộ 2 chiều với BHX Shipper iOS.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#020612",
+  "theme_color": "#06b6d4",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -68,7 +68,7 @@ struct CashReconciliationSheet: View {
                 }
                 .padding(16)
             }
-            .background(Color(.systemGroupedBackground))
+            .bhxAuroraScreen()
             .navigationTitle("Đối soát & Đếm tiền")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -642,7 +642,7 @@ struct PeriodAnalyticsSheet: View {
                 }
                 .padding(16)
             }
-            .background(Color(.systemGroupedBackground))
+            .bhxAuroraScreen()
             .navigationTitle("Thống kê")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

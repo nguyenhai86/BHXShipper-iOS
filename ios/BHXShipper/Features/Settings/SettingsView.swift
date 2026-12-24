@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreLocation
 import UniformTypeIdentifiers
 
 /// Màn hình Cài đặt V4.0 tối giản (3 khối: AI, Cloud Supabase, Dữ liệu)
@@ -16,6 +17,8 @@ struct SettingsView: View {
     @State private var showImportJSONPicker = false
     @State private var isSendingTestNotif = false
     @State private var isSyncingPhoneContacts = false
+    @State private var isCapturingStoreGPS = false
+    @State private var storeMapsLinkInput = ""
 
     private var reminderTimeBinding: Binding<Date> {
         Binding(
@@ -183,6 +186,100 @@ struct SettingsView: View {
                     Text("Buồng lái & Mẫu Zalo")
                 } footer: {
                     Text("Tự soạn mẫu Zalo dùng công thức {ten}, {tien}, {dia_chi}, {mon}...; Quỹ tiền lẻ đầu ca tự trừ ra khi đếm tờ tiền nộp thu ngân.")
+                }
+
+                // 1.3. Vị trí Siêu thị BHX gốc để tự động đo quãng đường thực tế (Apple MapKit miễn phí)
+                Section {
+                    HStack {
+                        Label("Tên siêu thị", systemImage: "building.2.fill")
+                        Spacer()
+                        TextField("VD: BHX Quang Trung", text: $draftSettings.storeName)
+                            .multilineTextAlignment(.trailing)
+                    }
+
+                    HStack {
+                        Label("Tọa độ gốc", systemImage: "mappin.and.ellipse")
+                        Spacer()
+                        if draftSettings.hasStoreLocation {
+                            Text(draftSettings.storeCoordinateDisplay)
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundColor(BHXTheme.neonEmerald)
+                        } else {
+                            Text("Chưa lưu")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.orange)
+                        }
+                    }
+
+                    Button {
+                        isCapturingStoreGPS = true
+                        Task {
+                            defer { isCapturingStoreGPS = false }
+                            do {
+                                let coord = try await LocationService.shared.requestCurrentLocation()
+                                draftSettings.storeLatitude = coord.latitude
+                                draftSettings.storeLongitude = coord.longitude
+                                saveSettings()
+                                BHXHaptic.success()
+                                store.showToast("Đã lưu vị trí Siêu thị BHX!")
+                            } catch {
+                                store.showToast(error.localizedDescription)
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            if isCapturingStoreGPS {
+                                ProgressView().scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "location.fill")
+                            }
+                            Text(draftSettings.hasStoreLocation ? "Cập nhật GPS siêu thị tại đây" : "Lưu vị trí siêu thị tại đây (GPS)")
+                                .fontWeight(.semibold)
+                        }
+                        .foregroundColor(BHXTheme.neonCyan)
+                    }
+                    .disabled(isCapturingStoreGPS)
+
+                    HStack(spacing: 8) {
+                        TextField("Hoặc dán link Google Maps / tọa độ...", text: $storeMapsLinkInput)
+                            .font(.caption)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button("Áp dụng") {
+                            let raw = storeMapsLinkInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !raw.isEmpty else { return }
+                            Task {
+                                if let parsed = await LocationService.extractCoordinates(from: raw) {
+                                    draftSettings.storeLatitude = parsed.lat
+                                    draftSettings.storeLongitude = parsed.lng
+                                    storeMapsLinkInput = ""
+                                    saveSettings()
+                                    BHXHaptic.success()
+                                    store.showToast("Đã lấy tọa độ siêu thị từ link!")
+                                } else {
+                                    store.showToast("Không nhận diện được tọa độ trong link")
+                                }
+                            }
+                        }
+                        .font(.caption.weight(.bold))
+                        .disabled(storeMapsLinkInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    if draftSettings.hasStoreLocation {
+                        Button(role: .destructive) {
+                            draftSettings.storeLatitude = nil
+                            draftSettings.storeLongitude = nil
+                            saveSettings()
+                            store.showToast("Đã xóa tọa độ siêu thị")
+                        } label: {
+                            Label("Xóa tọa độ siêu thị", systemImage: "trash")
+                                .font(.caption)
+                        }
+                    }
+                } header: {
+                    Text("Vị trí Siêu thị BHX (Đo km lệch)")
+                } footer: {
+                    Text("Lưu 1 lần khi đứng ở siêu thị (hoặc dán link Google Maps siêu thị). Khi đi giao bấm 1 chạm là tự đo đường chạy thực tế (km) bằng Apple MapKit miễn phí.")
                 }
 
                 // 1.5. Thông báo nhắc nợ tiền & hẹn/nợ hàng (hằng ngày trên iPhone)
