@@ -120,22 +120,7 @@ struct OrdersListView: View {
                         return true
                     }
                 }
-                let customer = store.customer(forOrder: order)
-                let haystack = [
-                    order.invoiceCode,
-                    order.deliveryCode,
-                    order.summary,
-                    order.cashierName,
-                    order.customerNameHint,
-                    order.customerPhoneHint,
-                    order.customerPhoneLast4,
-                    order.receiverName,
-                    order.receiverPhone,
-                    order.deliveryAddress,
-                    order.note,
-                    customer?.name ?? "",
-                    customer?.phone ?? ""
-                ].joined(separator: " ").vietnameseNormalized
+                let haystack = store.orderSearchIndex[order.id] ?? order.invoiceCode.vietnameseNormalized
                 if !haystack.contains(normQuery) { return false }
             }
 
@@ -319,6 +304,23 @@ struct OrdersListView: View {
                             .buttonStyle(.bordered)
                             .tint(.accentColor)
                         }
+                        if !isBatchMode && store.settings.isSupabaseConfigured && (datePreset == .all || datePreset == .custom || datePreset == .last7Days) && store.hasMoreOlderOrdersOnCloud {
+                            Button {
+                                Task { await store.loadOlderOrdersFromCloud() }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if store.isLoadingOlderOrders {
+                                        ProgressView().scaleEffect(0.75)
+                                    } else {
+                                        Image(systemName: "icloud.and.arrow.down")
+                                    }
+                                    Text(store.isLoadingOlderOrders ? "Đang tải đơn cũ..." : "Tải thêm đơn cũ hơn từ Cloud")
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(store.isLoadingOlderOrders)
+                        }
                         Spacer()
                     }
                 } else {
@@ -474,6 +476,42 @@ struct OrdersListView: View {
                             }
                         }
 
+                        if !isBatchMode && store.settings.isSupabaseConfigured && (datePreset == .all || datePreset == .custom || datePreset == .last7Days) {
+                            VStack(spacing: 6) {
+                                Text("Mặc định đồng bộ 7 ngày gần đây để chạy siêu nhanh")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                if store.hasMoreOlderOrdersOnCloud {
+                                    Button {
+                                        Task { await store.loadOlderOrdersFromCloud() }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            if store.isLoadingOlderOrders {
+                                                ProgressView().scaleEffect(0.75)
+                                            } else {
+                                                Image(systemName: "icloud.and.arrow.down")
+                                            }
+                                            Text(store.isLoadingOlderOrders ? "Đang tải thêm đơn cũ..." : "Tải thêm đơn cũ hơn từ Cloud (+80 đơn)")
+                                                .font(.caption.weight(.bold))
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(BHXTheme.neonCyan)
+                                    .disabled(store.isLoadingOlderOrders)
+                                } else {
+                                    Text("Đã tải hết lịch sử đơn trên Cloud")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 6)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                        }
+
                         Color.clear
                             .frame(height: isBatchMode ? 16 : 92)
                             .listRowBackground(Color.clear)
@@ -481,6 +519,11 @@ struct OrdersListView: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    .refreshable {
+                        if store.settings.isSupabaseConfigured {
+                            await store.pullFromCloud()
+                        }
+                    }
                 }
 
                 if isBatchMode {
@@ -823,7 +866,8 @@ struct OrderRowCard: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             Group {
-                if let img = ImageStorageService.shared.loadThumbnail(relativePath: order.localImagePath, maxPixelSize: 180) {
+                if Calendar.current.isDateInToday(order.deliveryTime),
+                   let img = ImageStorageService.shared.loadThumbnail(relativePath: order.localImagePath, maxPixelSize: 180) {
                     Image(uiImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)

@@ -22,6 +22,7 @@ struct CustomerDetailView: View {
     @State private var zoomImage: UIImage? = nil
     @State private var zoomTitle: String = "Ảnh"
     @State private var cloudHouseImages: [String: UIImage] = [:]
+    @State private var isLoadingCloudPhotos = false
     @State private var photoSaver = PhotoAlbumSaver()
     @State private var zaloContext: ZaloTemplateContext? = nil
 
@@ -40,6 +41,13 @@ struct CustomerDetailView: View {
         }
         .navigationTitle("Khách hàng")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: customerId) {
+            guard let cust = customer else { return }
+            isLoadingCloudPhotos = true
+            await store.fetchCustomerPhotosOnDemand(for: cust)
+            isLoadingCloudPhotos = false
+            prefetchCloudHouseImages(store.photos(for: cust))
+        }
     }
 
     private func content(_ customer: Customer) -> some View {
@@ -287,7 +295,7 @@ struct CustomerDetailView: View {
 
                     Divider()
 
-                    // Ảnh nhà (từ bảng `customer_photos`, 1 dòng gọn khi trống)
+                    // Ảnh nhà (từ bảng `customer_photos`, CHỈ tải từ Cloud khi người dùng bấm mở khách hàng này!)
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 10) {
                             Image(systemName: "house.fill")
@@ -297,7 +305,10 @@ struct CustomerDetailView: View {
                             Text("Ảnh nhà")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundColor(customerPhotos.isEmpty ? .secondary : .primary)
-                            if !customerPhotos.isEmpty {
+                            if isLoadingCloudPhotos {
+                                ProgressView()
+                                    .scaleEffect(0.7)
+                            } else if !customerPhotos.isEmpty {
                                 Text("\(customerPhotos.count)")
                                     .font(.caption2.weight(.bold))
                                     .padding(.horizontal, 6)

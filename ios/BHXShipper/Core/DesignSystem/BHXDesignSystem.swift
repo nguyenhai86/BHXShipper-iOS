@@ -7,10 +7,19 @@ private struct BHXVisualVibeKey: EnvironmentKey {
     static let defaultValue: VisualVibeOption = .cyber
 }
 
+private struct BHXLiteModeKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
 extension EnvironmentValues {
     var bhxVisualVibe: VisualVibeOption {
         get { self[BHXVisualVibeKey.self] }
         set { self[BHXVisualVibeKey.self] = newValue }
+    }
+
+    var bhxLiteMode: Bool {
+        get { self[BHXLiteModeKey.self] }
+        set { self[BHXLiteModeKey.self] = newValue }
     }
 }
 
@@ -239,10 +248,19 @@ enum BHXTheme {
 
 struct BHXAuroraBackground: View {
     @Environment(\.bhxVisualVibe) private var envVibe
+    @Environment(\.bhxLiteMode) private var liteMode
     var overrideVibe: VisualVibeOption? = nil
 
     private var vibe: VisualVibeOption {
         overrideVibe ?? envVibe
+    }
+
+    private var liteSolidColor: Color {
+        switch vibe {
+        case .cyber: return Color(red: 0.03, green: 0.06, blue: 0.13)
+        case .hyper: return Color(red: 0.06, green: 0.03, blue: 0.13)
+        case .aurora: return Color(red: 0.94, green: 0.96, blue: 0.99)
+        }
     }
 
     private var baseColors: [Color] {
@@ -293,61 +311,76 @@ struct BHXAuroraBackground: View {
     }
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: baseColors,
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+        Group {
+            if liteMode {
+                liteSolidColor
+            } else {
+                ZStack {
+                    LinearGradient(
+                        colors: baseColors,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
 
-            RadialGradient(
-                colors: [orb1Color, .clear],
-                center: UnitPoint(x: 0.14, y: 0.10),
-                startRadius: 8,
-                endRadius: 310
-            )
+                    RadialGradient(
+                        colors: [orb1Color, .clear],
+                        center: UnitPoint(x: 0.14, y: 0.10),
+                        startRadius: 8,
+                        endRadius: 310
+                    )
 
-            RadialGradient(
-                colors: [orb2Color, .clear],
-                center: UnitPoint(x: 0.92, y: 0.42),
-                startRadius: 8,
-                endRadius: 290
-            )
+                    RadialGradient(
+                        colors: [orb2Color, .clear],
+                        center: UnitPoint(x: 0.92, y: 0.42),
+                        startRadius: 8,
+                        endRadius: 290
+                    )
 
-            RadialGradient(
-                colors: [orb3Color, .clear],
-                center: UnitPoint(x: 0.25, y: 0.92),
-                startRadius: 8,
-                endRadius: 320
-            )
+                    RadialGradient(
+                        colors: [orb3Color, .clear],
+                        center: UnitPoint(x: 0.25, y: 0.92),
+                        startRadius: 8,
+                        endRadius: 320
+                    )
+                }
+                .drawingGroup(opaque: true)
+            }
         }
-        .drawingGroup(opaque: true)
         .ignoresSafeArea()
         .allowsHitTesting(false)
     }
 }
 
-/// Viền Hologram lăng kính đa sắc (tĩnh trên GPU để không kéo tụt FPS khi cuộn danh sách)
+/// Viền Hologram lăng kính đa sắc (tĩnh trên GPU; khi bật Siêu Nhẹ tự chuyển thành viền đơn siêu nhẹ)
 struct BHXHoloBorderModifier: ViewModifier {
     @Environment(\.bhxVisualVibe) private var vibe
+    @Environment(\.bhxLiteMode) private var liteMode
     var cornerRadius: CGFloat = 20
     var lineWidth: CGFloat = 1.6
 
     func body(content: Content) -> some View {
-        let colors = BHXTheme.holoBorderColors(for: vibe)
-        content
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        AngularGradient(
-                            gradient: Gradient(colors: colors),
-                            center: .center,
-                            angle: .degrees(32)
-                        ),
-                        lineWidth: lineWidth
-                    )
-                    .opacity(vibe.isDark ? 0.90 : 0.68)
-            )
+        if liteMode {
+            content
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(BHXTheme.accentColor(for: vibe).opacity(0.45), lineWidth: 1.0)
+                )
+        } else {
+            let colors = BHXTheme.holoBorderColors(for: vibe)
+            content
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            AngularGradient(
+                                gradient: Gradient(colors: colors),
+                                center: .center,
+                                angle: .degrees(32)
+                            ),
+                            lineWidth: lineWidth
+                        )
+                        .opacity(vibe.isDark ? 0.90 : 0.68)
+                )
+        }
     }
 }
 
@@ -370,11 +403,20 @@ enum BHXHaptic {
     }
 }
 
-/// Khung thẻ kính Hyper-Aurora V8 siêu nhẹ (dùng gradient trong mờ thay cho blur sống trên từng dòng -> cuộn 120fps mượt tuyệt đối)
+/// Khung thẻ kính Hyper-Aurora V8 siêu nhẹ (dùng gradient trong mờ hoặc nền phẳng tuyệt đối khi bật Siêu Nhẹ)
 struct BHXModernCardModifier: ViewModifier {
     @Environment(\.bhxVisualVibe) private var vibe
+    @Environment(\.bhxLiteMode) private var liteMode
     var cornerRadius: CGFloat = 16
     var accentStripColor: Color? = nil
+
+    private var liteSurfaceColor: Color {
+        switch vibe {
+        case .cyber: return Color(red: 0.08, green: 0.13, blue: 0.22)
+        case .hyper: return Color(red: 0.12, green: 0.07, blue: 0.21)
+        case .aurora: return Color.white
+        }
+    }
 
     private var surfaceGradient: LinearGradient {
         switch vibe {
@@ -445,21 +487,39 @@ struct BHXModernCardModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .background(shape.fill(surfaceGradient))
-            .overlay(alignment: .leading) {
-                if let strip = accentStripColor {
-                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                        .fill(strip)
-                        .frame(width: 4)
-                        .padding(.vertical, 10)
-                        .padding(.leading, 3.5)
+        if liteMode {
+            content
+                .background(shape.fill(liteSurfaceColor))
+                .overlay(alignment: .leading) {
+                    if let strip = accentStripColor {
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .fill(strip)
+                            .frame(width: 4)
+                            .padding(.vertical, 10)
+                            .padding(.leading, 3.5)
+                    }
                 }
-            }
-            .overlay(
-                shape.strokeBorder(borderGradient, lineWidth: vibe.isDark ? 1.0 : 0.9)
-            )
-            .clipShape(shape)
+                .overlay(
+                    shape.strokeBorder(vibe.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08), lineWidth: 0.8)
+                )
+                .clipShape(shape)
+        } else {
+            content
+                .background(shape.fill(surfaceGradient))
+                .overlay(alignment: .leading) {
+                    if let strip = accentStripColor {
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .fill(strip)
+                            .frame(width: 4)
+                            .padding(.vertical, 10)
+                            .padding(.leading, 3.5)
+                    }
+                }
+                .overlay(
+                    shape.strokeBorder(borderGradient, lineWidth: vibe.isDark ? 1.0 : 0.9)
+                )
+                .clipShape(shape)
+        }
     }
 }
 
@@ -492,6 +552,7 @@ struct BHXDockTabItem: Identifiable {
 
 struct FloatingGlassDock: View {
     @Environment(\.bhxVisualVibe) private var vibe
+    @Environment(\.bhxLiteMode) private var liteMode
     @Binding var selectedTab: Int
     let items: [BHXDockTabItem]
     let onCaptureTap: () -> Void
@@ -499,6 +560,13 @@ struct FloatingGlassDock: View {
     @Namespace private var tabHighlightNS
 
     private var dockFill: Color {
+        if liteMode {
+            switch vibe {
+            case .cyber: return Color(red: 0.06, green: 0.10, blue: 0.19)
+            case .hyper: return Color(red: 0.11, green: 0.05, blue: 0.19)
+            case .aurora: return Color.white
+            }
+        }
         switch vibe {
         case .cyber: return Color(red: 0.04, green: 0.08, blue: 0.17).opacity(0.86)
         case .hyper: return Color(red: 0.09, green: 0.04, blue: 0.18).opacity(0.88)
@@ -532,7 +600,7 @@ struct FloatingGlassDock: View {
     var body: some View {
         let dockShape = RoundedRectangle(cornerRadius: 26, style: .continuous)
         HStack(spacing: 10) {
-            // Cụm 5 tab nằm trong thanh kính mờ lăng kính nổi bo tròn
+            // Cụm 5 tab nằm trong thanh kính mờ lăng kính nổi bo tròn (tắt blur khi bật Siêu Nhẹ)
             HStack(spacing: 2) {
                 ForEach(items) { item in
                     let isSelected = (selectedTab == item.tag)
@@ -540,8 +608,12 @@ struct FloatingGlassDock: View {
                     Button {
                         if selectedTab != item.tag {
                             BHXHaptic.light()
-                            withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+                            if liteMode {
                                 selectedTab = item.tag
+                            } else {
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+                                    selectedTab = item.tag
+                                }
                             }
                         }
                     } label: {
@@ -595,53 +667,65 @@ struct FloatingGlassDock: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
-            .background(
-                ZStack {
-                    dockShape.fill(.ultraThinMaterial)
+            .background {
+                if liteMode {
                     dockShape.fill(dockFill)
+                } else {
+                    ZStack {
+                        dockShape.fill(.ultraThinMaterial)
+                        dockShape.fill(dockFill)
+                    }
                 }
-            )
+            }
             .overlay(
-                dockShape.strokeBorder(dockBorderGradient, lineWidth: 1.1)
+                Group {
+                    if liteMode {
+                        dockShape.strokeBorder(vibe.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10), lineWidth: 0.9)
+                    } else {
+                        dockShape.strokeBorder(dockBorderGradient, lineWidth: 1.1)
+                    }
+                }
             )
             .clipShape(dockShape)
             .shadow(
-                color: vibe.isDark ? Color.black.opacity(0.42) : Color.black.opacity(0.14),
-                radius: 12,
+                color: liteMode ? .clear : (vibe.isDark ? Color.black.opacity(0.42) : Color.black.opacity(0.14)),
+                radius: liteMode ? 0 : 12,
                 x: 0,
-                y: 5
+                y: liteMode ? 0 : 5
             )
 
-            // Nút Chụp Hóa Đơn AI phát sáng với vòng Hologram đa sắc tĩnh siêu nhẹ GPU
+            // Nút Chụp Hóa Đơn AI phát sáng với vòng Hologram đa sắc (tối giản nhẹ GPU khi bật Siêu Nhẹ)
             Button {
                 BHXHaptic.medium()
                 onCaptureTap()
             } label: {
                 ZStack {
-                    Circle()
-                        .strokeBorder(
-                            AngularGradient(
-                                gradient: Gradient(colors: BHXTheme.holoBorderColors(for: vibe)),
-                                center: .center,
-                                angle: .degrees(45)
-                            ),
-                            lineWidth: 2.2
-                        )
-                        .frame(width: 58, height: 58)
-                        .opacity(vibe.isDark ? 0.95 : 0.78)
+                    if !liteMode {
+                        Circle()
+                            .strokeBorder(
+                                AngularGradient(
+                                    gradient: Gradient(colors: BHXTheme.holoBorderColors(for: vibe)),
+                                    center: .center,
+                                    angle: .degrees(45)
+                                ),
+                                lineWidth: 2.2
+                            )
+                            .frame(width: 58, height: 58)
+                            .opacity(vibe.isDark ? 0.95 : 0.78)
+                    }
 
                     Circle()
-                        .fill(BHXTheme.captureOrbGradient(for: vibe))
+                        .fill(liteMode ? AnyShapeStyle(BHXTheme.accentColor(for: vibe)) : AnyShapeStyle(BHXTheme.captureOrbGradient(for: vibe)))
                         .frame(width: 52, height: 52)
                         .overlay(
                             Circle()
                                 .stroke(Color.white.opacity(0.38), lineWidth: 1.1)
                         )
                         .shadow(
-                            color: BHXTheme.accentColor(for: vibe).opacity(vibe.isDark ? 0.48 : 0.32),
-                            radius: 8,
+                            color: liteMode ? .clear : BHXTheme.accentColor(for: vibe).opacity(vibe.isDark ? 0.48 : 0.32),
+                            radius: liteMode ? 0 : 8,
                             x: 0,
-                            y: 3
+                            y: liteMode ? 0 : 3
                         )
 
                     Image(systemName: "camera.viewfinder")

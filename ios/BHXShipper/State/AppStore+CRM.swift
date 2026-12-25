@@ -346,13 +346,7 @@ extension AppStore {
     }
 
     func showToast(_ message: String) {
-        toastMessage = message
-        Task {
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
-            if self.toastMessage == message {
-                self.toastMessage = nil
-            }
-        }
+        BHXToastCenter.shared.show(message)
     }
 
 }

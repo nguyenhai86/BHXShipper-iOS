@@ -211,14 +211,25 @@ export async function testSupabaseConnection(cfg: SupabaseConfig): Promise<{ ok:
   }
 }
 
-async function fetchAllTable<T>(cfg: SupabaseConfig, table: string, orderBy = 'updated_at.desc'): Promise<T[]> {
+async function fetchAllTable<T>(
+  cfg: SupabaseConfig,
+  table: string,
+  orderBy = 'updated_at.desc',
+  extraQuery = '',
+  maxRows?: number
+): Promise<T[]> {
   const base = normalizeSupabaseUrl(cfg.url)
-  const pageSize = 1000
+  const defaultPageSize = 1000
   const all: T[] = []
   let offset = 0
+  const suffix = extraQuery ? `&${extraQuery}` : ''
 
   while (true) {
-    const url = `${base}/rest/v1/${table}?select=*&order=${encodeURIComponent(orderBy)}&limit=${pageSize}&offset=${offset}`
+    const remaining = maxRows !== undefined ? Math.max(0, maxRows - all.length) : undefined
+    if (remaining !== undefined && remaining <= 0) break
+    const pageSize = remaining !== undefined ? Math.min(defaultPageSize, remaining) : defaultPageSize
+
+    const url = `${base}/rest/v1/${table}?select=*&order=${encodeURIComponent(orderBy)}${suffix}&limit=${pageSize}&offset=${offset}`
     const { res } = await supabaseFetch(url, {
       method: 'GET',
       headers: buildHeaders(cfg.anonKey),
@@ -237,6 +248,7 @@ async function fetchAllTable<T>(cfg: SupabaseConfig, table: string, orderBy = 'u
     const batch = (await res.json()) as T[]
     all.push(...batch)
     if (batch.length < pageSize) break
+    if (maxRows !== undefined && all.length >= maxRows) break
     offset += pageSize
   }
   return all
@@ -738,23 +750,52 @@ export async function uploadImageToSupabaseBucket(
 }
 
 // ============================================================
-// PULL / PUSH / TWO-WAY SYNC (Strict FK Order)
+// PULL / PUSH / TWO-WAY SYNC (7-Day Window + Delta Sync + Lazy On-Demand Loaders)
 // ============================================================
 
-export async function pullDatabaseFromSupabase(cfg: SupabaseConfig): Promise<ShipperDatabase> {
-  // Đọc theo thứ tự Cha -> Con
-  const [cashiersRaw, customersRaw, photosRaw, batchesRaw, ordersRaw, promisesRaw, interestsRaw] = await Promise.all([
-    fetchAllTable<Record<string, unknown>>(cfg, 'cashiers', 'created_at.asc'),
-    fetchAllTable<Record<string, unknown>>(cfg, 'customers', 'updated_at.desc'),
-    fetchAllTable<Record<string, unknown>>(cfg, 'customer_photos', 'sort_order.asc'),
-    fetchAllTable<Record<string, unknown>>(cfg, 'handover_batches', 'handover_time.desc'),
-    fetchAllTable<Record<string, unknown>>(cfg, 'orders', 'delivery_time.desc'),
-    fetchAllTable<Record<string, unknown>>(cfg, 'customer_promises', 'created_at.desc'),
-    fetchAllTable<Record<string, unknown>>(cfg, 'customer_interests', 'updated_at.desc'),
+export interface PullSyncOptions {
+  deltaSinceIso?: string | null
+  recentOrdersDays?: number
+  includeAllHistory?: boolean
+}
+
+function startOfRecentWindowIso(days: number): string {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  d.setDate(d.getDate() - Math.max(0, days - 1))
+  return d.toISOString()
+}
+
+export async function pullDatabaseFromSupabase(
+  cfg: SupabaseConfig,
+  options: PullSyncOptions = {}
+): Promise<ShipperDatabase> {
+  const recentDays = options.recentOrdersDays ?? 7
+  const includeAll = Boolean(options.includeAllHistory)
+  let deltaQuery = ''
+  if (!includeAll && options.deltaSinceIso) {
+    const parsedMs = Date.parse(options.deltaSinceIso)
+    if (Number.isFinite(parsedMs)) {
+      const safeIso = new Date(parsedMs - 60_000).toISOString()
+      deltaQuery = `updated_at=gte.${encodeURIComponent(safeIso)}`
+    }
+  }
+  const recentCutoffEncoded = encodeURIComponent(startOfRecentWindowIso(recentDays))
+  const ordersQuery = deltaQuery || (includeAll ? '' : `delivery_time=gte.${recentCutoffEncoded}`)
+  const batchesQuery = deltaQuery || (includeAll ? '' : `handover_time=gte.${recentCutoffEncoded}`)
+
+  // Đọc song song 6 bảng cốt lõi (KHÔNG kéo hàng loạt `customer_photos` — chỉ tải khi bấm vào từng khách hàng!)
+  const [cashiersRaw, customersRaw, batchesRaw, ordersRaw, promisesRaw, interestsRaw] = await Promise.all([
+    fetchAllTable<Record<string, unknown>>(cfg, 'cashiers', 'created_at.asc', deltaQuery),
+    fetchAllTable<Record<string, unknown>>(cfg, 'customers', 'updated_at.desc', deltaQuery),
+    fetchAllTable<Record<string, unknown>>(cfg, 'handover_batches', 'handover_time.desc', batchesQuery),
+    fetchAllTable<Record<string, unknown>>(cfg, 'orders', 'delivery_time.desc', ordersQuery),
+    fetchAllTable<Record<string, unknown>>(cfg, 'customer_promises', 'created_at.desc', deltaQuery),
+    fetchAllTable<Record<string, unknown>>(cfg, 'customer_interests', 'updated_at.desc', deltaQuery),
   ])
 
   const cashiers = cashiersRaw.map(mapCashierFromRemote)
-  if (!cashiers.some((c) => c.id === SAFE_DEPOSIT_CASHIER_ID)) {
+  if (!deltaQuery && !cashiers.some((c) => c.id === SAFE_DEPOSIT_CASHIER_ID)) {
     const now = new Date().toISOString()
     cashiers.unshift({
       id: SAFE_DEPOSIT_CASHIER_ID,
@@ -769,13 +810,79 @@ export async function pullDatabaseFromSupabase(cfg: SupabaseConfig): Promise<Shi
   return {
     cashiers,
     customers: customersRaw.map(mapCustomerFromRemote),
-    customerPhotos: photosRaw.map(mapPhotoFromRemote),
+    customerPhotos: [],
     handoverBatches: batchesRaw.map(mapBatchFromRemote),
     orders: ordersRaw.map(mapOrderFromRemote),
     customerPromises: promisesRaw.map(mapPromiseFromRemote),
     customerInterests: interestsRaw.map(mapInterestFromRemote),
     pendingDeletions: [],
   }
+}
+
+/** Tải thêm đơn cũ hơn (trước `beforeIso`) khi người dùng kéo xuống hoặc cần tra cứu lịch sử cũ */
+export async function pullOlderOrdersFromSupabase(
+  cfg: SupabaseConfig,
+  beforeIso: string,
+  limit = 80
+): Promise<{ orders: Order[]; batches: HandoverBatch[]; hasMore: boolean; oldestIso: string | null }> {
+  const rows = await fetchAllTable<Record<string, unknown>>(
+    cfg,
+    'orders',
+    'delivery_time.desc',
+    `delivery_time=lt.${encodeURIComponent(beforeIso)}`,
+    limit
+  )
+  const orders = rows.map(mapOrderFromRemote)
+  const oldestIso =
+    orders.length > 0
+      ? orders.reduce((min, o) => (Date.parse(o.deliveryTime) < Date.parse(min) ? o.deliveryTime : min), orders[0].deliveryTime)
+      : null
+
+  const batchIds = Array.from(new Set(orders.map((o) => o.handoverBatchId).filter((x): x is string => Boolean(x))))
+  let batches: HandoverBatch[] = []
+  if (batchIds.length > 0) {
+    try {
+      const encoded = batchIds.map((id) => `"${id.replace(/"/g, '\\"')}"`).join(',')
+      const batchRows = await fetchAllTable<Record<string, unknown>>(
+        cfg,
+        'handover_batches',
+        'handover_time.desc',
+        `id=in.(${encodeURIComponent(encoded)})`,
+        batchIds.length
+      )
+      batches = batchRows.map(mapBatchFromRemote)
+    } catch {
+      batches = []
+    }
+  }
+  return { orders, batches, hasMore: rows.length >= limit, oldestIso }
+}
+
+/** Tải toàn bộ các đơn đánh dấu phản ánh lệch km (siêu nhẹ, đảm bảo tổng hợp cuối tháng đủ 100%) */
+export async function pullDistanceComplaintOrdersFromSupabase(cfg: SupabaseConfig): Promise<Order[]> {
+  const rows = await fetchAllTable<Record<string, unknown>>(
+    cfg,
+    'orders',
+    'delivery_time.desc',
+    'needs_distance_complaint=eq.true'
+  )
+  return rows.map(mapOrderFromRemote)
+}
+
+/** Tải ảnh nhà (`customer_photos`) THEO YÊU CẦU chỉ khi bấm vào đúng khách hàng đó! */
+export async function pullCustomerPhotosFromSupabase(
+  cfg: SupabaseConfig,
+  customerId: string,
+  customerPhone?: string | null
+): Promise<CustomerPhoto[]> {
+  const cleanId = (customerId || '').trim()
+  if (!cleanId) return []
+  const cleanPhone = (customerPhone || '').replace(/\D/g, '')
+  const filter = cleanPhone
+    ? `or=(customer_id.eq.${encodeURIComponent(cleanId)},customer_phone.eq.${encodeURIComponent(cleanPhone)})`
+    : `customer_id=eq.${encodeURIComponent(cleanId)}`
+  const rows = await fetchAllTable<Record<string, unknown>>(cfg, 'customer_photos', 'sort_order.asc', filter)
+  return rows.map(mapPhotoFromRemote)
 }
 
 export async function pushPendingToSupabase(
@@ -896,6 +1003,38 @@ export async function pushPendingToSupabase(
   }
 }
 
+/** Gộp cộng dồn an toàn cho 7-day / Delta Sync: giữ nguyên dữ liệu lịch sử cũ đã tải trước đó, chỉ cập nhật/thêm dòng mới từ Cloud */
+export function mergeAdditiveByUpdatedAt<T extends { id: string; updatedAt: string; syncStatus: string }>(
+  localArr: T[],
+  remoteArr: T[],
+  deletedIds: Set<string> = new Set()
+): T[] {
+  const map = new Map<string, T>()
+  for (const l of localArr) {
+    if (!deletedIds.has(l.id)) {
+      map.set(l.id, l)
+    }
+  }
+  for (const r of remoteArr) {
+    if (deletedIds.has(r.id)) continue
+    const l = map.get(r.id)
+    if (!l) {
+      map.set(r.id, r)
+      continue
+    }
+    if (l.syncStatus !== 'SYNCED') {
+      const lt = Date.parse(l.updatedAt) || 0
+      const rt = Date.parse(r.updatedAt) || 0
+      if (rt > lt) {
+        map.set(r.id, r)
+      }
+    } else {
+      map.set(r.id, r)
+    }
+  }
+  return Array.from(map.values())
+}
+
 function mergeByUpdatedAt<T extends { id: string; updatedAt: string; syncStatus: string }>(
   localArr: T[],
   remoteArr: T[],
@@ -929,23 +1068,28 @@ function mergeByUpdatedAt<T extends { id: string; updatedAt: string; syncStatus:
 
 export async function syncTwoWayWithSupabase(
   cfg: SupabaseConfig,
-  localDb: ShipperDatabase
+  localDb: ShipperDatabase,
+  options: PullSyncOptions = {}
 ): Promise<{ mergedDb: ShipperDatabase; report: SyncReport }> {
   // Bước 1: Đẩy thay đổi local (delete + pending upserts)
   const { updatedDb: afterPush, pushedCount, deletedCount } = await pushPendingToSupabase(cfg, localDb, false)
 
-  // Bước 2: Kéo bản mới nhất từ Cloud về và gộp an toàn (Last-Write-Wins)
-  const remoteDb = await pullDatabaseFromSupabase(cfg)
+  // Bước 2: Kéo bản mới nhất từ Cloud (mặc định 7 ngày gần nhất hoặc Delta Sync siêu nhẹ!)
+  const isDelta = Boolean(!options.includeAllHistory && options.deltaSinceIso)
+  const remoteDb = await pullDatabaseFromSupabase(cfg, options)
   const emptyDel = new Set<string>()
+  const merger = isDelta ? mergeAdditiveByUpdatedAt : mergeByUpdatedAt
 
+  // Đơn hàng & đợt nộp tiền luôn dùng merge cộng dồn để KHÔNG làm mất các đơn cũ hơn 7 ngày mà người dùng đã bấm tải thêm!
   const mergedDb: ShipperDatabase = {
-    cashiers: mergeByUpdatedAt(afterPush.cashiers, remoteDb.cashiers, emptyDel),
-    customers: mergeByUpdatedAt(afterPush.customers, remoteDb.customers, emptyDel),
-    customerPhotos: mergeByUpdatedAt(afterPush.customerPhotos, remoteDb.customerPhotos, emptyDel),
-    handoverBatches: mergeByUpdatedAt(afterPush.handoverBatches, remoteDb.handoverBatches, emptyDel),
-    orders: mergeByUpdatedAt(afterPush.orders, remoteDb.orders, emptyDel),
-    customerPromises: mergeByUpdatedAt(afterPush.customerPromises, remoteDb.customerPromises, emptyDel),
-    customerInterests: mergeByUpdatedAt(afterPush.customerInterests, remoteDb.customerInterests, emptyDel),
+    cashiers: merger(afterPush.cashiers, remoteDb.cashiers, emptyDel),
+    customers: merger(afterPush.customers, remoteDb.customers, emptyDel),
+    // Giữ nguyên các ảnh nhà khách đã tải theo yêu cầu trước đó (không tải hàng loạt)
+    customerPhotos: afterPush.customerPhotos,
+    handoverBatches: mergeAdditiveByUpdatedAt(afterPush.handoverBatches, remoteDb.handoverBatches, emptyDel),
+    orders: mergeAdditiveByUpdatedAt(afterPush.orders, remoteDb.orders, emptyDel),
+    customerPromises: merger(afterPush.customerPromises, remoteDb.customerPromises, emptyDel),
+    customerInterests: merger(afterPush.customerInterests, remoteDb.customerInterests, emptyDel),
     pendingDeletions: [],
   }
 
@@ -961,13 +1105,17 @@ export async function syncTwoWayWithSupabase(
     remoteDb.customerPromises.length +
     remoteDb.customerInterests.length
 
+  const modeLabel = isDelta ? 'Delta Sync' : '7 ngày gần nhất'
   return {
     mergedDb,
     report: {
       pushedCount,
       deletedCount,
       pulledCount,
-      message: `Đồng bộ 2 chiều xong: đẩy ${pushedCount} bản ghi, xóa ${deletedCount}, tải ${remoteDb.orders.length} đơn & ${remoteDb.customers.length} khách.`,
+      message:
+        pulledCount === 0 && pushedCount === 0 && deletedCount === 0
+          ? `Dữ liệu đã khớp mới nhất (${modeLabel}).`
+          : `Đồng bộ (${modeLabel}) xong: đẩy ${pushedCount}, xóa ${deletedCount}, cập nhật ${remoteDb.orders.length} đơn & ${remoteDb.customers.length} khách.`,
     },
   }
 }

@@ -127,6 +127,12 @@ struct DistanceComplaintsView: View {
         .bhxAuroraScreen()
         .navigationTitle(isSheet ? "Phản ánh cuối tháng" : "")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await store.loadComplaintsHistoryFromCloudIfNeeded()
+        }
+        .refreshable {
+            await store.loadComplaintsHistoryFromCloudIfNeeded(force: true)
+        }
         .toolbar {
             if isSheet {
                 ToolbarItem(placement: .confirmationAction) {

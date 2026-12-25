@@ -3,6 +3,23 @@ import UIKit
 import Vision
 import CoreImage
 
+/// Một tờ hóa đơn đã được Apple Vision Lượt 1 tách khung, cắt sạch nền & xoay đứng (sẵn sàng chạy song song Vision Lượt 2 || Gemini AI!)
+struct PreSplitCandidate {
+    let croppedImage: UIImage
+    let originalImage: UIImage
+    let pass1DraftItem: GeminiExtractedItem
+    let pass1QROVCode: String?
+}
+
+enum VisionFastSplitOutput {
+    /// Apple Vision Lượt 1 đã tách sạch >= 1 tờ hóa đơn -> bắn thẳng sang chạy song song (Vision Lượt 2 .accurate || Gemini AI)!
+    case croppedCandidates([PreSplitCandidate])
+    /// Ảnh chụp màn hình App BHX đã được Apple Vision (.accurate) đọc trọn vẹn 100% -> 0 token Gemini!
+    case parsedAppScreenshot(GeminiImageAnalysisResult, originalImage: UIImage)
+    /// Ảnh hóa đơn giấy quá mờ/nghiêng chưa tách được khung -> gửi nguyên ảnh cho Gemini AI phân tích
+    case passOriginalReceiptToAI(UIImage)
+}
+
 /// Một tờ hóa đơn đã được Apple Vision trên iPhone tách sẵn, cắt sạch nền và xoay đúng chiều thẳng đứng
 struct PreCroppedReceiptUnit {
     let croppedImage: UIImage
@@ -21,15 +38,17 @@ enum VisionPreSplitOutput {
     case passOriginalReceiptToAI(UIImage)
 }
 
-/// Bộ đọc & tách hóa đơn BHX V4.0 chạy 100% OFFLINE trên Neural Engine iPhone 13 (Apple Vision + CoreImage)
-/// - State-Machine Multiline Parser cho ảnh App BHX: đọc TRỌN VẸN 100% Tên khách hàng, Tên người nhận, Địa chỉ (2-5 dòng), Ghi chú bị xuống dòng!
-/// - Tách từng thẻ App BHX chuẩn theo thanh Header xanh (`12\d{10}` ngoài `_SOOL_`) hoặc `NV giao hàng:`.
-/// - CoreImage tăng nét giấy nhiệt + Từ điển BHX (`customWords`) + Ghép dòng 2D + Tự kiểm toán số học cho hóa đơn giấy.
+/// Bộ đọc & tách hóa đơn BHX V4.0 chạy 100% OFFLINE trên Neural Engine iPhone (Apple Vision + CoreImage)
+/// - Kiến trúc 2 động cơ song song: Lượt 1 (.fast + QR full-res, tự nâng .accurate khi cần) tách khung & xoay đứng siêu tốc,
+///   sau đó Lượt 2 (.accurate + CoreImage khử bóng) chạy SONG SONG 100% cùng Gemini AI để đối soát & phóng đại ROI!
+/// - State-Machine Multiline Parser cho ảnh App BHX: đọc TRỌN VẸN 100% Tên khách hàng, Tên người nhận, Địa chỉ, Ghi chú.
 final class LocalBHXOCRService {
     static let shared = LocalBHXOCRService()
 
-    private let ciContext = CIContext()
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private let visionQueue = DispatchQueue(label: "com.bhxshipper.vision.ocr", qos: .userInitiated, attributes: .concurrent)
+    private let regexLock = NSLock()
+    private var regexCache: [String: NSRegularExpression] = [:]
 
     private let bhxCustomWords: [String] = [
         "PHIẾU THANH TOÁN", "BÁCH HÓA XANH", "Số CT", "OV", "NV",
@@ -54,7 +73,122 @@ final class LocalBHXOCRService {
         let box: CGRect // Vision coordinates (0...1, bottom-left origin)
     }
 
-    // MARK: - 1. Stage 1 On-Device Pre-Splitter (Multi-Threaded)
+    // MARK: - 1A. Fast Pass 1 Pre-Splitter (Streaming Pipeline: .fast -> auto-escalate .accurate, Pass 2 chạy song song Gemini!)
+
+    func preSplitStage1Fast(_ image: UIImage) async -> VisionFastSplitOutput {
+        await Task.detached(priority: .userInitiated) { () -> VisionFastSplitOutput in
+            let normalized = ImageStorageService.shared.normalizeOrientation(image)
+            guard let cgImage = normalized.cgImage else {
+                return .passOriginalReceiptToAI(normalized)
+            }
+
+            // Lượt 1 siêu tốc: .fast tìm khung/góc xoay + VNDetectBarcodesRequest full-res giải mã QR cùng lúc!
+            async let fastObsTask = self.recognizeLinesWithBoxes(cgImage: cgImage, accurate: false)
+            async let qrTask = self.detectAllQRCodes(cgImage: cgImage)
+            var obsLines = await fastObsTask
+            let qrCodes = await qrTask
+            let hasPaperQR = !qrCodes.isEmpty
+
+            let rawFull = obsLines.map { $0.text }.joined(separator: "\n")
+            let normFull = rawFull.vietnameseNormalized
+            let looksLikeThermalPaper = self.looksLikePaperReceipt(normFull: normFull)
+
+            // Nếu có dấu hiệu App BHX hoặc không có QR/chữ bill giấy -> nâng cấp ngay sang `.accurate` trên ảnh gốc kỹ thuật số!
+            if self.detectIsBHXAppScreenshot(normFull: normFull, hasPaperQR: hasPaperQR) || (!hasPaperQR && !looksLikeThermalPaper) {
+                let crispObs = await self.recognizeLinesWithBoxes(cgImage: cgImage, accurate: true)
+                let effectiveObs = crispObs.isEmpty ? obsLines : crispObs
+                let mergedRows = self.mergeObservationsIntoLogicalRows(effectiveObs)
+                let crispNorm = mergedRows.joined(separator: "\n").vietnameseNormalized
+
+                if self.detectIsBHXAppScreenshot(normFull: normFull, hasPaperQR: hasPaperQR) ||
+                    self.detectIsBHXAppScreenshot(normFull: crispNorm, hasPaperQR: hasPaperQR) {
+                    let items = self.parseAppScreenshotLines(mergedRows)
+                    if !items.isEmpty {
+                        let res = GeminiImageAnalysisResult(sourceType: .appScreenshot, items: items)
+                        return .parsedAppScreenshot(res, originalImage: normalized)
+                    }
+                    return .passOriginalReceiptToAI(normalized)
+                }
+                // Không phải ảnh App -> tái sử dụng kết quả `.accurate` vừa đọc luôn cho bước tách khung bill giấy!
+                obsLines = effectiveObs
+            }
+
+            var parsedItems = self.parseMultiPaperReceipts(obsLines, qrCodes: qrCodes, allowQRAnchoredDrafts: true)
+            var validItems = parsedItems.filter {
+                $0.invoiceCode?.isValidBHXInvoiceCode == true || (hasPaperQR && $0.boundingBox != nil)
+            }
+
+            // Cơ chế an toàn: nếu Lượt 1 `.fast` chưa bắt được khung hợp lệ (bill mờ/tối/nhăn) -> tự nâng Lượt 1 lên CoreImage + `.accurate`!
+            if validItems.isEmpty {
+                let enhancedCG = self.enhanceThermalReceiptForOCR(cgImage) ?? cgImage
+                let accurateObs = await self.recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
+                if !accurateObs.isEmpty {
+                    obsLines = accurateObs
+                    parsedItems = self.parseMultiPaperReceipts(obsLines, qrCodes: qrCodes, allowQRAnchoredDrafts: true)
+                    validItems = parsedItems.filter {
+                        $0.invoiceCode?.isValidBHXInvoiceCode == true || (hasPaperQR && $0.boundingBox != nil)
+                    }
+                }
+            }
+
+            guard !validItems.isEmpty else {
+                return .passOriginalReceiptToAI(normalized)
+            }
+
+            let allBoxes = validItems.compactMap { $0.boundingBox }.filter { $0.count == 4 }
+            let sanitizedQRs: [(ov: String, box: CGRect)] = qrCodes.compactMap { qr in
+                guard let ov = self.extractSanitizedOVCode(from: qr.payload), ov.isValidBHXInvoiceCode else { return nil }
+                return (ov, qr.box)
+            }
+
+            var candidates: [PreSplitCandidate] = []
+            candidates.reserveCapacity(validItems.count)
+
+            for item in validItems {
+                let cropped: UIImage = autoreleasepool {
+                    ImageStorageService.shared.cropAndRotateReceipt(
+                        from: normalized,
+                        boundingBox: item.boundingBox,
+                        rotationDegrees: item.rotationDegrees ?? 0,
+                        siblingBoxes: allBoxes
+                    )
+                }
+
+                // Khớp mã QR chuẩn 100% từ Lượt 1 cho đúng tờ hóa đơn này (giúp Lượt 2 bỏ qua quét QR 3 tầng trùng lặp!)
+                let matchedQROV: String? = {
+                    if let bbox = item.boundingBox, bbox.count == 4 {
+                        let yMin = bbox[0], xMin = bbox[1], yMax = bbox[2], xMax = bbox[3]
+                        if let inside = sanitizedQRs.first(where: { entry in
+                            let cx = Double(entry.box.midX) * 1000.0
+                            let cy = Double(1.0 - entry.box.midY) * 1000.0
+                            return cx >= xMin - 28 && cx <= xMax + 28 && cy >= yMin - 28 && cy <= yMax + 28
+                        }) {
+                            return inside.ov
+                        }
+                    }
+                    if let inv = item.invoiceCode, inv.isValidBHXInvoiceCode,
+                       let exact = sanitizedQRs.first(where: { $0.ov == inv }) {
+                        return exact.ov
+                    }
+                    if validItems.count == 1, sanitizedQRs.count == 1 {
+                        return sanitizedQRs[0].ov
+                    }
+                    return nil
+                }()
+
+                candidates.append(PreSplitCandidate(
+                    croppedImage: cropped,
+                    originalImage: normalized,
+                    pass1DraftItem: item,
+                    pass1QROVCode: matchedQROV
+                ))
+            }
+
+            return .croppedCandidates(candidates)
+        }.value
+    }
+
+    // MARK: - 1B. Legacy Stage 1 On-Device Pre-Splitter (Compatibility Wrapper)
 
     func preSplitImageForParallelAI(_ image: UIImage) async -> VisionPreSplitOutput {
         await Task.detached(priority: .userInitiated) { () -> VisionPreSplitOutput in
@@ -199,13 +333,28 @@ final class LocalBHXOCRService {
         await parseSingleUprightReceiptWithText(uprightCroppedImage).0
     }
 
-    func parseSingleUprightReceiptWithText(_ uprightCroppedImage: UIImage) async -> (GeminiExtractedItem?, String, String?) {
-        guard let cgImage = uprightCroppedImage.cgImage else { return (nil, "", nil) }
+    /// Vision Lượt 2: LUÔN chạy 100% `.accurate` + khử bóng CoreImage trên tờ đã cắt thẳng để đối soát với Gemini!
+    /// Nếu Lượt 1 đã khóa được mã QR OV 17 ký tự hợp lệ -> kế thừa luôn, bỏ qua quét QR 3 tầng trùng lặp (~200ms/đơn)!
+    func parseSingleUprightReceiptWithText(
+        _ uprightCroppedImage: UIImage,
+        knownQROVCode: String? = nil
+    ) async -> (GeminiExtractedItem?, String, String?) {
+        guard let cgImage = uprightCroppedImage.cgImage else { return (nil, "", knownQROVCode) }
         let enhancedCG = enhanceThermalReceiptForOCR(cgImage) ?? cgImage
-        async let obsTask = recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
-        async let qrTask = detectOVCodeFromBarcodesMultiPass(image: uprightCroppedImage)
-        let obsLines = await obsTask
-        let qrOV = await qrTask
+        let validKnownQR = (knownQROVCode?.isValidBHXInvoiceCode == true) ? knownQROVCode : nil
+
+        let obsLines: [RecognizedLine]
+        let qrOV: String?
+        if let lockedQR = validKnownQR {
+            obsLines = await recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
+            qrOV = lockedQR
+        } else {
+            async let obsTask = recognizeLinesWithBoxes(cgImage: enhancedCG, accurate: true)
+            async let qrTask = detectOVCodeFromBarcodesMultiPass(image: uprightCroppedImage)
+            obsLines = await obsTask
+            qrOV = await qrTask
+        }
+
         guard !obsLines.isEmpty || qrOV != nil else { return (nil, "", nil) }
         let logicalRows = mergeObservationsIntoLogicalRows(obsLines)
         var rawText = logicalRows.joined(separator: "\n")
@@ -1195,9 +1344,25 @@ final class LocalBHXOCRService {
         return lastMoneyNumber(in: fallbackNext)
     }
 
+    private func compiledRegex(_ pattern: String, options: NSRegularExpression.Options = [.caseInsensitive]) -> NSRegularExpression? {
+        let key = "\(options.rawValue)#\(pattern)"
+        regexLock.lock()
+        if let cached = regexCache[key] {
+            regexLock.unlock()
+            return cached
+        }
+        regexLock.unlock()
+
+        guard let compiled = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+        regexLock.lock()
+        regexCache[key] = compiled
+        regexLock.unlock()
+        return compiled
+    }
+
     private func lastMoneyNumber(in text: String) -> Int? {
         let sanitized = text.replacingOccurrences(of: #"(?<=\d)[Oo](?=[\d.,]|$)"#, with: "0", options: .regularExpression)
-        guard let regex = try? NSRegularExpression(pattern: #"\b\d{1,3}(?:[.,]\d{3})+\b|\b0(?=\s|$|[đdĐ])"#) else { return nil }
+        guard let regex = compiledRegex(#"\b\d{1,3}(?:[.,]\d{3})+\b|\b0(?=\s|$|[đdĐ])"#, options: []) else { return nil }
         let matches = regex.matches(in: sanitized, range: NSRange(sanitized.startIndex..., in: sanitized))
         guard let last = matches.last, let r = Range(last.range, in: sanitized) else { return nil }
         let digits = sanitized[r].filter { $0.isNumber }
@@ -1210,7 +1375,7 @@ final class LocalBHXOCRService {
     }
 
     private func firstMatch(pattern: String, in text: String, group: Int = 0) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+        guard let regex = compiledRegex(pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               group < match.numberOfRanges,
               let range = Range(match.range(at: group), in: text) else { return nil }
@@ -1218,7 +1383,7 @@ final class LocalBHXOCRService {
     }
 
     private func firstMatchGroups(pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+        guard let regex = compiledRegex(pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         var out: [String] = []
         for idx in 1..<match.numberOfRanges {
@@ -1230,7 +1395,7 @@ final class LocalBHXOCRService {
     }
 
     private func allMatches(pattern: String, in text: String) -> [[String]] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        guard let regex = compiledRegex(pattern, options: [.caseInsensitive]) else { return [] }
         let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
         return matches.compactMap { m in
             var groups: [String] = []

@@ -83,6 +83,7 @@ export function createInitialSettings(): WebAppSettings {
     zaloTemplates: DEFAULT_ZALO_TEMPLATES,
     theme: 'dark',
     vibe: 'cyber',
+    liteMode: false,
   }
 }
 

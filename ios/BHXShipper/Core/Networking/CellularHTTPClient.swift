@@ -125,7 +125,7 @@ final class CellularHTTPClient: @unchecked Sendable {
             "\(method) \(requestTarget) HTTP/1.1",
             "Host: \(hostHeader)",
             "Connection: close",
-            "Accept-Encoding: identity"
+            "Accept-Encoding: gzip, deflate"
         ]
 
         var hasUserAgent = false
@@ -498,21 +498,131 @@ final class CellularHTTPClient: @unchecked Sendable {
             origHeaders[key] = val
         }
 
-        let decodedBody: Data
+        let unchunkedBody: Data
         if let te = lowerHeaders["transfer-encoding"]?.lowercased(), te.contains("chunked") {
-            decodedBody = decodeChunkedBody(bodySlice)
+            unchunkedBody = decodeChunkedBody(bodySlice)
         } else if let clStr = lowerHeaders["content-length"], let cl = Int(clStr), cl >= 0, bodySlice.count > cl {
-            decodedBody = Data(bodySlice.prefix(cl))
+            unchunkedBody = Data(bodySlice.prefix(cl))
         } else {
-            decodedBody = bodySlice
+            unchunkedBody = bodySlice
+        }
+
+        let finalBody: Data
+        if let rawEncoding = lowerHeaders["content-encoding"], !rawEncoding.isEmpty, !unchunkedBody.isEmpty {
+            let encodings = rawEncoding
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty && $0 != "identity" }
+                .reversed()
+            var current = unchunkedBody
+            var allDecoded = true
+            for enc in encodings {
+                if enc == "gzip" || enc == "x-gzip" {
+                    if let inflated = decompressGzip(current) {
+                        current = inflated
+                    } else {
+                        allDecoded = false
+                        break
+                    }
+                } else if enc == "deflate" {
+                    if let inflated = decompressDeflate(current) {
+                        current = inflated
+                    } else {
+                        allDecoded = false
+                        break
+                    }
+                } else {
+                    allDecoded = false
+                    break
+                }
+            }
+            if allDecoded {
+                finalBody = current
+                lowerHeaders.removeValue(forKey: "content-encoding")
+                for key in Array(origHeaders.keys) where key.lowercased() == "content-encoding" {
+                    origHeaders.removeValue(forKey: key)
+                }
+            } else {
+                finalBody = unchunkedBody
+            }
+        } else {
+            finalBody = unchunkedBody
         }
 
         return ParsedHTTPResponse(
             statusCode: statusCode,
             headers: lowerHeaders,
             originalCaseHeaders: origHeaders,
-            body: decodedBody
+            body: finalBody
         )
+    }
+
+    /// Giải nén RFC 1952 `gzip` bằng bộ giải nén phần cứng Apple (`NSData.decompressed(using: .zlib)` trên luồng raw deflate)
+    private func decompressGzip(_ data: Data) -> Data? {
+        guard data.count >= 18 else { return nil }
+        return data.withUnsafeBytes { rawBuf -> Data? in
+            let bytes = rawBuf.bindMemory(to: UInt8.self)
+            guard bytes.count >= 18,
+                  bytes[0] == 0x1F,
+                  bytes[1] == 0x8B,
+                  bytes[2] == 0x08 else {
+                return nil
+            }
+            let flags = bytes[3]
+            var offset = 10
+            let limit = bytes.count - 8 // 8 byte cuối là CRC32 + ISIZE
+
+            // FEXTRA (bit 2)
+            if (flags & 0x04) != 0 {
+                guard offset + 2 <= limit else { return nil }
+                let xlen = Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)
+                offset += 2 + xlen
+                guard offset <= limit else { return nil }
+            }
+            // FNAME (bit 3) — null-terminated string
+            if (flags & 0x08) != 0 {
+                while offset < limit && bytes[offset] != 0 { offset += 1 }
+                offset += 1
+                guard offset <= limit else { return nil }
+            }
+            // FCOMMENT (bit 4) — null-terminated string
+            if (flags & 0x10) != 0 {
+                while offset < limit && bytes[offset] != 0 { offset += 1 }
+                offset += 1
+                guard offset <= limit else { return nil }
+            }
+            // FHCRC (bit 1) — 2-byte header CRC16
+            if (flags & 0x02) != 0 {
+                offset += 2
+                guard offset <= limit else { return nil }
+            }
+
+            let rawDeflate = Data(data[data.index(data.startIndex, offsetBy: offset)..<data.index(data.startIndex, offsetBy: limit)])
+            return try? (rawDeflate as NSData).decompressed(using: .zlib) as Data
+        }
+    }
+
+    /// Giải nén RFC 1950 (`zlib`-wrapped deflate) hoặc RFC 1951 (raw deflate)
+    private func decompressDeflate(_ data: Data) -> Data? {
+        guard !data.isEmpty else { return Data() }
+        if data.count >= 6 {
+            let b0 = data[data.startIndex]
+            let b1 = data[data.index(after: data.startIndex)]
+            let cmf = b0 & 0x0F
+            let headerWord = (UInt16(b0) << 8) | UInt16(b1)
+            if cmf == 8 && (headerWord % 31 == 0) {
+                let headerLen = ((b1 & 0x20) != 0) ? 6 : 2
+                if data.count > headerLen + 4 {
+                    let start = data.index(data.startIndex, offsetBy: headerLen)
+                    let end = data.index(data.endIndex, offsetBy: -4)
+                    let stripped = Data(data[start..<end])
+                    if let out = try? (stripped as NSData).decompressed(using: .zlib) as Data {
+                        return out
+                    }
+                }
+            }
+        }
+        return try? (data as NSData).decompressed(using: .zlib) as Data
     }
 
     private func decodeChunkedBody(_ data: Data) -> Data {

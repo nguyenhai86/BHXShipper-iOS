@@ -1,5 +1,5 @@
 // BHX Shipper High-Speed Service Worker (Cache-First immutable /assets/* + Network-First HTML shell)
-const CACHE_NAME = 'bhx-shipper-shell-v9'
+const CACHE_NAME = 'bhx-shipper-shell-v10'
 
 self.addEventListener('install', (event) => {
   self.skipWaiting()

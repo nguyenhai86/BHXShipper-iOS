@@ -585,99 +585,19 @@ struct CaptureOrderView: View {
         batchTotalImages = images.count
         batchCurrentIndex = 0
         analysisStatusText = images.count > 1
-            ? "Apple Vision đang tách & xoay ảnh (0/\(images.count))..."
-            : "Apple Vision đang tách & xoay thẳng hóa đơn..."
+            ? "Đang tách & đọc song song 2 động cơ (0/\(images.count))..."
+            : "Đang tách khung & đọc song song Vision + Gemini..."
 
         let settings = store.settings
 
         analysisTask = Task {
-            // GIAI ĐOẠN 1: Chạy song song tối đa 3 ảnh Vision trên Neural Engine để tách bill nhanh hơn ~33% mà vẫn an toàn RAM
-            let maxVisionConcurrency = 3
-            var visionCompletedCount = 0
-            var preSplitResults: [(Int, VisionPreSplitOutput)] = await withTaskGroup(of: (Int, VisionPreSplitOutput).self) { group in
-                var nextVisionIdx = 0
-
-                func enqueueVision(_ idx: Int) {
-                    let img = images[idx]
-                    group.addTask(priority: .userInitiated) {
-                        let out = await LocalBHXOCRService.shared.preSplitImageForParallelAI(img)
-                        return (idx, out)
-                    }
-                }
-
-                let initialVision = min(maxVisionConcurrency, images.count)
-                while nextVisionIdx < initialVision {
-                    enqueueVision(nextVisionIdx)
-                    nextVisionIdx += 1
-                }
-
-                var out: [(Int, VisionPreSplitOutput)] = []
-                for await pair in group {
-                    out.append(pair)
-                    visionCompletedCount += 1
-                    batchCurrentIndex = visionCompletedCount
-                    if images.count > 1 {
-                        analysisStatusText = "Apple Vision đang tách & xoay ảnh (\(visionCompletedCount)/\(images.count))..."
-                    }
-                    if !Task.isCancelled && nextVisionIdx < images.count {
-                        enqueueVision(nextVisionIdx)
-                        nextVisionIdx += 1
-                    }
-                }
-                return out.sorted { $0.0 < $1.0 }
-            }
-
-            if Task.isCancelled { return }
-
             enum ParallelAIJob {
-                case preCropped(PreCroppedReceiptUnit)
+                case preCropped(PreSplitCandidate)
                 case wholeImage(UIImage)
             }
 
-            var jobs: [ParallelAIJob] = []
-            var appScreenshotDrafts: [DraftScannedOrder] = []
-            var preBlockedDuplicateDrafts: [DraftScannedOrder] = []
-            var visionAppCount = 0
-            var skippedDuplicateAPICount = 0
-
-            for (_, split) in preSplitResults {
-                switch split {
-                case .preCroppedReceipts(let units):
-                    for u in units {
-                        // CHẶN TRÙNG NGAY TỪ GIAI ĐOẠN 1 (ưu tiên mã QR 100% chuẩn trước khi gọi Gemini) -> 0 tốn token!
-                        let preCheckOV = u.qrVerifiedOVCode ?? u.offlineFallbackItem.invoiceCode
-                        if let ov = preCheckOV,
-                           store.hasExistingOrderWithReceiptImage(invoiceCode: ov) {
-                            let res = GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: [u.offlineFallbackItem])
-                            var blocked = store.buildReviewDrafts(
-                                from: res,
-                                originalImage: u.originalImage,
-                                preCroppedImage: u.croppedImage
-                            )
-                            for idx in blocked.indices {
-                                blocked[idx].qrVerifiedOV = (u.qrVerifiedOVCode != nil)
-                            }
-                            preBlockedDuplicateDrafts.append(contentsOf: blocked)
-                            skippedDuplicateAPICount += 1
-                        } else {
-                            jobs.append(.preCropped(u))
-                        }
-                    }
-                case .parsedAppScreenshot(let appResult, let origImg):
-                    // Ảnh App BHX đọc 100% bằng Apple Vision trên iPhone (0 token Gemini!), dành trọn quota AI cho hóa đơn giấy!
-                    let generated = store.buildReviewDrafts(from: appResult, originalImage: origImg)
-                    appScreenshotDrafts.append(contentsOf: generated)
-                    visionAppCount += generated.count
-                case .passOriginalReceiptToAI(let img):
-                    jobs.append(.wholeImage(img))
-                }
-            }
-            // Giải phóng ngay mảng kết quả Giai đoạn 1 trước khi sang Giai đoạn 2 để giảm RAM
-            preSplitResults.removeAll()
-
-            // GIAI ĐOẠN 2: Bắt buộc đọc 100% hóa đơn giấy in nhiệt bằng Gemini AI (tuyệt đối KHÔNG fallback Offline!)
             struct JobOutcome {
-                let index: Int
+                let sortKey: Int
                 let sourceType: GeminiImageSourceType
                 let result: GeminiImageAnalysisResult?
                 let originalImage: UIImage
@@ -688,71 +608,146 @@ struct CaptureOrderView: View {
                 let verificationAlert: String?
                 let errorMessage: String?
             }
+
+            enum PipelineEvent {
+                case splitFinished(imageIdx: Int, output: VisionFastSplitOutput)
+                case aiFinished(JobOutcome)
+            }
+
+            func shortAIReason(_ error: Error) -> String {
+                let msg = error.localizedDescription
+                if msg.contains("429") { return "AI hết lượt (429)" }
+                if msg.contains("404") { return "Model 404 — đổi Model trong Cài đặt" }
+                if msg.contains("403") || msg.contains("400") || msg.contains("API_KEY") { return "Lỗi API Key" }
+                if msg.contains("503") || msg.contains("500") { return "Server AI bận" }
+                return "Mạng yếu / AI timeout"
+            }
+
             var outcomes: [JobOutcome] = []
+            var appScreenshotDrafts: [DraftScannedOrder] = []
+            var preBlockedDuplicateDrafts: [DraftScannedOrder] = []
             var missingKeyErrors: [String] = []
+            var visionAppCount = 0
+            var skippedDuplicateAPICount = 0
 
-            if !jobs.isEmpty && !settings.isGeminiConfigured {
-                missingKeyErrors.append("Chưa có Gemini API Key. Hóa đơn giấy in nhiệt bắt buộc đọc bằng AI — hãy thêm Key trong Cài đặt.")
-            } else if !jobs.isEmpty {
-                let totalJobs = jobs.count
-                batchTotalImages = totalJobs
-                batchCurrentIndex = 0
-                analysisStatusText = totalJobs > 1
-                    ? "AI đang đọc song song \(totalJobs) hóa đơn (0/\(totalJobs))..."
-                    : "AI đang đọc chi tiết tiền & mã hóa đơn..."
+            let maxVisionSplitConcurrency = min(3, max(1, images.count))
+            let keyCount = max(1, settings.activeGeminiKeyEntries.count)
+            let maxAIConcurrency: Int = settings.forceCellularOnly
+                ? min(3, max(2, keyCount))
+                : min(images.count > 4 ? 4 : 5, max(2, keyCount * 2))
 
-                // Chỉ bật bộ đếm "Thử lại AI ngay" khi thực sự ở Giai đoạn 2 và đứng yên >= 12s không có hóa đơn nào hoàn tất
-                var stallWatchTask: Task<Void, Never>? = nil
-                func resetStallWatch() {
-                    stallWatchTask?.cancel()
-                    showQuickRetryWhileAnalyzing = false
-                    stallWatchTask = Task {
-                        try? await Task.sleep(nanoseconds: 12_000_000_000)
-                        if !Task.isCancelled && self.isAnalyzing {
-                            self.showQuickRetryWhileAnalyzing = true
+            var stallWatchTask: Task<Void, Never>? = nil
+            func resetStallWatch() {
+                stallWatchTask?.cancel()
+                showQuickRetryWhileAnalyzing = false
+                stallWatchTask = Task {
+                    try? await Task.sleep(nanoseconds: 12_000_000_000)
+                    if !Task.isCancelled && self.isAnalyzing {
+                        self.showQuickRetryWhileAnalyzing = true
+                    }
+                }
+            }
+            defer { stallWatchTask?.cancel() }
+
+            var nextSplitIdx = 0
+            var activeSplits = 0
+            var completedSplits = 0
+
+            var pendingAIJobs: [(sortKey: Int, displayIndex: Int, job: ParallelAIJob)] = []
+            var activeAI = 0
+            var totalAIEnqueued = 0
+            var completedAI = 0
+            var missingKeyReported = false
+
+            await withTaskGroup(of: PipelineEvent.self) { group in
+                func updateProgressStatus() {
+                    if totalAIEnqueued > 0 {
+                        batchTotalImages = max(totalAIEnqueued, images.count)
+                        batchCurrentIndex = completedAI
+                        if completedSplits < images.count {
+                            analysisStatusText = "Đang gối đầu: tách \(completedSplits)/\(images.count) • AI+Vision \(completedAI)/\(totalAIEnqueued)..."
+                        } else if totalAIEnqueued > 1 {
+                            analysisStatusText = "Vision Lượt 2 + Gemini song song (\(completedAI)/\(totalAIEnqueued) hóa đơn)..."
+                        } else {
+                            analysisStatusText = "Vision Lượt 2 + Gemini đang đối soát..."
+                        }
+                    } else {
+                        batchTotalImages = images.count
+                        batchCurrentIndex = completedSplits
+                        analysisStatusText = images.count > 1
+                            ? "Apple Vision Lượt 1 đang tách khung (\(completedSplits)/\(images.count))..."
+                            : "Apple Vision Lượt 1 đang tách & xoay thẳng..."
+                    }
+                }
+
+                func fillVisionSplits() {
+                    while !Task.isCancelled && activeSplits < maxVisionSplitConcurrency && nextSplitIdx < images.count {
+                        let idx = nextSplitIdx
+                        let img = images[idx]
+                        nextSplitIdx += 1
+                        activeSplits += 1
+                        group.addTask(priority: .userInitiated) {
+                            let out = await LocalBHXOCRService.shared.preSplitStage1Fast(img)
+                            return .splitFinished(imageIdx: idx, output: out)
                         }
                     }
                 }
-                defer { stallWatchTask?.cancel() }
-                resetStallWatch()
 
-                // Điều chỉnh số luồng AI an toàn cho 4G & hạn mức RPM: tận dụng nhiều Key để quét nhanh hơn
-                let keyCount = max(1, settings.activeGeminiKeyEntries.count)
-                let maxConcurrency: Int
-                if settings.forceCellularOnly {
-                    maxConcurrency = totalJobs > 4 ? min(3, max(2, keyCount)) : min(3, max(2, keyCount))
-                } else {
-                    maxConcurrency = min(totalJobs > 4 ? 4 : 5, max(2, keyCount * 2))
-                }
-                var completedCount = 0
+                func fillAIWorkers() {
+                    var burstOffset = 0
+                    while !Task.isCancelled && activeAI < maxAIConcurrency && !pendingAIJobs.isEmpty {
+                        let nextItem = pendingAIJobs.removeFirst()
+                        activeAI += 1
+                        let staggerNs = UInt64(burstOffset) * 180_000_000
+                        burstOffset += 1
+                        if activeAI == 1 && completedAI == 0 {
+                            resetStallWatch()
+                        }
 
-                await withTaskGroup(of: JobOutcome.self) { group in
-                    var nextIdx = 0
-
-                    func shortAIReason(_ error: Error) -> String {
-                        let msg = error.localizedDescription
-                        if msg.contains("429") { return "AI hết lượt (429)" }
-                        if msg.contains("404") { return "Model 404 — đổi Model trong Cài đặt" }
-                        if msg.contains("403") || msg.contains("400") || msg.contains("API_KEY") { return "Lỗi API Key" }
-                        if msg.contains("503") || msg.contains("500") { return "Server AI bận" }
-                        return "Mạng yếu / AI timeout"
-                    }
-
-                    func enqueue(_ jobIdx: Int) {
-                        let job = jobs[jobIdx]
                         group.addTask(priority: .userInitiated) {
-                            switch job {
-                            case .preCropped(let unit):
+                            if staggerNs > 0 {
+                                try? await Task.sleep(nanoseconds: staggerNs)
+                                if Task.isCancelled {
+                                    return .aiFinished(JobOutcome(
+                                        sortKey: nextItem.sortKey,
+                                        sourceType: .receiptPhoto,
+                                        result: nil,
+                                        originalImage: images[min(nextItem.sortKey / 100, max(0, images.count - 1))],
+                                        preCroppedImage: nil,
+                                        visionRawText: "",
+                                        qrVerifiedOV: false,
+                                        dualEngineVerified: false,
+                                        verificationAlert: nil,
+                                        errorMessage: nil
+                                    ))
+                                }
+                            }
+
+                            switch nextItem.job {
+                            case .preCropped(let candidate):
                                 var reason = "AI không trả về dữ liệu"
                                 do {
-                                    if let aiItem = try await GeminiService.shared.analyzePreCroppedReceipt(
-                                        unit.croppedImage,
-                                        visionHintText: unit.visionRawText,
-                                        qrVerifiedOVCode: unit.qrVerifiedOVCode,
+                                    // SONG SONG 2 ĐỘNG CƠ trên đúng 1 tờ bill đã cắt (giữ 100% đủ 2 lượt Vision cho MỌI đơn!):
+                                    // - Luồng A (Neural Engine): Apple Vision Lượt 2 (.accurate + CoreImage khử bóng + QR 3 tầng nếu Lượt 1 chưa khóa QR)
+                                    // - Luồng B (Mạng 4G/Wi-Fi): Gemini AI đọc độc lập từ ảnh thật sắc nét + mã QR 100% chuẩn từ Lượt 1
+                                    async let visionPass2Task = LocalBHXOCRService.shared.parseSingleUprightReceiptWithText(
+                                        candidate.croppedImage,
+                                        knownQROVCode: candidate.pass1QROVCode
+                                    )
+                                    async let geminiTask = GeminiService.shared.analyzePreCroppedReceipt(
+                                        candidate.croppedImage,
+                                        visionHintText: nil,
+                                        qrVerifiedOVCode: candidate.pass1QROVCode,
                                         settings: settings
-                                    ) {
-                                        // Cấp độ 3: Kiểm tra bất đồng giữa Apple Vision và Gemini -> CHỈ chạy phóng đại ROI khi có lệch số tiền hoặc 4 số cuối SĐT!
-                                        let vItem = unit.offlineFallbackItem
+                                    )
+
+                                    let (v2Item, v2RawText, v2QROV) = await visionPass2Task
+                                    let aiItemOpt = try await geminiTask
+                                    let effectiveQROV = v2QROV ?? candidate.pass1QROVCode
+                                    let vItem = v2Item ?? candidate.pass1DraftItem
+
+                                    if let aiItem = aiItemOpt {
+                                        // Cấp độ 3: Đối soát độc lập Apple Vision Lượt 2 (.accurate) <-> Gemini AI -> phóng đại ROI nếu lệch tiền / 4 số cuối SĐT!
                                         let vCollect = vItem.collectAmount ?? 0
                                         let aCollect = aiItem.collectAmount ?? 0
                                         let moneyConflict = vCollect > 0 && abs(vCollect - aCollect) > 1000
@@ -763,70 +758,70 @@ struct CaptureOrderView: View {
                                         var roiCheck: GeminiService.ROIVerificationResult? = nil
                                         if (moneyConflict || last4Conflict) && !Task.isCancelled {
                                             roiCheck = await GeminiService.shared.verifyReceiptMoneyAndFooterROI(
-                                                unit.croppedImage,
+                                                candidate.croppedImage,
                                                 visionItem: vItem,
                                                 aiItem: aiItem,
                                                 settings: settings
                                             )
                                         }
 
-                                        // Cấp độ 3 & 4: Chốt mã OV từ QR (100% chuẩn) + Kiểm tra tổng dọc / làm tròn 500đ / đồng thuận 2 lớp
+                                        // Cấp độ 3 & 4: Khóa mã OV từ QR (100% chuẩn) + Kiểm toán tổng dọc / làm tròn 500đ / đồng thuận 2 lớp
                                         let reconciled = GeminiService.shared.reconcileReceiptWithMathGuard(
                                             aiItem: aiItem,
                                             visionItem: vItem,
-                                            qrVerifiedOV: unit.qrVerifiedOVCode,
+                                            qrVerifiedOV: effectiveQROV,
                                             roiCheck: roiCheck
                                         )
 
                                         if reconciled.item.invoiceCode?.isValidBHXInvoiceCode == true {
-                                            return JobOutcome(
-                                                index: jobIdx,
+                                            return .aiFinished(JobOutcome(
+                                                sortKey: nextItem.sortKey,
                                                 sourceType: .receiptPhoto,
                                                 result: GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: [reconciled.item]),
-                                                originalImage: unit.originalImage,
-                                                preCroppedImage: unit.croppedImage,
-                                                visionRawText: unit.visionRawText,
+                                                originalImage: candidate.originalImage,
+                                                preCroppedImage: candidate.croppedImage,
+                                                visionRawText: v2RawText,
                                                 qrVerifiedOV: reconciled.qrLocked,
                                                 dualEngineVerified: reconciled.dualEngineConsensus,
                                                 verificationAlert: reconciled.verificationAlert,
                                                 errorMessage: nil
-                                            )
+                                            ))
                                         }
                                         reason = "AI không đọc được mã OV hợp lệ"
                                     }
                                 } catch is CancellationError {
-                                    return JobOutcome(
-                                        index: jobIdx,
+                                    return .aiFinished(JobOutcome(
+                                        sortKey: nextItem.sortKey,
                                         sourceType: .receiptPhoto,
                                         result: nil,
-                                        originalImage: unit.originalImage,
-                                        preCroppedImage: unit.croppedImage,
-                                        visionRawText: unit.visionRawText,
+                                        originalImage: candidate.originalImage,
+                                        preCroppedImage: candidate.croppedImage,
+                                        visionRawText: "",
                                         qrVerifiedOV: false,
                                         dualEngineVerified: false,
                                         verificationAlert: nil,
                                         errorMessage: nil
-                                    )
+                                    ))
                                 } catch {
                                     reason = shortAIReason(error)
                                 }
                                 // Tuyệt đối KHÔNG fallback sang Offline OCR cho hóa đơn giấy!
-                                return JobOutcome(
-                                    index: jobIdx,
+                                return .aiFinished(JobOutcome(
+                                    sortKey: nextItem.sortKey,
                                     sourceType: .receiptPhoto,
                                     result: nil,
-                                    originalImage: unit.originalImage,
-                                    preCroppedImage: unit.croppedImage,
-                                    visionRawText: unit.visionRawText,
+                                    originalImage: candidate.originalImage,
+                                    preCroppedImage: candidate.croppedImage,
+                                    visionRawText: "",
                                     qrVerifiedOV: false,
                                     dualEngineVerified: false,
                                     verificationAlert: nil,
-                                    errorMessage: "Hóa đơn \(jobIdx + 1): \(reason) — Không dùng Offline cho hóa đơn giấy."
-                                )
+                                    errorMessage: "Hóa đơn \(nextItem.displayIndex + 1): \(reason) — Không dùng Offline cho hóa đơn giấy."
+                                ))
 
                             case .wholeImage(let img):
                                 do {
-                                    // Chạy song song Gemini AI + quét QR cục bộ cùng lúc thay vì nối tiếp!
+                                    // Chạy song song Gemini AI + quét QR 3 tầng cục bộ cùng lúc!
                                     async let aiResTask = GeminiService.shared.analyzeImage(img, settings: settings)
                                     async let qrOVTask = LocalBHXOCRService.shared.detectOVCodeFromBarcodesMultiPass(image: img)
                                     let res = try await aiResTask
@@ -842,8 +837,8 @@ struct CaptureOrderView: View {
                                         finalItems = [rec.item]
                                         qrLocked = rec.qrLocked
                                     }
-                                    return JobOutcome(
-                                        index: jobIdx,
+                                    return .aiFinished(JobOutcome(
+                                        sortKey: nextItem.sortKey,
                                         sourceType: res.sourceType,
                                         result: GeminiImageAnalysisResult(sourceType: res.sourceType, items: finalItems),
                                         originalImage: img,
@@ -853,10 +848,10 @@ struct CaptureOrderView: View {
                                         dualEngineVerified: false,
                                         verificationAlert: nil,
                                         errorMessage: nil
-                                    )
+                                    ))
                                 } catch is CancellationError {
-                                    return JobOutcome(
-                                        index: jobIdx,
+                                    return .aiFinished(JobOutcome(
+                                        sortKey: nextItem.sortKey,
                                         sourceType: .receiptPhoto,
                                         result: nil,
                                         originalImage: img,
@@ -866,12 +861,11 @@ struct CaptureOrderView: View {
                                         dualEngineVerified: false,
                                         verificationAlert: nil,
                                         errorMessage: nil
-                                    )
+                                    ))
                                 } catch {
                                     let reason = shortAIReason(error)
-                                    // Tuyệt đối KHÔNG fallback sang Offline OCR cho hóa đơn giấy!
-                                    return JobOutcome(
-                                        index: jobIdx,
+                                    return .aiFinished(JobOutcome(
+                                        sortKey: nextItem.sortKey,
                                         sourceType: .receiptPhoto,
                                         result: nil,
                                         originalImage: img,
@@ -880,42 +874,93 @@ struct CaptureOrderView: View {
                                         qrVerifiedOV: false,
                                         dualEngineVerified: false,
                                         verificationAlert: nil,
-                                        errorMessage: "Hóa đơn \(jobIdx + 1): \(reason) — Không dùng Offline cho hóa đơn giấy."
-                                    )
+                                        errorMessage: "Hóa đơn \(nextItem.displayIndex + 1): \(reason) — Không dùng Offline cho hóa đơn giấy."
+                                    ))
                                 }
                             }
                         }
                     }
+                }
 
-                    let initialBatch = min(maxConcurrency, jobs.count)
-                    while nextIdx < initialBatch {
-                        if nextIdx > 0 {
-                            // Giãn nhịp nhẹ 250ms để các kết nối TLS 4G không dồn tải cùng 1 mili-giây
-                            try? await Task.sleep(nanoseconds: 250_000_000)
-                            if Task.isCancelled { break }
+                // Khởi chạy ngay Lượt 1 cho nhóm ảnh đầu tiên; ảnh nào xong Lượt 1 lập tức bắn thẳng sang (Vision Lượt 2 || Gemini)!
+                fillVisionSplits()
+
+                for await event in group {
+                    if Task.isCancelled { break }
+                    switch event {
+                    case .splitFinished(let imageIdx, let split):
+                        activeSplits -= 1
+                        completedSplits += 1
+
+                        switch split {
+                        case .croppedCandidates(let candidates):
+                            for (subIdx, cand) in candidates.enumerated() {
+                                // Chặn đơn trùng ngay từ Lượt 1 (ưu tiên mã QR 100% chuẩn) -> 0 tốn API Gemini!
+                                let preCheckOV = cand.pass1QROVCode ?? cand.pass1DraftItem.invoiceCode
+                                if let ov = preCheckOV,
+                                   store.hasExistingOrderWithReceiptImage(invoiceCode: ov) {
+                                    let res = GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: [cand.pass1DraftItem])
+                                    var blocked = store.buildReviewDrafts(
+                                        from: res,
+                                        originalImage: cand.originalImage,
+                                        preCroppedImage: cand.croppedImage
+                                    )
+                                    for idx in blocked.indices {
+                                        blocked[idx].qrVerifiedOV = (cand.pass1QROVCode != nil)
+                                    }
+                                    preBlockedDuplicateDrafts.append(contentsOf: blocked)
+                                    skippedDuplicateAPICount += 1
+                                } else if settings.isGeminiConfigured {
+                                    pendingAIJobs.append((
+                                        sortKey: imageIdx * 100 + subIdx,
+                                        displayIndex: totalAIEnqueued,
+                                        job: .preCropped(cand)
+                                    ))
+                                    totalAIEnqueued += 1
+                                } else if !missingKeyReported {
+                                    missingKeyReported = true
+                                    missingKeyErrors.append("Chưa có Gemini API Key. Hóa đơn giấy in nhiệt bắt buộc đọc bằng AI — hãy thêm Key trong Cài đặt.")
+                                }
+                            }
+
+                        case .parsedAppScreenshot(let appResult, let origImg):
+                            // Ảnh App BHX đọc 100% bằng Apple Vision (.accurate) trên iPhone (0 token Gemini!)
+                            let generated = store.buildReviewDrafts(from: appResult, originalImage: origImg)
+                            appScreenshotDrafts.append(contentsOf: generated)
+                            visionAppCount += generated.count
+
+                        case .passOriginalReceiptToAI(let img):
+                            if settings.isGeminiConfigured {
+                                pendingAIJobs.append((
+                                    sortKey: imageIdx * 100,
+                                    displayIndex: totalAIEnqueued,
+                                    job: .wholeImage(img)
+                                ))
+                                totalAIEnqueued += 1
+                            } else if !missingKeyReported {
+                                missingKeyReported = true
+                                missingKeyErrors.append("Chưa có Gemini API Key. Hóa đơn giấy in nhiệt bắt buộc đọc bằng AI — hãy thêm Key trong Cài đặt.")
+                            }
                         }
-                        enqueue(nextIdx)
-                        nextIdx += 1
-                    }
 
-                    for await outcome in group {
-                        if Task.isCancelled { break }
+                        fillVisionSplits()
+                        fillAIWorkers()
+                        updateProgressStatus()
+
+                    case .aiFinished(let outcome):
+                        activeAI -= 1
+                        completedAI += 1
                         outcomes.append(outcome)
-                        completedCount += 1
-                        batchCurrentIndex = completedCount
-                        analysisStatusText = totalJobs > 1
-                            ? "AI đang đọc song song (\(completedCount)/\(totalJobs) hóa đơn)..."
-                            : "Đang hoàn tất kết quả..."
                         resetStallWatch()
-                        if nextIdx < jobs.count {
-                            enqueue(nextIdx)
-                            nextIdx += 1
-                        }
+                        fillAIWorkers()
+                        updateProgressStatus()
                     }
                 }
             }
 
-            let ordered = outcomes.sorted { $0.index < $1.index }
+            if Task.isCancelled { return }
+
+            let ordered = outcomes.sorted { $0.sortKey < $1.sortKey }
             var collectedDrafts: [DraftScannedOrder] = []
             var errors: [String] = missingKeyErrors
             var lastSource: GeminiImageSourceType = appScreenshotDrafts.isEmpty ? .receiptPhoto : .appScreenshot
@@ -959,11 +1004,11 @@ struct CaptureOrderView: View {
             } else {
                 drafts = merged
                 partialAIErrorMessage = errors.isEmpty ? nil : errors.joined(separator: "\n")
-                if skippedDuplicateAPICount > 0 && jobs.isEmpty {
+                if skippedDuplicateAPICount > 0 && totalAIEnqueued == 0 {
                     store.showToast("Bỏ qua \(skippedDuplicateAPICount) hóa đơn trùng (0 tốn API)!")
                 } else if skippedDuplicateAPICount > 0 {
                     store.showToast("Đã bỏ qua \(skippedDuplicateAPICount) đơn trùng không gọi AI!")
-                } else if visionAppCount > 0 && jobs.isEmpty {
+                } else if visionAppCount > 0 && totalAIEnqueued == 0 {
                     store.showToast("Đã đọc thông tin App BHX (0 token AI)!")
                 } else if !errors.isEmpty {
                     store.showToast("AI đọc xong \(merged.count) mục (\(errors.count) hóa đơn lỗi AI)")

@@ -7,8 +7,7 @@ extension AppStore {
     // MARK: - Analytics for Dashboard
 
     func orders(on date: Date) -> [Order] {
-        let cal = Calendar.current
-        return orders.filter { cal.isDate($0.deliveryTime, inSameDayAs: date) }
+        ordersByDayKey[Self.dayKey(for: date)] ?? []
     }
 
     func cashierBreakdown(for dayOrders: [Order]) -> [CashierBreakdownItem] {

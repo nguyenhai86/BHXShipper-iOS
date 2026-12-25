@@ -197,6 +197,7 @@ export interface WebAppSettings {
   zaloTemplates: ZaloQuickTemplate[]
   theme: 'light' | 'dark'
   vibe?: VisualVibe
+  liteMode?: boolean
 }
 
 export interface ShipperDatabase {

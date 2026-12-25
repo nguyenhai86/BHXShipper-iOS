@@ -1,9 +1,11 @@
 import React, { useDeferredValue, useMemo, useState } from 'react'
 import {
   Check,
+  CloudDownload,
   Copy,
   Download,
   Flag,
+  Loader2,
   MapPin,
   MessageCircle,
   Navigation,
@@ -43,6 +45,10 @@ const ORDERS_PAGE_SIZE = 60
 export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHandover, onOpenZalo }) => {
   const {
     db,
+    settings,
+    isLoadingOlderOrders,
+    hasMoreOlderOrdersOnCloud,
+    loadOlderOrdersFromCloud,
     createOrder,
     getCustomerById,
     resolveOrderCustomerName,
@@ -51,6 +57,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
     markOrdersCustomerPaid,
     notify,
   } = useShipperStore()
+
+  const hasSupabase = Boolean(settings.supabaseUrl.trim() && settings.supabaseAnonKey.trim())
 
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
@@ -689,6 +697,33 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
                   </button>
                 </div>
               </div>
+            )}
+          </div>
+        )}
+        {hasSupabase && (dateFilter === 'all' || dateFilter === 'month' || dateFilter === '7d') && (
+          <div
+            className="row-stack"
+            style={{
+              justifyContent: 'space-between',
+              padding: '12px 16px',
+              borderTop: '1px solid var(--border)',
+              background: 'color-mix(in srgb, var(--bg-subtle) 42%, var(--surface))',
+            }}
+          >
+            <span className="field-hint">
+              Mặc định đồng bộ <strong>7 ngày gần nhất</strong> để web chạy siêu nhẹ · Cần xem cũ hơn hãy bấm tải thêm
+            </span>
+            {hasMoreOlderOrdersOnCloud ? (
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={isLoadingOlderOrders}
+                onClick={() => void loadOlderOrdersFromCloud(80)}
+              >
+                {isLoadingOlderOrders ? <Loader2 size={13} className="spin" /> : <CloudDownload size={13} />}
+                {isLoadingOlderOrders ? 'Đang tải thêm đơn cũ...' : 'Tải thêm đơn cũ từ Cloud (+80 đơn)'}
+              </button>
+            ) : (
+              <span className="badge emerald">Đã tải hết lịch sử Cloud</span>
             )}
           </div>
         )}

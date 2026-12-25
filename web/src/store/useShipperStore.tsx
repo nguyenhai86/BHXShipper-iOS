@@ -27,8 +27,12 @@ import {
 import { createUUID, makeProductKey, normalizedVNPhone, phoneLast4, toLocalDateKey, vietnameseNormalized } from '../utils/format'
 import {
   cleanSupabaseKey,
+  mergeAdditiveByUpdatedAt,
   normalizeSupabaseUrl,
+  pullCustomerPhotosFromSupabase,
   pullDatabaseFromSupabase,
+  pullDistanceComplaintOrdersFromSupabase,
+  pullOlderOrdersFromSupabase,
   pushPendingToSupabase,
   syncTwoWayWithSupabase,
   testSupabaseConnection,
@@ -61,8 +65,12 @@ interface ShipperStoreValue {
   db: ShipperDatabase
   settings: WebAppSettings
   activeVibe: VisualVibe
+  liteMode: boolean
   cashCounter: CashCounterState
   isSyncing: boolean
+  isLoadingOlderOrders: boolean
+  hasMoreOlderOrdersOnCloud: boolean
+  loadingPhotoCustomerId: string | null
   pendingSyncCount: number
   reconciliation: ShiftCashReconciliation
   hasEnvPreconfigured: boolean
@@ -82,6 +90,7 @@ interface ShipperStoreValue {
   toggleTheme: () => void
   setVibe: (vibe: VisualVibe) => void
   cycleVibe: () => void
+  toggleLiteMode: () => void
   setCashCount: (denomination: number, count: number) => void
   resetCashCounter: () => void
 
@@ -137,6 +146,9 @@ interface ShipperStoreValue {
   syncTwoWay: () => Promise<void>
   pullFromCloud: () => Promise<void>
   pushToCloud: (forceAll?: boolean) => Promise<void>
+  loadOlderOrdersFromCloud: (limit?: number) => Promise<void>
+  loadComplaintsHistoryFromCloud: (force?: boolean) => Promise<void>
+  fetchCustomerPhotosOnDemand: (customerId: string, customerPhone?: string | null, force?: boolean) => Promise<void>
   loadSampleData: () => void
   clearAllLocalData: () => void
 }
@@ -197,6 +209,9 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const [toasts, setToasts] = useState<ToastMessage[]>([])
   const [isSyncing, setIsSyncing] = useState(false)
+  const [isLoadingOlderOrders, setIsLoadingOlderOrders] = useState(false)
+  const [hasMoreOlderOrdersOnCloud, setHasMoreOlderOrdersOnCloud] = useState(true)
+  const [loadingPhotoCustomerId, setLoadingPhotoCustomerId] = useState<string | null>(null)
   const [kvAvailable, setKvAvailable] = useState(false)
   const [kvLoading, setKvLoading] = useState(true)
   const [kvSavedAt, setKvSavedAt] = useState<string | null>(null)
@@ -210,7 +225,12 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   kvAvailableRef.current = kvAvailable
   const bootSyncedRef = useRef(false)
   const isSyncingRef = useRef(false)
+  const isLoadingOlderRef = useRef(false)
   const lastAutoSyncMsRef = useRef(0)
+  const deltaCursorByUrlRef = useRef<Record<string, string>>({})
+  const oldestLoadedOrderIsoRef = useRef<string | null>(null)
+  const loadedPhotoCustomerIdsRef = useRef<Set<string>>(new Set())
+  const loadedComplaintsHistoryRef = useRef(false)
 
   const hasMountedDbRef = useRef(false)
   const dbDirtyRef = useRef(false)
@@ -266,6 +286,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [db])
 
   const activeVibe: VisualVibe = settings.vibe ?? 'cyber'
+  const liteMode = Boolean(settings.liteMode)
 
   useEffect(() => {
     try {
@@ -276,7 +297,8 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const effectiveTheme = activeVibe === 'aurora' ? 'light' : 'dark'
     document.documentElement.setAttribute('data-theme', effectiveTheme)
     document.documentElement.setAttribute('data-vibe', activeVibe)
-  }, [activeVibe, settings])
+    document.documentElement.setAttribute('data-lite', liteMode ? 'true' : 'false')
+  }, [activeVibe, liteMode, settings])
 
   useEffect(() => {
     try {
@@ -358,7 +380,14 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
       try {
         const beforeSig = computeDbSyncSignature(dbRef.current)
-        const { mergedDb, report } = await syncTwoWayWithSupabase({ url, anonKey: key }, dbRef.current)
+        const syncStartedIso = new Date().toISOString()
+        const deltaSinceIso = deltaCursorByUrlRef.current[url] || null
+        const { mergedDb, report } = await syncTwoWayWithSupabase(
+          { url, anonKey: key },
+          dbRef.current,
+          { deltaSinceIso, recentOrdersDays: 7, includeAllHistory: false }
+        )
+        deltaCursorByUrlRef.current[url] = syncStartedIso
         lastAutoSyncMsRef.current = Date.now()
         const afterSig = computeDbSyncSignature(mergedDb)
         const hasChanges = report.pushedCount > 0 || report.deletedCount > 0 || beforeSig !== afterSig
@@ -373,7 +402,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
             supabaseUrl: url,
             supabaseAnonKey: key,
             cloudSyncEnabled: true,
-            lastSyncDate: new Date().toISOString(),
+            lastSyncDate: syncStartedIso,
           }))
         }
         if (!silentSuccess) {
@@ -396,7 +425,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   // Khi mở web trên BẤT KỲ máy nào:
   // 1. Kiểm tra Link 1 chạm (#setup=BHXCFG...) nếu có
   // 2. Tự động nạp cấu hình từ Cloudflare KV (/api/cloud-config) — 0 cần đăng nhập, 0 cần nhập lại Key!
-  // 3. Tự động kéo đơn hàng 2 chiều từ Supabase ngay lập tức
+  // 3. Tự động kéo đơn hàng 7 ngày gần đây từ Supabase ngay lập tức
   useEffect(() => {
     if (bootSyncedRef.current) return
     bootSyncedRef.current = true
@@ -492,6 +521,13 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
         vibe: next,
         theme: next === 'aurora' ? 'light' : 'dark',
       }
+    })
+  }, [])
+
+  const toggleLiteMode = useCallback(() => {
+    setSettings((prev) => {
+      const next = !prev.liteMode
+      return { ...prev, liteMode: next }
     })
   }, [])
 
@@ -1275,20 +1311,36 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [settings.supabaseAnonKey, settings.supabaseUrl, triggerSupabaseSyncWithCreds])
 
   const pullFromCloud = useCallback(async () => {
-    if (!settings.supabaseUrl.trim() || !settings.supabaseAnonKey.trim()) {
+    const url = normalizeSupabaseUrl(settings.supabaseUrl)
+    const key = cleanSupabaseKey(settings.supabaseAnonKey)
+    if (!url || !key) {
       notify('Chưa cấu hình Supabase URL / Key.', 'warning')
       return
     }
     setIsSyncing(true)
     try {
-      const remoteDb = await pullDatabaseFromSupabase({
-        url: settings.supabaseUrl,
-        anonKey: settings.supabaseAnonKey,
-      })
-      setDb(remoteDb)
-      setSettings((prev) => ({ ...prev, cloudSyncEnabled: true, lastSyncDate: new Date().toISOString() }))
+      const pullStartedIso = new Date().toISOString()
+      const remoteDb = await pullDatabaseFromSupabase(
+        { url, anonKey: key },
+        { recentOrdersDays: 7, includeAllHistory: false }
+      )
+      deltaCursorByUrlRef.current[url] = pullStartedIso
+      setHasMoreOlderOrdersOnCloud(true)
+      oldestLoadedOrderIsoRef.current = null
+      setDb((prev) => ({
+        ...remoteDb,
+        // Giữ lại ảnh nhà đã tải theo yêu cầu và các đơn cũ hơn 7 ngày đã tải trước đó
+        customerPhotos: prev.customerPhotos,
+        orders: mergeAdditiveByUpdatedAt(prev.orders, remoteDb.orders).sort(
+          (a, b) => Date.parse(b.deliveryTime) - Date.parse(a.deliveryTime)
+        ),
+        handoverBatches: mergeAdditiveByUpdatedAt(prev.handoverBatches, remoteDb.handoverBatches).sort(
+          (a, b) => Date.parse(b.handoverTime) - Date.parse(a.handoverTime)
+        ),
+      }))
+      setSettings((prev) => ({ ...prev, cloudSyncEnabled: true, lastSyncDate: pullStartedIso }))
       notify(
-        `Đã tải toàn bộ dữ liệu từ iPhone/Cloud: ${remoteDb.orders.length} đơn & ${remoteDb.customers.length} khách.`,
+        `Đã tải dữ liệu 7 ngày gần đây từ Cloud: ${remoteDb.orders.length} đơn & ${remoteDb.customers.length} khách.`,
         'success'
       )
     } catch (err) {
@@ -1297,6 +1349,109 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setIsSyncing(false)
     }
   }, [notify, settings.supabaseAnonKey, settings.supabaseUrl])
+
+  const loadOlderOrdersFromCloud = useCallback(
+    async (limit = 80) => {
+      const url = normalizeSupabaseUrl(settingsRef.current.supabaseUrl)
+      const key = cleanSupabaseKey(settingsRef.current.supabaseAnonKey)
+      if (!url || !key) {
+        notify('Chưa cấu hình Supabase URL / Key.', 'warning')
+        return
+      }
+      if (isLoadingOlderRef.current) return
+      isLoadingOlderRef.current = true
+      setIsLoadingOlderOrders(true)
+      try {
+        const sevenDaysStart = new Date()
+        sevenDaysStart.setHours(0, 0, 0, 0)
+        sevenDaysStart.setDate(sevenDaysStart.getDate() - 6)
+        const existingOldestMs = dbRef.current.orders.reduce((min, o) => {
+          const ts = Date.parse(o.deliveryTime)
+          return Number.isFinite(ts) && ts < min ? ts : min
+        }, sevenDaysStart.getTime())
+        const cursorIso =
+          oldestLoadedOrderIsoRef.current || new Date(Math.min(sevenDaysStart.getTime(), existingOldestMs)).toISOString()
+
+        const res = await pullOlderOrdersFromSupabase({ url, anonKey: key }, cursorIso, limit)
+        setHasMoreOlderOrdersOnCloud(res.hasMore)
+        if (res.oldestIso) {
+          oldestLoadedOrderIsoRef.current = res.oldestIso
+        }
+        if (res.orders.length > 0) {
+          const beforeCount = dbRef.current.orders.length
+          setDb((prev) => ({
+            ...prev,
+            orders: mergeAdditiveByUpdatedAt(prev.orders, res.orders).sort(
+              (a, b) => Date.parse(b.deliveryTime) - Date.parse(a.deliveryTime)
+            ),
+            handoverBatches:
+              res.batches.length > 0
+                ? mergeAdditiveByUpdatedAt(prev.handoverBatches, res.batches).sort(
+                    (a, b) => Date.parse(b.handoverTime) - Date.parse(a.handoverTime)
+                  )
+                : prev.handoverBatches,
+          }))
+          const added = Math.max(0, res.orders.length - Math.max(0, beforeCount - dbRef.current.orders.length))
+          notify(`Đã tải thêm ${added || res.orders.length} đơn cũ hơn từ Cloud!`, 'success')
+        } else {
+          setHasMoreOlderOrdersOnCloud(false)
+          notify('Đã tải hết toàn bộ lịch sử đơn cũ trên Cloud.', 'info')
+        }
+      } catch (err) {
+        notify(`Lỗi tải thêm đơn cũ: ${err instanceof Error ? err.message : String(err)}`, 'error')
+      } finally {
+        isLoadingOlderRef.current = false
+        setIsLoadingOlderOrders(false)
+      }
+    },
+    [notify]
+  )
+
+  const loadComplaintsHistoryFromCloud = useCallback(async (force = false) => {
+    const url = normalizeSupabaseUrl(settingsRef.current.supabaseUrl)
+    const key = cleanSupabaseKey(settingsRef.current.supabaseAnonKey)
+    if (!url || !key) return
+    if (loadedComplaintsHistoryRef.current && !force) return
+    try {
+      const flaggedOrders = await pullDistanceComplaintOrdersFromSupabase({ url, anonKey: key })
+      loadedComplaintsHistoryRef.current = true
+      if (flaggedOrders.length > 0) {
+        setDb((prev) => ({
+          ...prev,
+          orders: mergeAdditiveByUpdatedAt(prev.orders, flaggedOrders).sort(
+            (a, b) => Date.parse(b.deliveryTime) - Date.parse(a.deliveryTime)
+          ),
+        }))
+      }
+    } catch {
+      // ignore silent history load failure
+    }
+  }, [])
+
+  const fetchCustomerPhotosOnDemand = useCallback(
+    async (customerId: string, customerPhone?: string | null, force = false) => {
+      const url = normalizeSupabaseUrl(settingsRef.current.supabaseUrl)
+      const key = cleanSupabaseKey(settingsRef.current.supabaseAnonKey)
+      if (!url || !key || !customerId) return
+      if (loadedPhotoCustomerIdsRef.current.has(customerId) && !force) return
+      setLoadingPhotoCustomerId(customerId)
+      try {
+        const remotePhotos = await pullCustomerPhotosFromSupabase({ url, anonKey: key }, customerId, customerPhone)
+        loadedPhotoCustomerIdsRef.current.add(customerId)
+        if (remotePhotos.length > 0) {
+          setDb((prev) => ({
+            ...prev,
+            customerPhotos: mergeAdditiveByUpdatedAt(prev.customerPhotos, remotePhotos),
+          }))
+        }
+      } catch {
+        // ignore transient network failure
+      } finally {
+        setLoadingPhotoCustomerId((cur) => (cur === customerId ? null : cur))
+      }
+    },
+    []
+  )
 
   const pushToCloud = useCallback(
     async (forceAll = false) => {
@@ -1330,6 +1485,11 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const clearAllLocalData = useCallback(() => {
     setDb(createInitialDb())
     setCashCounter(createInitialCashCounter())
+    deltaCursorByUrlRef.current = {}
+    oldestLoadedOrderIsoRef.current = null
+    loadedPhotoCustomerIdsRef.current.clear()
+    loadedComplaintsHistoryRef.current = false
+    setHasMoreOlderOrdersOnCloud(true)
     notify('Đã xóa toàn bộ dữ liệu trên trình duyệt (dữ liệu trên Supabase vẫn giữ nguyên).', 'info')
   }, [notify])
 
@@ -1364,7 +1524,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return () => window.clearTimeout(timer)
   }, [pendingSyncCount, triggerSupabaseSyncWithCreds])
 
-  // Auto-Sync 2 & 3: Tự đồng bộ ngầm mỗi khi quay lại tab / có mạng trở lại / định kỳ mỗi 50 giây
+  // Auto-Sync 2 & 3: Tự đồng bộ ngầm (Delta Sync siêu nhẹ!) mỗi khi quay lại tab / có mạng trở lại / định kỳ mỗi 50 giây
   useEffect(() => {
     const maybeSilentPull = (minGapMs: number) => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
@@ -1399,8 +1559,12 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       db,
       settings,
       activeVibe,
+      liteMode,
       cashCounter,
       isSyncing,
+      isLoadingOlderOrders,
+      hasMoreOlderOrdersOnCloud,
+      loadingPhotoCustomerId,
       pendingSyncCount,
       reconciliation,
       hasEnvPreconfigured: ENV_PRESET.hasAnyEnv,
@@ -1417,6 +1581,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       toggleTheme,
       setVibe,
       cycleVibe,
+      toggleLiteMode,
       setCashCount,
       resetCashCounter,
       addCashier,
@@ -1456,6 +1621,9 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       syncTwoWay,
       pullFromCloud,
       pushToCloud,
+      loadOlderOrdersFromCloud,
+      loadComplaintsHistoryFromCloud,
+      fetchCustomerPhotosOnDemand,
       loadSampleData,
       clearAllLocalData,
     }),
@@ -1480,16 +1648,23 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       deleteZaloTemplate,
       dismissToast,
       exportIPhoneBackupJSON,
+      fetchCustomerPhotosOnDemand,
       findMatchingCustomer,
       getCustomerById,
       handoverOrders,
+      hasMoreOlderOrdersOnCloud,
       importIPhoneBackupJSON,
+      isLoadingOlderOrders,
       isSavingKv,
       isSyncing,
       kvAvailable,
       kvLoading,
       kvSavedAt,
+      liteMode,
+      loadComplaintsHistoryFromCloud,
+      loadOlderOrdersFromCloud,
       loadSampleData,
+      loadingPhotoCustomerId,
       markDistanceComplaintsResolved,
       markInterestContacted,
       markOrdersCustomerPaid,
@@ -1512,6 +1687,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       testSupabase,
       toggleGeminiKey,
       toggleInterestPriority,
+      toggleLiteMode,
       toggleOrderCustomerPaid,
       toggleOrderDistanceComplaint,
       togglePromiseCompleted,

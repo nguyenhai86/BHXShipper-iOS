@@ -96,10 +96,20 @@ struct SettingsView: View {
                         }
                     }
                     .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+
+                    Toggle(isOn: $draftSettings.liteModeEnabled) {
+                        Label("Chế độ Siêu Nhẹ (Tiết kiệm pin)", systemImage: "bolt.batteryblock.fill")
+                    }
+                    .onChange(of: draftSettings.liteModeEnabled) { _ in
+                        BHXHaptic.light()
+                        saveSettings()
+                    }
                 } header: {
                     Text("Giao diện Hyper-Aurora V8")
                 } footer: {
-                    Text(draftSettings.visualVibe.subtitle)
+                    Text(draftSettings.liteModeEnabled
+                         ? "Đang bật Siêu Nhẹ: tắt nền cực quang, blur & bóng đổ để máy cực mát và tiết kiệm pin suốt ca giao."
+                         : draftSettings.visualVibe.subtitle)
                 }
 
                 // 1. Mạng 4G & AI Đọc Hóa Đơn (bắt buộc dùng Gemini AI cho hóa đơn giấy in nhiệt)

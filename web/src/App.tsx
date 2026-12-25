@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import {
   Banknote,
+  BatteryCharging,
   CalendarClock,
   ClipboardList,
   Cloud,
@@ -120,10 +121,12 @@ const AppShell: React.FC = () => {
     db,
     settings,
     activeVibe,
+    liteMode,
     isSyncing,
     pendingSyncCount,
     toggleTheme,
     cycleVibe,
+    toggleLiteMode,
     syncTwoWay,
     notify,
   } = useShipperStore()
@@ -214,7 +217,7 @@ const AppShell: React.FC = () => {
 
   return (
     <>
-      <AuroraStage vibe={activeVibe} />
+      {!liteMode && <AuroraStage vibe={activeVibe} />}
       <div className="app-shell">
         {mobileMenuOpen && <div className="sidebar-scrim" onClick={() => setMobileMenuOpen(false)} />}
 
@@ -426,6 +429,23 @@ const AppShell: React.FC = () => {
                   <Sparkles size={14} color={vibeMeta.color} />
                 )}
                 <span className="vibe-label-text">{vibeMeta.label}</span>
+              </button>
+
+              <button
+                className={`btn btn-sm ${liteMode ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  toggleLiteMode()
+                  notify(
+                    !liteMode
+                      ? 'Đã bật Chế độ Siêu Nhẹ (tắt nền cực quang & blur để siêu mượt, tiết kiệm pin)!'
+                      : 'Đã tắt Siêu Nhẹ — khôi phục hiệu ứng Hyper-Aurora V8!',
+                    'info'
+                  )
+                }}
+                title="Bật/tắt Chế độ Siêu Nhẹ (tắt nền cực quang & blur cho laptop yếu / tiết kiệm pin)"
+              >
+                <BatteryCharging size={14} />
+                <span className="vibe-label-text">{liteMode ? 'Siêu nhẹ: Bật' : 'Siêu nhẹ'}</span>
               </button>
 
               {hasSupabase && (

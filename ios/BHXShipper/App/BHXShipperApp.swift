@@ -18,6 +18,7 @@ struct BHXShipperApp: App {
                 .environmentObject(store)
                 .environment(\.locale, Locale(identifier: "vi_VN"))
                 .environment(\.bhxVisualVibe, store.settings.visualVibe)
+                .environment(\.bhxLiteMode, store.settings.liteModeEnabled)
                 .preferredColorScheme(store.settings.visualVibe.isDark ? .dark : .light)
                 .tint(BHXTheme.accentColor(for: store.settings.visualVibe))
                 .onChange(of: scenePhase) { newPhase in

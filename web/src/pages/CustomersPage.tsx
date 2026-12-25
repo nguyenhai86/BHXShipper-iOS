@@ -1,9 +1,11 @@
-import React, { useDeferredValue, useMemo, useState } from 'react'
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import {
   Barcode,
   CalendarClock,
   CheckCircle2,
   Edit3,
+  Image as ImageIcon,
+  Loader2,
   MapPin,
   MessageCircle,
   Phone,
@@ -72,6 +74,9 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
 }) => {
   const {
     db,
+    settings,
+    loadingPhotoCustomerId,
+    fetchCustomerPhotosOnDemand,
     getCustomerById,
     deleteCustomer,
     upsertPromise,
@@ -79,6 +84,16 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
     upsertInterest,
     notify,
   } = useShipperStore()
+
+  const hasSupabase = Boolean(settings.supabaseUrl.trim() && settings.supabaseAnonKey.trim())
+  const [explicitlyOpenedIds, setExplicitlyOpenedIds] = useState<Set<string>>(new Set())
+
+  useEffect(() => {
+    if (!selectedCustomerId) return
+    const target = getCustomerById(selectedCustomerId)
+    if (!target) return
+    void fetchCustomerPhotosOnDemand(target.id, target.phone)
+  }, [fetchCustomerPhotosOnDemand, getCustomerById, selectedCustomerId])
 
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
@@ -269,7 +284,16 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                 return (
                   <button
                     key={c.id}
-                    onClick={() => onSelectCustomerId(c.id)}
+                    onClick={() => {
+                      setExplicitlyOpenedIds((prev) => {
+                        if (prev.has(c.id)) return prev
+                        const next = new Set(prev)
+                        next.add(c.id)
+                        return next
+                      })
+                      onSelectCustomerId(c.id)
+                      void fetchCustomerPhotosOnDemand(c.id, c.phone)
+                    }}
                     className="interactive-row"
                     style={{
                       textAlign: 'left',
@@ -476,32 +500,69 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
               </div>
             )}
 
-            {activePhotos.length > 0 && (
-              <div>
-                <div className="field-label" style={{ marginBottom: 8 }}>
-                  Ảnh nhà khách đồng bộ từ iPhone ({activePhotos.length})
-                </div>
-                <div className="row-stack">
-                  {activePhotos.map((p) => (
-                    <a key={p.id} href={p.cloudUrl || '#'} target="_blank" rel="noopener noreferrer">
-                      <img
-                        src={p.cloudUrl || ''}
-                        alt="Ảnh nhà khách"
-                        loading="lazy"
-                        decoding="async"
-                        style={{
-                          width: 112,
-                          height: 84,
-                          objectFit: 'cover',
-                          borderRadius: 10,
-                          border: '1px solid var(--border)',
-                        }}
-                      />
-                    </a>
-                  ))}
-                </div>
-              </div>
-            )}
+            {/* Ảnh nhà khách: CHỈ tải từ Cloud khi người dùng bấm chọn đúng khách hàng đó! */}
+            {(() => {
+              const isCustomerOpened =
+                selectedCustomerId === activeCustomer.id || explicitlyOpenedIds.has(activeCustomer.id)
+              const isLoadingPhotos = loadingPhotoCustomerId === activeCustomer.id
+              if (isLoadingPhotos) {
+                return (
+                  <div className="row-stack field-hint" style={{ gap: 8 }}>
+                    <Loader2 size={14} className="spin" /> Đang tải ảnh nhà khách từ Cloud...
+                  </div>
+                )
+              }
+              if (isCustomerOpened && activePhotos.length > 0) {
+                return (
+                  <div>
+                    <div className="field-label" style={{ marginBottom: 8 }}>
+                      Ảnh nhà khách đồng bộ từ iPhone ({activePhotos.length})
+                    </div>
+                    <div className="row-stack">
+                      {activePhotos.map((p) => (
+                        <a key={p.id} href={p.cloudUrl || '#'} target="_blank" rel="noopener noreferrer">
+                          <img
+                            src={p.cloudUrl || ''}
+                            alt="Ảnh nhà khách"
+                            loading="lazy"
+                            decoding="async"
+                            style={{
+                              width: 112,
+                              height: 84,
+                              objectFit: 'cover',
+                              borderRadius: 10,
+                              border: '1px solid var(--border)',
+                            }}
+                          />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )
+              }
+              if (!isCustomerOpened && hasSupabase) {
+                return (
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setExplicitlyOpenedIds((prev) => {
+                          const next = new Set(prev)
+                          next.add(activeCustomer.id)
+                          return next
+                        })
+                        onSelectCustomerId(activeCustomer.id)
+                        void fetchCustomerPhotosOnDemand(activeCustomer.id, activeCustomer.phone)
+                      }}
+                    >
+                      <ImageIcon size={13} /> Tải ảnh nhà khách này
+                    </button>
+                  </div>
+                )
+              }
+              return null
+            })()}
 
             {/* Sub-tabs */}
             <div className="row-stack">

@@ -44,6 +44,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
     db,
     settings,
     activeVibe,
+    liteMode,
     isSyncing,
     pendingSyncCount,
     hasEnvPreconfigured,
@@ -56,6 +57,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
     updateSettings,
     toggleTheme,
     setVibe,
+    toggleLiteMode,
     testSupabase,
     syncTwoWay,
     pullFromCloud,
@@ -327,6 +329,33 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
               </button>
             )
           })}
+        </div>
+
+        <div
+          className="row-stack"
+          style={{
+            justifyContent: 'space-between',
+            padding: '12px 14px',
+            borderRadius: 12,
+            border: `1px solid ${liteMode ? 'var(--brand-border)' : 'var(--border)'}`,
+            background: liteMode ? 'var(--brand-soft)' : 'var(--bg)',
+          }}
+        >
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 13.5 }}>
+              Chế độ Siêu Nhẹ / Tiết kiệm pin {liteMode ? '(Đang bật)' : ''}
+            </div>
+            <div className="field-hint">
+              Tắt hoàn toàn nền Canvas cực quang, hiệu ứng kính mờ &amp; chuyển động để laptop chạy mát và đạt tốc độ tối đa.
+            </div>
+          </div>
+          <button
+            type="button"
+            className={`btn btn-sm ${liteMode ? 'btn-primary' : ''}`}
+            onClick={toggleLiteMode}
+          >
+            {liteMode ? 'Đang bật — Tắt đi' : 'Bật Siêu Nhẹ'}
+          </button>
         </div>
       </div>
 

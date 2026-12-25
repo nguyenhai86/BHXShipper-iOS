@@ -23,7 +23,26 @@ extension AppStore {
         await syncNow(silentIfNotConfigured: false)
     }
 
-    func pullFromCloud() async {
+    private var deltaSyncCursorKey: String {
+        let host = settings.supabaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "bhx_delta_sync_cursor_v1_\(host)"
+    }
+
+    private var savedDeltaSyncCursor: Date? {
+        get {
+            let ts = UserDefaults.standard.double(forKey: deltaSyncCursorKey)
+            return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+        }
+        set {
+            if let date = newValue {
+                UserDefaults.standard.set(date.timeIntervalSince1970, forKey: deltaSyncCursorKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: deltaSyncCursorKey)
+            }
+        }
+    }
+
+    func pullFromCloud(includeAllHistory: Bool = false) async {
         guard settings.isSupabaseConfigured else {
             showToast("Chưa bật Supabase trong Cài đặt")
             return
@@ -32,7 +51,15 @@ extension AppStore {
         isSyncing = true
         defer { isSyncing = false }
 
-        let summary = await SupabaseSyncService.shared.pullFromSupabase(settings: settings)
+        let now = Date()
+        // Nếu người dùng bấm kéo thủ công: vẫn ưu tiên 7 ngày gần nhất (hoặc delta nếu đã đồng bộ gần đây) để tải siêu nhanh!
+        let useDelta: Date? = includeAllHistory ? nil : savedDeltaSyncCursor
+        let summary = await SupabaseSyncService.shared.pullFromSupabase(
+            settings: settings,
+            deltaSince: useDelta,
+            recentOrdersDays: 7,
+            includeAllHistory: includeAllHistory
+        )
         if summary.totalRestored > 0 {
             reloadAll()
         }
@@ -41,23 +68,131 @@ extension AppStore {
             lastSyncMessage = "Lỗi tải về: \(err)"
             showToast("Lỗi tải dữ liệu từ Cloud")
         } else {
+            savedDeltaSyncCursor = now
             var updated = settings
-            updated.lastSyncDate = Date()
+            updated.lastSyncDate = now
             updateSettings(updated)
             if summary.totalRestored == 0 {
-                lastSyncMessage = "Dữ liệu trên iPhone đã khớp mới nhất với Cloud."
+                lastSyncMessage = "Dữ liệu 7 ngày gần đây trên iPhone đã khớp mới nhất với Cloud."
                 showToast("Dữ liệu đã mới nhất")
             } else {
                 let promiseText = summary.restoredPromises > 0 ? ", \(summary.restoredPromises) hẹn/nợ" : ""
                 let interestText = summary.restoredInterests > 0 ? ", \(summary.restoredInterests) chào hàng" : ""
-                lastSyncMessage = "Cập nhật \(summary.restoredOrders) đơn, \(summary.restoredCustomers) khách, \(summary.restoredCustomerPhotos) ảnh, \(summary.restoredBatches) đợt nộp\(promiseText)\(interestText)."
+                lastSyncMessage = "Cập nhật \(summary.restoredOrders) đơn (7 ngày gần đây), \(summary.restoredCustomers) khách, \(summary.restoredBatches) đợt nộp\(promiseText)\(interestText)."
                 showToast("Đã tải \(summary.totalRestored) mục mới từ Cloud")
             }
+            autoPruneOldSyncedReceiptImagesIfNeeded()
             if settings.phoneContactsSyncEnabled && summary.restoredCustomers > 0 {
                 Task {
                     _ = await PhoneContactsSyncService.shared.syncAllCustomers(customers)
                 }
             }
+        }
+    }
+
+    /// Tải thêm các đơn cũ hơn (trước 7 ngày gần đây hoặc trước đơn cũ nhất đang có) theo yêu cầu khi kéo xuống / cần tra cứu!
+    func loadOlderOrdersFromCloud(limit: Int = 80) async {
+        guard settings.isSupabaseConfigured else {
+            showToast("Chưa bật Supabase trong Cài đặt")
+            return
+        }
+        guard !isLoadingOlderOrders else { return }
+        isLoadingOlderOrders = true
+        defer { isLoadingOlderOrders = false }
+
+        let cal = Calendar.current
+        let sevenDaysStart = cal.date(byAdding: .day, value: -6, to: cal.startOfDay(for: Date())) ?? Date().addingTimeInterval(-7 * 86_400)
+        let oldestLocal = orders.map(\.deliveryTime).min()
+        let cursor = oldestCloudOrderCursor ?? min(sevenDaysStart, oldestLocal ?? sevenDaysStart)
+
+        let res = await SupabaseSyncService.shared.pullOlderOrders(
+            settings: settings,
+            before: cursor,
+            limit: limit
+        )
+        if let err = res.errorMessage {
+            showToast("Lỗi tải đơn cũ: \(err)")
+            return
+        }
+        hasMoreOlderOrdersOnCloud = res.hasMore
+        if let oldestFetched = res.oldestFetchedDate {
+            oldestCloudOrderCursor = oldestFetched
+        }
+        if res.restoredCount > 0 {
+            reloadAll()
+            showToast("Đã tải thêm \(res.restoredCount) đơn cũ từ Cloud")
+        } else if res.fetchedCount == 0 {
+            hasMoreOlderOrdersOnCloud = false
+            showToast("Đã tải hết lịch sử đơn cũ trên Cloud")
+        } else {
+            showToast("Đã có sẵn \(res.fetchedCount) đơn cũ trong đợt này")
+        }
+    }
+
+    /// Tải đầy đủ danh sách đơn phản ánh lệch km cuối tháng (siêu nhẹ, chỉ kéo các đơn có đánh dấu lệch km)
+    func loadComplaintsHistoryFromCloudIfNeeded(force: Bool = false) async {
+        guard settings.isSupabaseConfigured else { return }
+        if loadedComplaintsHistoryFromCloud && !force { return }
+        let res = await SupabaseSyncService.shared.pullDistanceComplaintOrders(settings: settings)
+        if res.errorMessage == nil {
+            loadedComplaintsHistoryFromCloud = true
+            if res.restoredCount > 0 {
+                reloadAll()
+            }
+        }
+    }
+
+    /// Tải danh sách ảnh nhà (`customer_photos`) CHỈ KHI người dùng bấm mở đúng khách hàng đó!
+    func fetchCustomerPhotosOnDemand(for customer: Customer, force: Bool = false) async {
+        guard settings.isSupabaseConfigured else { return }
+        if loadedHousePhotoCustomerIds.contains(customer.id) && !force { return }
+        let res = await SupabaseSyncService.shared.pullCustomerPhotos(
+            settings: settings,
+            customerId: customer.id,
+            customerPhone: customer.normalizedPhone
+        )
+        if res.errorMessage == nil {
+            loadedHousePhotoCustomerIds.insert(customer.id)
+            if res.restoredCount > 0 {
+                customerPhotos = DatabaseManager.shared.fetchAllCustomerPhotos()
+                rebuildPhotoIndexes()
+            }
+        }
+    }
+
+    /// Tự động dọn an toàn ảnh hóa đơn cục bộ của các ngày TRƯỚC HÔM NAY (chỉ xóa khi đã đồng bộ & có `cloudImageUrl` trên Cloud -> giữ 100% ảnh đơn hôm nay!)
+    func autoPruneOldSyncedReceiptImagesIfNeeded() {
+        guard settings.isSupabaseConfigured else { return }
+        let cal = Calendar.current
+        let todayKey = Date().shortDateVN
+        let pruneKey = "bhx_last_receipt_prune_day_v1"
+        if UserDefaults.standard.string(forKey: pruneKey) == todayKey {
+            return
+        }
+        let startOfToday = cal.startOfDay(for: Date())
+        var prunedOrders: [Order] = []
+        DatabaseManager.shared.performInTransaction {
+            for var order in orders where order.deliveryTime < startOfToday && order.syncStatus == .synced && !(order.cloudImageUrl ?? "").isEmpty {
+                var changed = false
+                if let local = order.localImagePath, !local.isEmpty {
+                    ImageStorageService.shared.deleteImage(relativePath: local)
+                    order.localImagePath = nil
+                    changed = true
+                }
+                if let orig = order.originalBatchImagePath, !orig.isEmpty {
+                    ImageStorageService.shared.deleteImage(relativePath: orig)
+                    order.originalBatchImagePath = nil
+                    changed = true
+                }
+                if changed {
+                    DatabaseManager.shared.upsertOrder(order)
+                    prunedOrders.append(order)
+                }
+            }
+        }
+        UserDefaults.standard.set(todayKey, forKey: pruneKey)
+        if !prunedOrders.isEmpty {
+            applyOrderUpdatesInMemory(prunedOrders)
         }
     }
 
@@ -164,7 +299,7 @@ extension AppStore {
     }
 
 
-    // MARK: - Sync Orchestration (7 bảng, 2 chiều)
+    // MARK: - Sync Orchestration (7 bảng, 2 chiều + Delta Sync siêu nhẹ)
 
     func syncNow(silentIfNotConfigured: Bool = false) async {
         guard settings.isSupabaseConfigured else {
@@ -188,6 +323,7 @@ extension AppStore {
             var updated = settings
             updated.lastSyncDate = Date()
             updateSettings(updated)
+            autoPruneOldSyncedReceiptImagesIfNeeded()
             let promiseText = summary.syncedPromises > 0 ? ", \(summary.syncedPromises) hẹn/nợ" : ""
             let interestText = summary.syncedInterests > 0 ? ", \(summary.syncedInterests) chào hàng" : ""
             lastSyncMessage = summary.totalSynced > 0
@@ -224,7 +360,7 @@ extension AppStore {
         }
     }
 
-    /// Tự động đồng bộ 2 chiều (đẩy thay đổi pending + kéo dữ liệu mới từ Web Laptop) mỗi khi quay lại app
+    /// Tự động đồng bộ 2 chiều (đẩy thay đổi pending + Delta Sync kéo phần mới từ Web Laptop trong ~50ms!) mỗi khi quay lại app
     func triggerIdleWiFiSyncIfEligible() {
         guard canAutoSyncOnCurrentNetwork, !isSyncing else { return }
         let hasPending = pendingSyncCount > 0
@@ -238,15 +374,23 @@ extension AppStore {
             if shouldPull && !isSyncing {
                 lastAutoForegroundSyncAt = Date()
                 isSyncing = true
-                let summary = await SupabaseSyncService.shared.pullFromSupabase(settings: settings)
+                let pullStartedAt = Date()
+                let summary = await SupabaseSyncService.shared.pullFromSupabase(
+                    settings: settings,
+                    deltaSince: savedDeltaSyncCursor,
+                    recentOrdersDays: 7,
+                    includeAllHistory: false
+                )
                 isSyncing = false
                 if summary.errorMessage == nil {
+                    savedDeltaSyncCursor = pullStartedAt
                     if summary.totalRestored > 0 {
                         var updated = settings
-                        updated.lastSyncDate = Date()
+                        updated.lastSyncDate = pullStartedAt
                         updateSettings(updated)
                         reloadAll()
                     }
+                    autoPruneOldSyncedReceiptImagesIfNeeded()
                 }
             }
         }

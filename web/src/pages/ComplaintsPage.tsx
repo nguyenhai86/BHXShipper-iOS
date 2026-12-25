@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   CheckCircle2,
   ClipboardCopy,
@@ -57,8 +57,13 @@ export const ComplaintsPage: React.FC<ComplaintsPageProps> = ({ onOpenOrder }) =
     resolveOrderCustomerName,
     toggleOrderDistanceComplaint,
     markDistanceComplaintsResolved,
+    loadComplaintsHistoryFromCloud,
     notify,
   } = useShipperStore()
+
+  useEffect(() => {
+    void loadComplaintsHistoryFromCloud()
+  }, [loadComplaintsHistoryFromCloud])
 
   const currentMonthKey = useMemo(() => {
     const now = new Date()

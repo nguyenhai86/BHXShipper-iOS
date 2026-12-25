@@ -172,8 +172,9 @@ struct AppSettings: Codable, Equatable {
     var openingChangeFund: Int = 0
     var zaloTemplates: [ZaloQuickTemplate] = ZaloQuickTemplate.defaults
 
-    // V8.0: Giao diện Hyper-Aurora (Cyber Ảo Ma / Hyper Neon / Pha Lê Sáng)
+    // V8.0: Giao diện Hyper-Aurora (Cyber Ảo Ma / Hyper Neon / Pha Lê Sáng) & Chế độ Siêu Nhẹ tiết kiệm pin
     var visualVibe: VisualVibeOption = .cyber
+    var liteModeEnabled: Bool = false
 
     // V8.1: Tọa độ siêu thị BHX để tự động đo quãng đường thực tế bằng Apple MapKit (phản ánh lệch km)
     var storeName: String = ""
@@ -224,6 +225,7 @@ struct AppSettings: Codable, Equatable {
             zaloTemplates = ZaloQuickTemplate.defaults
         }
         visualVibe = (try? c.decodeIfPresent(VisualVibeOption.self, forKey: .visualVibe)) ?? .cyber
+        liteModeEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .liteModeEnabled)) ?? false
         storeName = (try? c.decodeIfPresent(String.self, forKey: .storeName)) ?? ""
         storeLatitude = try? c.decodeIfPresent(Double.self, forKey: .storeLatitude)
         storeLongitude = try? c.decodeIfPresent(Double.self, forKey: .storeLongitude)

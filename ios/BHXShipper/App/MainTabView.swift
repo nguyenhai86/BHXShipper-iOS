@@ -13,7 +13,7 @@ struct MainTabView: View {
     }
 
     private var pendingHandoverCount: Int {
-        store.orders.filter { $0.needsCashHandover }.count
+        store.allPendingHandoverOrders.count
     }
 
     private var openSalesAttentionCount: Int {
@@ -66,38 +66,48 @@ struct MainTabView: View {
             )
             .ignoresSafeArea(.keyboard)
 
-            // Global Toast Banner Hyper-Aurora V8
-            if let toast = store.toastMessage {
-                let accent = BHXTheme.accentColor(for: store.settings.visualVibe)
-                VStack {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundColor(BHXTheme.neonEmerald)
-                        Text(toast)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.white)
-                            .lineLimit(2)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color(red: 0.04, green: 0.08, blue: 0.16).opacity(0.92))
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(accent.opacity(0.65), lineWidth: 1.0)
-                    )
-                    .clipShape(Capsule())
-                    .shadow(color: accent.opacity(0.32), radius: 12, y: 4)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 10)
-                    Spacer()
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .animation(.spring(response: 0.28, dampingFraction: 0.8), value: store.toastMessage)
-            }
+            // Global Toast Banner tách biệt khỏi AppStore -> 0 redraw 5 tab chính!
+            BHXToastOverlayView()
         }
         .sheet(isPresented: $showCaptureSheet) {
             CaptureOrderView()
+        }
+    }
+}
+
+private struct BHXToastOverlayView: View {
+    @ObservedObject private var toastCenter = BHXToastCenter.shared
+    @Environment(\.bhxVisualVibe) private var vibe
+
+    var body: some View {
+        if let toast = toastCenter.message {
+            let accent = BHXTheme.accentColor(for: vibe)
+            VStack {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(BHXTheme.neonEmerald)
+                    Text(toast)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color(red: 0.04, green: 0.08, blue: 0.16).opacity(0.92))
+                .overlay(
+                    Capsule()
+                        .strokeBorder(accent.opacity(0.65), lineWidth: 1.0)
+                )
+                .clipShape(Capsule())
+                .shadow(color: accent.opacity(0.32), radius: 12, y: 4)
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+                Spacer()
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .animation(.spring(response: 0.28, dampingFraction: 0.8), value: toastCenter.message)
+            .allowsHitTesting(false)
         }
     }
 }

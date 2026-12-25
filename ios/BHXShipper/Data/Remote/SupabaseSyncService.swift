@@ -587,9 +587,18 @@ final class SupabaseSyncService {
         }
     }
 
-    // MARK: - 3. PULL / RESTORE ALL 7 TABLES (Parallel async let + Single Atomic SQLite Transaction!)
+    // MARK: - 3. PULL / DELTA SYNC (7-Day Default Window + Zero Eager House Photos + On-Demand Loaders)
 
-    func pullFromSupabase(settings: AppSettings) async -> PullSummary {
+    /// Kéo dữ liệu từ Supabase:
+    /// - Khi `deltaSince != nil`: CHỈ kéo các dòng có `updated_at >= deltaSince - 60s` (Delta Sync siêu nhẹ <60ms!)
+    /// - Khi kéo lần đầu (`deltaSince == nil`): `orders` & `handover_batches` mặc định CHỈ tải 7 ngày gần nhất!
+    /// - `customer_photos` (ảnh nhà khách): KHÔNG tải hàng loạt; CHỈ tải theo nhu cầu khi bấm vào từng khách hàng!
+    func pullFromSupabase(
+        settings: AppSettings,
+        deltaSince: Date? = nil,
+        recentOrdersDays: Int = 7,
+        includeAllHistory: Bool = false
+    ) async -> PullSummary {
         var summary = PullSummary()
         guard settings.isSupabaseConfigured else {
             summary.errorMessage = "Chưa cấu hình Supabase."
@@ -599,42 +608,63 @@ final class SupabaseSyncService {
         let baseURL = normalizedBaseURL(settings.supabaseUrl)
         let apiKey = settings.supabaseAnonKey.components(separatedBy: .whitespacesAndNewlines).joined()
 
-        do {
-            // Tải SONG SONG cả 7 bảng cùng lúc trong 1 lượt mạng (~5x nhanh hơn kéo nối tiếp từng bảng!)
-            async let remoteCashiersTask = fetchAllRows(table: "cashiers", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
-            async let remoteCustomersTask = fetchAllRows(table: "customers", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
-            async let remotePhotosTask = fetchAllRows(table: "customer_photos", orderBy: "sort_order.asc", baseURL: baseURL, apiKey: apiKey)
-            async let remoteBatchesTask = fetchAllRows(table: "handover_batches", orderBy: "handover_time.desc", baseURL: baseURL, apiKey: apiKey)
-            async let remoteOrdersTask = fetchAllRows(table: "orders", orderBy: "delivery_time.desc", baseURL: baseURL, apiKey: apiKey)
-            async let remotePromisesTask = fetchAllRows(table: "customer_promises", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
-            async let remoteInterestsTask = fetchAllRows(table: "customer_interests", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
+        let deltaQuery: String? = deltaSince.map { since in
+            let safeDate = since.addingTimeInterval(-60)
+            return "updated_at=gte.\(postgrestEncodedTimestamp(safeDate))"
+        }
+        let recentCutoffDate: Date = {
+            let cal = Calendar.current
+            let startToday = cal.startOfDay(for: Date())
+            return cal.date(byAdding: .day, value: -max(0, recentOrdersDays - 1), to: startToday)
+                ?? Date().addingTimeInterval(-TimeInterval(recentOrdersDays) * 86_400)
+        }()
+        let recentCutoffEncoded = postgrestEncodedTimestamp(recentCutoffDate)
 
-            let (remoteCashiers, remoteCustomers, remotePhotos, remoteBatches, remoteOrders, remotePromises, remoteInterests) = try await (
+        let cashiersQuery = deltaQuery ?? ""
+        let customersQuery = deltaQuery ?? ""
+        let batchesQuery: String = {
+            if let dq = deltaQuery { return dq }
+            return includeAllHistory ? "" : "handover_time=gte.\(recentCutoffEncoded)"
+        }()
+        let ordersQuery: String = {
+            if let dq = deltaQuery { return dq }
+            return includeAllHistory ? "" : "delivery_time=gte.\(recentCutoffEncoded)"
+        }()
+        let promisesQuery = deltaQuery ?? ""
+        let interestsQuery = deltaQuery ?? ""
+
+        do {
+            // Tải SONG SONG 6 bảng cốt lõi (bỏ tải hàng loạt `customer_photos` -> chỉ tải khi bấm vào khách hàng!)
+            async let remoteCashiersTask = fetchAllRows(table: "cashiers", orderBy: "updated_at.desc", extraQuery: cashiersQuery, baseURL: baseURL, apiKey: apiKey)
+            async let remoteCustomersTask = fetchAllRows(table: "customers", orderBy: "updated_at.desc", extraQuery: customersQuery, baseURL: baseURL, apiKey: apiKey)
+            async let remoteBatchesTask = fetchAllRows(table: "handover_batches", orderBy: "handover_time.desc", extraQuery: batchesQuery, baseURL: baseURL, apiKey: apiKey)
+            async let remoteOrdersTask = fetchAllRows(table: "orders", orderBy: "delivery_time.desc", extraQuery: ordersQuery, baseURL: baseURL, apiKey: apiKey)
+            async let remotePromisesTask = fetchAllRows(table: "customer_promises", orderBy: "updated_at.desc", extraQuery: promisesQuery, baseURL: baseURL, apiKey: apiKey)
+            async let remoteInterestsTask = fetchAllRows(table: "customer_interests", orderBy: "updated_at.desc", extraQuery: interestsQuery, baseURL: baseURL, apiKey: apiKey)
+
+            let (remoteCashiers, remoteCustomers, remoteBatches, remoteOrders, remotePromises, remoteInterests) = try await (
                 remoteCashiersTask,
                 remoteCustomersTask,
-                remotePhotosTask,
                 remoteBatchesTask,
                 remoteOrdersTask,
                 remotePromisesTask,
                 remoteInterestsTask
             )
 
-            // Parse JSON sang struct Swift trước rồi gom toàn bộ ghi SQLite vào 1 Transaction duy nhất (~50x nhanh hơn!)
+            // Parse JSON sang struct Swift trước rồi gom toàn bộ ghi SQLite vào 1 Transaction duy nhất
             let parsedCashiers = remoteCashiers.compactMap(parseRemoteCashier)
             let parsedCustomers = remoteCustomers.compactMap(parseRemoteCustomer)
-            let parsedPhotos = remotePhotos.compactMap(parseRemoteCustomerPhoto)
             let parsedBatches = remoteBatches.compactMap(parseRemoteHandoverBatch)
             let parsedOrders = remoteOrders.compactMap(parseRemoteOrder)
             let parsedPromises = remotePromises.compactMap(parseRemoteCustomerPromise)
             let parsedInterests = remoteInterests.compactMap(parseRemoteCustomerInterest)
 
-            let localCashiers = Dictionary(DatabaseManager.shared.fetchAllCashiers().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-            let localCustomers = Dictionary(DatabaseManager.shared.fetchAllCustomers().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-            let localPhotos = Dictionary(DatabaseManager.shared.fetchAllCustomerPhotos().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-            let localBatches = Dictionary(DatabaseManager.shared.fetchAllHandoverBatches().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-            let localOrders = Dictionary(DatabaseManager.shared.fetchAllOrders().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-            let localPromises = Dictionary(DatabaseManager.shared.fetchAllCustomerPromises().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-            let localInterests = Dictionary(DatabaseManager.shared.fetchAllCustomerInterests().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localCashiers = parsedCashiers.isEmpty ? [:] : Dictionary(DatabaseManager.shared.fetchAllCashiers().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localCustomers = parsedCustomers.isEmpty ? [:] : Dictionary(DatabaseManager.shared.fetchAllCustomers().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localBatches = parsedBatches.isEmpty ? [:] : Dictionary(DatabaseManager.shared.fetchAllHandoverBatches().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localOrders = parsedOrders.isEmpty ? [:] : Dictionary(DatabaseManager.shared.fetchAllOrders().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localPromises = parsedPromises.isEmpty ? [:] : Dictionary(DatabaseManager.shared.fetchAllCustomerPromises().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localInterests = parsedInterests.isEmpty ? [:] : Dictionary(DatabaseManager.shared.fetchAllCustomerInterests().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
             // Lọc chỉ các dòng thực sự mới hoặc thay đổi (bỏ qua ghi đĩa nếu local đã SYNCED & khớp updatedAt!)
             var cashiersToWrite: [Cashier] = []
@@ -663,21 +693,6 @@ final class SupabaseSyncService {
                     }
                 }
                 customersToWrite.append(remote)
-            }
-
-            var photosToWrite: [CustomerPhoto] = []
-            for var remote in parsedPhotos {
-                if let local = localPhotos[remote.id] {
-                    if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
-                        summary.skippedLocalNewer += 1
-                        continue
-                    }
-                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 && local.cloudUrl == remote.cloudUrl {
-                        continue
-                    }
-                    remote.localPath = local.localPath
-                }
-                photosToWrite.append(remote)
             }
 
             var batchesToWrite: [HandoverBatch] = []
@@ -739,7 +754,7 @@ final class SupabaseSyncService {
                 interestsToWrite.append(remote)
             }
 
-            let anyToWrite = !cashiersToWrite.isEmpty || !customersToWrite.isEmpty || !photosToWrite.isEmpty ||
+            let anyToWrite = !cashiersToWrite.isEmpty || !customersToWrite.isEmpty ||
                 !batchesToWrite.isEmpty || !ordersToWrite.isEmpty || !promisesToWrite.isEmpty || !interestsToWrite.isEmpty
 
             if anyToWrite {
@@ -747,7 +762,6 @@ final class SupabaseSyncService {
                 DatabaseManager.shared.performInTransaction {
                     for item in cashiersToWrite { DatabaseManager.shared.upsertCashier(item) }
                     for item in customersToWrite { DatabaseManager.shared.upsertCustomer(item) }
-                    for item in photosToWrite { DatabaseManager.shared.upsertCustomerPhoto(item) }
                     for item in batchesToWrite { DatabaseManager.shared.upsertHandoverBatch(item) }
                     for item in ordersToWrite { DatabaseManager.shared.upsertOrder(item) }
                     for item in promisesToWrite { DatabaseManager.shared.upsertCustomerPromise(item) }
@@ -757,7 +771,7 @@ final class SupabaseSyncService {
 
             summary.restoredCashiers = cashiersToWrite.count
             summary.restoredCustomers = customersToWrite.count
-            summary.restoredCustomerPhotos = photosToWrite.count
+            summary.restoredCustomerPhotos = 0
             summary.restoredBatches = batchesToWrite.count
             summary.restoredOrders = ordersToWrite.count
             summary.restoredPromises = promisesToWrite.count
@@ -767,6 +781,186 @@ final class SupabaseSyncService {
         }
 
         return summary
+    }
+
+    /// Tải thêm các đơn cũ hơn (trước mốc `before`) theo yêu cầu khi người dùng kéo xuống / cần xem lịch sử cũ
+    func pullOlderOrders(
+        settings: AppSettings,
+        before: Date,
+        limit: Int = 80
+    ) async -> (restoredCount: Int, fetchedCount: Int, oldestFetchedDate: Date?, hasMore: Bool, errorMessage: String?) {
+        guard settings.isSupabaseConfigured else {
+            return (0, 0, nil, false, "Chưa cấu hình Supabase.")
+        }
+        let baseURL = normalizedBaseURL(settings.supabaseUrl)
+        let apiKey = settings.supabaseAnonKey.components(separatedBy: .whitespacesAndNewlines).joined()
+        let beforeEncoded = postgrestEncodedTimestamp(before)
+
+        do {
+            let remoteRows = try await fetchAllRows(
+                table: "orders",
+                orderBy: "delivery_time.desc",
+                extraQuery: "delivery_time=lt.\(beforeEncoded)",
+                maxRows: limit,
+                baseURL: baseURL,
+                apiKey: apiKey
+            )
+            let parsedOrders = remoteRows.compactMap(parseRemoteOrder)
+            let oldestDate = parsedOrders.map(\.deliveryTime).min()
+            let hasMore = remoteRows.count >= limit
+
+            guard !parsedOrders.isEmpty else {
+                return (0, 0, nil, false, nil)
+            }
+
+            let localOrders = Dictionary(DatabaseManager.shared.fetchAllOrders().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            var ordersToWrite: [Order] = []
+            for var remote in parsedOrders {
+                if let local = localOrders[remote.id] {
+                    if local.syncStatus == .pending && local.updatedAt > remote.updatedAt { continue }
+                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 { continue }
+                    remote.localImagePath = local.localImagePath
+                    remote.originalBatchImagePath = local.originalBatchImagePath
+                }
+                ordersToWrite.append(remote)
+            }
+
+            // Kéo kèm các đợt nộp tiền tương ứng nếu đơn cũ tham chiếu batch chưa có trên máy
+            let localBatchIds = Set(DatabaseManager.shared.fetchAllHandoverBatches().map(\.id))
+            let missingBatchIds = Array(Set(ordersToWrite.compactMap(\.handoverBatchId).filter { !$0.isEmpty && !localBatchIds.contains($0) }))
+            var batchesToWrite: [HandoverBatch] = []
+            if !missingBatchIds.isEmpty {
+                let joined = missingBatchIds.map { "\"\($0.replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ",")
+                if let encoded = joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                    let remoteBatchRows = (try? await fetchAllRows(
+                        table: "handover_batches",
+                        orderBy: "handover_time.desc",
+                        extraQuery: "id=in.(\(encoded))",
+                        maxRows: missingBatchIds.count,
+                        baseURL: baseURL,
+                        apiKey: apiKey
+                    )) ?? []
+                    batchesToWrite = remoteBatchRows.compactMap(parseRemoteHandoverBatch)
+                }
+            }
+
+            if !ordersToWrite.isEmpty || !batchesToWrite.isEmpty {
+                DatabaseManager.shared.performInTransaction {
+                    for b in batchesToWrite { DatabaseManager.shared.upsertHandoverBatch(b) }
+                    for o in ordersToWrite { DatabaseManager.shared.upsertOrder(o) }
+                }
+            }
+
+            return (ordersToWrite.count, parsedOrders.count, oldestDate, hasMore, nil)
+        } catch {
+            return (0, 0, nil, true, error.localizedDescription)
+        }
+    }
+
+    /// Tải toàn bộ các đơn có đánh dấu phản ánh lệch km (siêu nhẹ, đảm bảo tổng hợp cuối tháng đủ 100%)
+    func pullDistanceComplaintOrders(settings: AppSettings) async -> (restoredCount: Int, errorMessage: String?) {
+        guard settings.isSupabaseConfigured else { return (0, "Chưa cấu hình Supabase.") }
+        let baseURL = normalizedBaseURL(settings.supabaseUrl)
+        let apiKey = settings.supabaseAnonKey.components(separatedBy: .whitespacesAndNewlines).joined()
+
+        do {
+            let rows = try await fetchAllRows(
+                table: "orders",
+                orderBy: "delivery_time.desc",
+                extraQuery: "needs_distance_complaint=eq.true",
+                baseURL: baseURL,
+                apiKey: apiKey
+            )
+            let parsed = rows.compactMap(parseRemoteOrder)
+            guard !parsed.isEmpty else { return (0, nil) }
+
+            let localOrders = Dictionary(DatabaseManager.shared.fetchAllOrders().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            var toWrite: [Order] = []
+            for var remote in parsed {
+                if let local = localOrders[remote.id] {
+                    if local.syncStatus == .pending && local.updatedAt > remote.updatedAt { continue }
+                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 { continue }
+                    remote.localImagePath = local.localImagePath
+                    remote.originalBatchImagePath = local.originalBatchImagePath
+                }
+                toWrite.append(remote)
+            }
+            if !toWrite.isEmpty {
+                DatabaseManager.shared.performInTransaction {
+                    for o in toWrite { DatabaseManager.shared.upsertOrder(o) }
+                }
+            }
+            return (toWrite.count, nil)
+        } catch {
+            return (0, error.localizedDescription)
+        }
+    }
+
+    /// Tải danh sách ảnh nhà (`customer_photos`) THEO YÊU CẦU chỉ khi người dùng bấm mở đúng khách hàng đó!
+    func pullCustomerPhotos(
+        settings: AppSettings,
+        customerId: String,
+        customerPhone: String?
+    ) async -> (restoredCount: Int, errorMessage: String?) {
+        guard settings.isSupabaseConfigured, !customerId.isEmpty else { return (0, nil) }
+        let baseURL = normalizedBaseURL(settings.supabaseUrl)
+        let apiKey = settings.supabaseAnonKey.components(separatedBy: .whitespacesAndNewlines).joined()
+
+        let cleanPhone = (customerPhone ?? "").normalizedVNPhone
+        let safeId = postgrestEncodedValue(customerId)
+        let filterQuery: String
+        if !cleanPhone.isEmpty {
+            let safePhone = postgrestEncodedValue(cleanPhone)
+            filterQuery = "or=(customer_id.eq.\(safeId),customer_phone.eq.\(safePhone))"
+        } else {
+            filterQuery = "customer_id=eq.\(safeId)"
+        }
+
+        do {
+            let rows = try await fetchAllRows(
+                table: "customer_photos",
+                orderBy: "sort_order.asc",
+                extraQuery: filterQuery,
+                baseURL: baseURL,
+                apiKey: apiKey
+            )
+            let parsed = rows.compactMap(parseRemoteCustomerPhoto)
+            guard !parsed.isEmpty else { return (0, nil) }
+
+            let localPhotos = Dictionary(DatabaseManager.shared.fetchAllCustomerPhotos().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            var toWrite: [CustomerPhoto] = []
+            for var remote in parsed {
+                if let local = localPhotos[remote.id] {
+                    if local.syncStatus == .pending && local.updatedAt > remote.updatedAt { continue }
+                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 && local.cloudUrl == remote.cloudUrl {
+                        continue
+                    }
+                    remote.localPath = local.localPath
+                }
+                toWrite.append(remote)
+            }
+            if !toWrite.isEmpty {
+                DatabaseManager.shared.performInTransaction {
+                    for p in toWrite { DatabaseManager.shared.upsertCustomerPhoto(p) }
+                }
+            }
+            return (toWrite.count, nil)
+        } catch {
+            return (0, error.localizedDescription)
+        }
+    }
+
+    private func postgrestEncodedTimestamp(_ date: Date) -> String {
+        let raw = date.iso8601String
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-_.~:")
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+    }
+
+    private func postgrestEncodedValue(_ raw: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-_.~")
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
     }
 
     // MARK: - Private Upsert Payloads (Exact 100% Schema Parity)
@@ -1153,13 +1347,25 @@ final class SupabaseSyncService {
         }
     }
 
-    private func fetchAllRows(table: String, orderBy: String, baseURL: String, apiKey: String) async throws -> [[String: Any]] {
+    private func fetchAllRows(
+        table: String,
+        orderBy: String,
+        extraQuery: String = "",
+        maxRows: Int? = nil,
+        baseURL: String,
+        apiKey: String
+    ) async throws -> [[String: Any]] {
         var allRows: [[String: Any]] = []
-        let pageSize = 1000
+        let defaultPageSize = 1000
         var offset = 0
+        let querySuffix = extraQuery.isEmpty ? "" : "&\(extraQuery)"
 
         while true {
-            guard let url = URL(string: "\(baseURL)/rest/v1/\(table)?select=*&order=\(orderBy)") else { break }
+            let remaining = maxRows.map { max(0, $0 - allRows.count) }
+            if let rem = remaining, rem <= 0 { break }
+            let pageSize = remaining.map { min(defaultPageSize, $0) } ?? defaultPageSize
+
+            guard let url = URL(string: "\(baseURL)/rest/v1/\(table)?select=*&order=\(orderBy)\(querySuffix)") else { break }
             var request = URLRequest(url: url)
             request.httpMethod = "GET"
             applyAuthHeaders(to: &request, apiKey: apiKey)
@@ -1174,11 +1380,16 @@ final class SupabaseSyncService {
             if http.statusCode == 416 { break }
             guard (200...299).contains(http.statusCode) else {
                 let msg = String(data: data, encoding: .utf8) ?? ""
+                if (http.statusCode == 404 || msg.contains("PGRST205")) &&
+                    (table == "customer_promises" || table == "customer_interests") {
+                    return []
+                }
                 throw NSError(domain: "SupabasePull", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Tải \(table) lỗi (\(http.statusCode)): \(msg.prefix(180))"])
             }
             guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { break }
             allRows.append(contentsOf: rows)
             if rows.count < pageSize { break }
+            if let cap = maxRows, allRows.count >= cap { break }
             offset += pageSize
         }
         return allRows

@@ -41,7 +41,7 @@ struct DashboardView: View {
     }
 
     private var allPendingOrders: [Order] {
-        store.orders.filter { $0.needsCashHandover }
+        store.allPendingHandoverOrders
     }
 
     private var cashHoldingToday: Int {
@@ -49,7 +49,7 @@ struct DashboardView: View {
     }
 
     private var cashHoldingAll: Int {
-        allPendingOrders.reduce(0) { $0 + $1.collectAmount }
+        store.allPendingHandoverAmount
     }
 
     private var handedOverToday: Int {
@@ -267,6 +267,23 @@ struct DashboardView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Đổi phong cách giao diện")
+
+                // Nút 1 chạm bật/tắt Chế độ Siêu Nhẹ (tiết kiệm pin tối đa khi đi giao cả ngày)
+                Button {
+                    BHXHaptic.light()
+                    var nextSettings = store.settings
+                    nextSettings.liteModeEnabled.toggle()
+                    store.updateSettings(nextSettings)
+                    store.showToast(nextSettings.liteModeEnabled ? "Đã bật Chế độ Siêu Nhẹ (tiết kiệm pin)" : "Đã tắt Siêu Nhẹ — bật hiệu ứng Cực Quang")
+                } label: {
+                    Image(systemName: store.settings.liteModeEnabled ? "bolt.batteryblock.fill" : "bolt.batteryblock")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 36, height: 36)
+                        .foregroundColor(store.settings.liteModeEnabled ? BHXTheme.neonEmerald : .secondary)
+                        .bhxModernCard(cornerRadius: 18)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Bật/tắt Chế độ Siêu Nhẹ")
 
                 Button {
                     BHXHaptic.light()

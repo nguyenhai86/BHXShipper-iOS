@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Calculator, Check, CheckCircle2, Flag, MapPin, MessageCircle, Plus, RotateCcw, Trash2, Wallet, X } from 'lucide-react'
+import { Calculator, Check, CheckCircle2, Flag, Image as ImageIcon, MapPin, MessageCircle, Plus, RotateCcw, Trash2, Wallet, X } from 'lucide-react'
 import type { Order, OrderType, PaymentMethod } from '../../domain'
 import { needsCashHandover } from '../../domain'
 import { useShipperStore } from '../../store/useShipperStore'
-import { buildGoogleMapsURL, formatVND, shortDateTimeVN, shortDateVN, statusMeta } from '../../utils/format'
+import { buildGoogleMapsURL, formatVND, isToday, shortDateTimeVN, shortDateVN, statusMeta } from '../../utils/format'
 import { evaluateOrderMoneyCheck } from '../../services/geminiService'
 import { CopyOVButton } from '../common/CopyOVButton'
 import type { ZaloModalContext } from './ZaloTemplateModal'
@@ -45,6 +45,7 @@ export const OrderDetailDrawer: React.FC<{
   const [sysKmInput, setSysKmInput] = useState('')
   const [actKmInput, setActKmInput] = useState('')
   const [complaintNoteInput, setComplaintNoteInput] = useState('')
+  const [revealedImageOrderId, setRevealedImageOrderId] = useState<string | null>(null)
 
   useEffect(() => {
     if (order) {
@@ -368,24 +369,37 @@ export const OrderDetailDrawer: React.FC<{
             )}
           </div>
 
-          {/* Receipt Cloud Image */}
+          {/* Receipt Cloud Image: Tự hiển thị với đơn HÔM NAY; đơn ngày cũ bấm mới tải để tiết kiệm băng thông & siêu nhanh */}
           {order.cloudImageUrl && (
             <div className="field">
               <span className="field-label">Ảnh hóa đơn đồng bộ từ Cloud</span>
-              <a href={order.cloudImageUrl} target="_blank" rel="noopener noreferrer">
-                <img
-                  src={order.cloudImageUrl}
-                  alt="Ảnh hóa đơn"
-                  style={{
-                    width: '100%',
-                    maxHeight: 260,
-                    objectFit: 'contain',
-                    borderRadius: 12,
-                    border: '1px solid var(--border)',
-                    background: 'var(--bg)',
-                  }}
-                />
-              </a>
+              {isToday(order.deliveryTime) || revealedImageOrderId === order.id ? (
+                <a href={order.cloudImageUrl} target="_blank" rel="noopener noreferrer">
+                  <img
+                    src={order.cloudImageUrl}
+                    alt="Ảnh hóa đơn"
+                    loading="lazy"
+                    decoding="async"
+                    style={{
+                      width: '100%',
+                      maxHeight: 260,
+                      objectFit: 'contain',
+                      borderRadius: 12,
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg)',
+                    }}
+                  />
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ justifyContent: 'center', padding: '10px 14px' }}
+                  onClick={() => setRevealedImageOrderId(order.id)}
+                >
+                  <ImageIcon size={14} /> Xem ảnh hóa đơn (ngày cũ — bấm mới tải)
+                </button>
+              )}
             </div>
           )}
 

@@ -108,22 +108,38 @@ struct OrderDetailView: View {
                         }
                     }
                 } else if let cloudUrl = order.cloudImageUrl, !cloudUrl.isEmpty {
+                    let isTodayOrder = Calendar.current.isDateInToday(order.deliveryTime)
                     Group {
                         if isDownloadingCloud {
-                            ProgressView().padding()
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("Đang tải ảnh hóa đơn...")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
                         } else {
                             Button {
                                 loadCloudReceipt(from: cloudUrl)
                             } label: {
-                                Label("Tải ảnh", systemImage: "arrow.down.circle")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
+                                Label(
+                                    isTodayOrder ? "Tải ảnh hóa đơn hôm nay" : "Xem ảnh hóa đơn (ngày cũ — tải khi cần)",
+                                    systemImage: "arrow.down.circle"
+                                )
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
                             }
                             .buttonStyle(.bordered)
                         }
                     }
-                    .onAppear { loadCloudReceipt(from: cloudUrl) }
+                    .onAppear {
+                        // Chỉ tự tải ảnh hóa đơn trong ngày hôm nay; đơn ngày cũ bấm mới tải để tiết kiệm 4G & siêu mượt!
+                        if isTodayOrder {
+                            loadCloudReceipt(from: cloudUrl)
+                        }
+                    }
                 }
 
                 // 3. Nút hành động chính duy nhất
