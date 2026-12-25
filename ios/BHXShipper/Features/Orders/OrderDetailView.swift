@@ -44,7 +44,7 @@ struct OrderDetailView: View {
     @State private var lastMeasuredDistance: DistanceMeasurementResult? = nil
 
     private var order: Order? {
-        store.orders.first { $0.id == orderId }
+        store.ordersById[orderId]
     }
 
     var body: some View {

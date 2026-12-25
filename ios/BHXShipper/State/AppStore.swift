@@ -22,7 +22,22 @@ final class AppStore: ObservableObject {
     @Published var toastMessage: String? = nil
 
     var autoSyncDebounceTask: Task<Void, Never>? = nil
+    var reminderDebounceTask: Task<Void, Never>? = nil
     var lastAutoForegroundSyncAt: Date = .distantPast
+
+    // O(1) chỉ mục tra cứu trong bộ nhớ (loại bỏ quét mảng O(N×M) khi cuộn danh sách đơn & khách!)
+    private(set) var customersById: [String: Customer] = [:]
+    private(set) var customersByPhone: [String: Customer] = [:]
+    private(set) var photosByCustomerId: [String: [CustomerPhoto]] = [:]
+    private(set) var photosByPhone: [String: [CustomerPhoto]] = [:]
+    private(set) var cashiersById: [String: Cashier] = [:]
+    private(set) var batchesById: [String: HandoverBatch] = [:]
+    private(set) var ordersById: [String: Order] = [:]
+    private(set) var ordersByCustomerId: [String: [Order]] = [:]
+    private(set) var ordersByPhone: [String: [Order]] = [:]
+    private(set) var promisesByOrderId: [String: [CustomerPromise]] = [:]
+    private(set) var promisesByCustomerId: [String: [CustomerPromise]] = [:]
+    private(set) var promisesByPhone: [String: [CustomerPromise]] = [:]
 
     /// V6.0: Trạng thái chuyến đi giao trong ngày & máy đếm tờ tiền nộp két (lưu cục bộ)
     @Published var deliveryRun: DeliveryRunState = DeliveryRunState.loadForToday()
@@ -59,6 +74,79 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func rebuildLookupIndexes() {
+        var cById: [String: Customer] = Dictionary(minimumCapacity: customers.count)
+        var cByPhone: [String: Customer] = Dictionary(minimumCapacity: customers.count)
+        for c in customers {
+            cById[c.id] = c
+            let p = c.normalizedPhone
+            if !p.isEmpty { cByPhone[p] = c }
+        }
+        customersById = cById
+        customersByPhone = cByPhone
+
+        var pByCust: [String: [CustomerPhoto]] = [:]
+        var pByPhone: [String: [CustomerPhoto]] = [:]
+        let sortedPhotos = customerPhotos.sorted {
+            if $0.sortOrder != $1.sortOrder { return $0.sortOrder < $1.sortOrder }
+            return $0.createdAt < $1.createdAt
+        }
+        for ph in sortedPhotos {
+            pByCust[ph.customerId, default: []].append(ph)
+            if let phone = ph.customerPhone?.normalizedVNPhone, !phone.isEmpty {
+                pByPhone[phone, default: []].append(ph)
+            }
+        }
+        photosByCustomerId = pByCust
+        photosByPhone = pByPhone
+
+        cashiersById = Dictionary(cashiers.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        batchesById = Dictionary(handoverBatches.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+
+        var oById: [String: Order] = Dictionary(minimumCapacity: orders.count)
+        var oByCust: [String: [Order]] = [:]
+        var oByPhone: [String: [Order]] = [:]
+        for o in orders {
+            oById[o.id] = o
+            if let cid = o.customerId, !cid.isEmpty {
+                oByCust[cid, default: []].append(o)
+            }
+            let p1 = o.customerPhone?.normalizedVNPhone ?? ""
+            if !p1.isEmpty {
+                oByPhone[p1, default: []].append(o)
+            }
+            let p2 = o.customerPhoneHint.normalizedVNPhone
+            if !p2.isEmpty && p2 != p1 {
+                oByPhone[p2, default: []].append(o)
+            }
+        }
+        ordersById = oById
+        ordersByCustomerId = oByCust
+        ordersByPhone = oByPhone
+
+        var prByOrd: [String: [CustomerPromise]] = [:]
+        var prByCust: [String: [CustomerPromise]] = [:]
+        var prByPhone: [String: [CustomerPromise]] = [:]
+        let sortedPromises = customerPromises.sorted { a, b in
+            if a.isCompleted != b.isCompleted { return !a.isCompleted }
+            return a.updatedAt > b.updatedAt
+        }
+        for pr in sortedPromises {
+            if let oid = pr.orderId, !oid.isEmpty {
+                prByOrd[oid, default: []].append(pr)
+            }
+            if let cid = pr.customerId, !cid.isEmpty {
+                prByCust[cid, default: []].append(pr)
+            }
+            if let phone = pr.customerPhone?.normalizedVNPhone, !phone.isEmpty {
+                prByPhone[phone, default: []].append(pr)
+            }
+        }
+        promisesByOrderId = prByOrd
+        promisesByCustomerId = prByCust
+        promisesByPhone = prByPhone
+    }
+
     func reloadAll() {
         cashiers = DatabaseManager.shared.fetchAllCashiers()
         customers = DatabaseManager.shared.fetchAllCustomers()
@@ -68,8 +156,18 @@ final class AppStore: ObservableObject {
         customerPromises = DatabaseManager.shared.fetchAllCustomerPromises()
         customerInterests = DatabaseManager.shared.fetchAllCustomerInterests()
         pendingDeletionCount = DatabaseManager.shared.fetchPendingDeletions().count
-        refreshDebtReminderNotification()
+        rebuildLookupIndexes()
+        scheduleDebouncedReminderRefresh()
         scheduleDebouncedAutoPushIfEligible()
+    }
+
+    private func scheduleDebouncedReminderRefresh() {
+        reminderDebounceTask?.cancel()
+        reminderDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            self.refreshDebtReminderNotification()
+        }
     }
 
     func updateSettings(_ newSettings: AppSettings) {

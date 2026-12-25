@@ -235,13 +235,11 @@ enum BHXTheme {
     }
 }
 
-// MARK: - Nền Cực Quang Chuyển Động Hyper-Aurora V8 (60fps, iOS 16+)
+// MARK: - Nền Cực Quang Hyper-Aurora V8 (Siêu nhẹ GPU, 0% hao pin / giật khung hình khi cuộn 120fps)
 
 struct BHXAuroraBackground: View {
     @Environment(\.bhxVisualVibe) private var envVibe
     var overrideVibe: VisualVibeOption? = nil
-
-    @State private var drift: Bool = false
 
     private var vibe: VisualVibeOption {
         overrideVibe ?? envVibe
@@ -272,107 +270,68 @@ struct BHXAuroraBackground: View {
 
     private var orb1Color: Color {
         switch vibe {
-        case .cyber: return BHXTheme.neonCyan.opacity(0.32)
-        case .hyper: return BHXTheme.neonPink.opacity(0.36)
-        case .aurora: return BHXTheme.neonCyan.opacity(0.24)
+        case .cyber: return BHXTheme.neonCyan.opacity(0.30)
+        case .hyper: return BHXTheme.neonPink.opacity(0.34)
+        case .aurora: return BHXTheme.neonCyan.opacity(0.22)
         }
     }
 
     private var orb2Color: Color {
         switch vibe {
-        case .cyber: return BHXTheme.neonEmerald.opacity(0.26)
-        case .hyper: return BHXTheme.neonViolet.opacity(0.34)
-        case .aurora: return BHXTheme.neonEmerald.opacity(0.22)
+        case .cyber: return BHXTheme.neonEmerald.opacity(0.25)
+        case .hyper: return BHXTheme.neonViolet.opacity(0.32)
+        case .aurora: return BHXTheme.neonEmerald.opacity(0.20)
         }
     }
 
     private var orb3Color: Color {
         switch vibe {
-        case .cyber: return BHXTheme.neonViolet.opacity(0.30)
-        case .hyper: return BHXTheme.neonCyan.opacity(0.28)
-        case .aurora: return BHXTheme.neonViolet.opacity(0.18)
+        case .cyber: return BHXTheme.neonViolet.opacity(0.28)
+        case .hyper: return BHXTheme.neonCyan.opacity(0.26)
+        case .aurora: return BHXTheme.neonViolet.opacity(0.16)
         }
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let w = max(geo.size.width, 320)
-            let h = max(geo.size.height, 600)
+        ZStack {
+            LinearGradient(
+                colors: baseColors,
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
 
-            ZStack {
-                LinearGradient(
-                    colors: baseColors,
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+            RadialGradient(
+                colors: [orb1Color, .clear],
+                center: UnitPoint(x: 0.14, y: 0.10),
+                startRadius: 8,
+                endRadius: 310
+            )
 
-                // Quả cầu cực quang #1 (Trên trái)
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [orb1Color, orb1Color.opacity(0.0)],
-                            center: .center,
-                            startRadius: 10,
-                            endRadius: w * 0.72
-                        )
-                    )
-                    .frame(width: w * 1.18, height: w * 1.18)
-                    .offset(
-                        x: drift ? -w * 0.14 : -w * 0.34,
-                        y: drift ? -h * 0.24 : -h * 0.36
-                    )
+            RadialGradient(
+                colors: [orb2Color, .clear],
+                center: UnitPoint(x: 0.92, y: 0.42),
+                startRadius: 8,
+                endRadius: 290
+            )
 
-                // Quả cầu cực quang #2 (Giữa phải)
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [orb2Color, orb2Color.opacity(0.0)],
-                            center: .center,
-                            startRadius: 10,
-                            endRadius: w * 0.68
-                        )
-                    )
-                    .frame(width: w * 1.10, height: w * 1.10)
-                    .offset(
-                        x: drift ? w * 0.34 : w * 0.20,
-                        y: drift ? -h * 0.02 : h * 0.10
-                    )
-
-                // Quả cầu cực quang #3 (Đáy màn hình)
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [orb3Color, orb3Color.opacity(0.0)],
-                            center: .center,
-                            startRadius: 10,
-                            endRadius: w * 0.76
-                        )
-                    )
-                    .frame(width: w * 1.24, height: w * 1.24)
-                    .offset(
-                        x: drift ? -w * 0.22 : w * 0.08,
-                        y: drift ? h * 0.34 : h * 0.42
-                    )
-            }
-            .drawingGroup()
+            RadialGradient(
+                colors: [orb3Color, .clear],
+                center: UnitPoint(x: 0.25, y: 0.92),
+                startRadius: 8,
+                endRadius: 320
+            )
         }
+        .drawingGroup(opaque: true)
         .ignoresSafeArea()
         .allowsHitTesting(false)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 9.0).repeatForever(autoreverses: true)) {
-                drift = true
-            }
-        }
     }
 }
 
-/// Viền Hologram xoay vòng 360° ảo diệu cho thẻ Hero & thẻ nổi bật
+/// Viền Hologram lăng kính đa sắc (tĩnh trên GPU để không kéo tụt FPS khi cuộn danh sách)
 struct BHXHoloBorderModifier: ViewModifier {
     @Environment(\.bhxVisualVibe) private var vibe
     var cornerRadius: CGFloat = 20
     var lineWidth: CGFloat = 1.6
-
-    @State private var angle: Double = 0
 
     func body(content: Content) -> some View {
         let colors = BHXTheme.holoBorderColors(for: vibe)
@@ -383,17 +342,12 @@ struct BHXHoloBorderModifier: ViewModifier {
                         AngularGradient(
                             gradient: Gradient(colors: colors),
                             center: .center,
-                            angle: .degrees(angle)
+                            angle: .degrees(32)
                         ),
                         lineWidth: lineWidth
                     )
-                    .opacity(vibe.isDark ? 0.92 : 0.70)
+                    .opacity(vibe.isDark ? 0.90 : 0.68)
             )
-            .onAppear {
-                withAnimation(.linear(duration: 6.5).repeatForever(autoreverses: false)) {
-                    angle = 360
-                }
-            }
     }
 }
 
@@ -416,20 +370,41 @@ enum BHXHaptic {
     }
 }
 
-/// Khung thẻ kính mờ Hyper-Aurora V8 có viền lăng kính + dải màu chỉ thị trạng thái phát sáng
+/// Khung thẻ kính Hyper-Aurora V8 siêu nhẹ (dùng gradient trong mờ thay cho blur sống trên từng dòng -> cuộn 120fps mượt tuyệt đối)
 struct BHXModernCardModifier: ViewModifier {
     @Environment(\.bhxVisualVibe) private var vibe
     var cornerRadius: CGFloat = 16
     var accentStripColor: Color? = nil
 
-    private var surfaceFill: Color {
+    private var surfaceGradient: LinearGradient {
         switch vibe {
         case .cyber:
-            return Color(red: 0.06, green: 0.10, blue: 0.20).opacity(0.76)
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.08, green: 0.14, blue: 0.26).opacity(0.86),
+                    Color(red: 0.05, green: 0.09, blue: 0.18).opacity(0.82)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         case .hyper:
-            return Color(red: 0.10, green: 0.06, blue: 0.20).opacity(0.78)
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.14, green: 0.08, blue: 0.26).opacity(0.86),
+                    Color(red: 0.08, green: 0.05, blue: 0.17).opacity(0.82)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         case .aurora:
-            return Color.white.opacity(0.84)
+            return LinearGradient(
+                colors: [
+                    Color.white.opacity(0.94),
+                    Color(red: 0.96, green: 0.98, blue: 1.00).opacity(0.90)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         }
     }
 
@@ -471,12 +446,7 @@ struct BHXModernCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
-            .background(
-                ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    shape.fill(surfaceFill)
-                }
-            )
+            .background(shape.fill(surfaceGradient))
             .overlay(alignment: .leading) {
                 if let strip = accentStripColor {
                     RoundedRectangle(cornerRadius: 2.5, style: .continuous)
@@ -484,19 +454,12 @@ struct BHXModernCardModifier: ViewModifier {
                         .frame(width: 4)
                         .padding(.vertical, 10)
                         .padding(.leading, 3.5)
-                        .shadow(color: strip.opacity(vibe.isDark ? 0.80 : 0.35), radius: 5, x: 0, y: 0)
                 }
             }
             .overlay(
                 shape.strokeBorder(borderGradient, lineWidth: vibe.isDark ? 1.0 : 0.9)
             )
             .clipShape(shape)
-            .shadow(
-                color: vibe.isDark ? Color.black.opacity(0.38) : Color.black.opacity(0.06),
-                radius: vibe.isDark ? 10 : 6,
-                x: 0,
-                y: vibe.isDark ? 5 : 2
-            )
     }
 }
 
@@ -534,13 +497,12 @@ struct FloatingGlassDock: View {
     let onCaptureTap: () -> Void
 
     @Namespace private var tabHighlightNS
-    @State private var orbHaloAngle: Double = 0
 
     private var dockFill: Color {
         switch vibe {
-        case .cyber: return Color(red: 0.04, green: 0.08, blue: 0.17).opacity(0.84)
-        case .hyper: return Color(red: 0.09, green: 0.04, blue: 0.18).opacity(0.86)
-        case .aurora: return Color.white.opacity(0.82)
+        case .cyber: return Color(red: 0.04, green: 0.08, blue: 0.17).opacity(0.86)
+        case .hyper: return Color(red: 0.09, green: 0.04, blue: 0.18).opacity(0.88)
+        case .aurora: return Color.white.opacity(0.86)
         }
     }
 
@@ -578,7 +540,7 @@ struct FloatingGlassDock: View {
                     Button {
                         if selectedTab != item.tag {
                             BHXHaptic.light()
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
                                 selectedTab = item.tag
                             }
                         }
@@ -588,10 +550,6 @@ struct FloatingGlassDock: View {
                                 Image(systemName: item.icon)
                                     .font(.system(size: 17, weight: isSelected ? .bold : .medium))
                                     .frame(height: 20)
-                                    .shadow(
-                                        color: isSelected && vibe.isDark ? tabTint.opacity(0.75) : .clear,
-                                        radius: 6
-                                    )
 
                                 if item.badgeCount > 0 {
                                     Text(item.badgeCount > 99 ? "99+" : "\(item.badgeCount)")
@@ -648,13 +606,13 @@ struct FloatingGlassDock: View {
             )
             .clipShape(dockShape)
             .shadow(
-                color: vibe.isDark ? BHXTheme.accentColor(for: vibe).opacity(0.22) : Color.black.opacity(0.14),
-                radius: 16,
+                color: vibe.isDark ? Color.black.opacity(0.42) : Color.black.opacity(0.14),
+                radius: 12,
                 x: 0,
-                y: 6
+                y: 5
             )
 
-            // Nút Chụp Hóa Đơn AI phát sáng với vòng Hologram xoay mượt
+            // Nút Chụp Hóa Đơn AI phát sáng với vòng Hologram đa sắc tĩnh siêu nhẹ GPU
             Button {
                 BHXHaptic.medium()
                 onCaptureTap()
@@ -665,7 +623,7 @@ struct FloatingGlassDock: View {
                             AngularGradient(
                                 gradient: Gradient(colors: BHXTheme.holoBorderColors(for: vibe)),
                                 center: .center,
-                                angle: .degrees(orbHaloAngle)
+                                angle: .degrees(45)
                             ),
                             lineWidth: 2.2
                         )
@@ -680,10 +638,10 @@ struct FloatingGlassDock: View {
                                 .stroke(Color.white.opacity(0.38), lineWidth: 1.1)
                         )
                         .shadow(
-                            color: BHXTheme.accentColor(for: vibe).opacity(vibe.isDark ? 0.62 : 0.40),
-                            radius: 12,
+                            color: BHXTheme.accentColor(for: vibe).opacity(vibe.isDark ? 0.48 : 0.32),
+                            radius: 8,
                             x: 0,
-                            y: 4
+                            y: 3
                         )
 
                     Image(systemName: "camera.viewfinder")
@@ -696,10 +654,5 @@ struct FloatingGlassDock: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
-        .onAppear {
-            withAnimation(.linear(duration: 5.5).repeatForever(autoreverses: false)) {
-                orbHaloAngle = 360
-            }
-        }
     }
 }

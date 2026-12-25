@@ -38,11 +38,13 @@ interface OrdersPageProps {
 }
 
 type DateFilter = 'today' | 'yesterday' | '7d' | 'month' | 'all'
+const ORDERS_PAGE_SIZE = 60
 
 export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHandover, onOpenZalo }) => {
   const {
     db,
     createOrder,
+    getCustomerById,
     resolveOrderCustomerName,
     toggleOrderCustomerPaid,
     toggleOrderDistanceComplaint,
@@ -56,6 +58,16 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
   const [paymentFilter, setPaymentFilter] = useState<'ALL' | PaymentMethod>('ALL')
   const [onlyUnpaid, setOnlyUnpaid] = useState(false)
   const [onlyComplaints, setOnlyComplaints] = useState(false)
+  const filterKey = `${query}|${dateFilter}|${statusFilter}|${paymentFilter}|${onlyUnpaid}|${onlyComplaints}`
+  const [paging, setPaging] = useState<{ key: string; limit: number }>({ key: filterKey, limit: ORDERS_PAGE_SIZE })
+  const visibleLimit = paging.key === filterKey ? paging.limit : ORDERS_PAGE_SIZE
+  const setVisibleLimit = (updater: number | ((prev: number) => number)) => {
+    setPaging((prev) => {
+      const base = prev.key === filterKey ? prev.limit : ORDERS_PAGE_SIZE
+      const next = typeof updater === 'function' ? updater(base) : updater
+      return { key: filterKey, limit: next }
+    })
+  }
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [showAddModal, setShowAddModal] = useState(false)
 
@@ -102,13 +114,26 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
     })
   }, [dateFilter, db.orders, onlyComplaints, onlyUnpaid, paymentFilter, query, resolveOrderCustomerName, statusFilter])
 
+  const visibleOrders = useMemo(
+    () => filteredOrders.slice(0, visibleLimit),
+    [filteredOrders, visibleLimit]
+  )
+
   const filteredSummary = useMemo(() => {
-    const active = filteredOrders.filter((o) => o.status !== 'HUY_HOAN')
+    let total = 0
+    let collect = 0
+    let pending = 0
+    for (const o of filteredOrders) {
+      if (o.status === 'HUY_HOAN') continue
+      total += o.totalAmount
+      collect += o.collectAmount
+      if (needsCashHandover(o)) pending += o.collectAmount
+    }
     return {
       count: filteredOrders.length,
-      total: active.reduce((s, o) => s + o.totalAmount, 0),
-      collect: active.reduce((s, o) => s + o.collectAmount, 0),
-      pending: active.filter(needsCashHandover).reduce((s, o) => s + o.collectAmount, 0),
+      total,
+      collect,
+      pending,
     }
   }, [filteredOrders])
 
@@ -136,7 +161,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
 
   const handleMultiRoute = () => {
     const stops = selectedOrders.map((o) => {
-      const c = o.customerId ? db.customers.find((x) => x.id === o.customerId) : null
+      const c = getCustomerById(o.customerId)
       return {
         lat: c?.latitude ?? null,
         lng: c?.longitude ?? null,
@@ -161,7 +186,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
         ? Math.max(0, Math.round(Number(mCollect) || 0))
         : Math.max(0, total - points - transfer)
 
-    const linked = mCustomerId ? db.customers.find((c) => c.id === mCustomerId) : null
+    const linked = getCustomerById(mCustomerId || null)
 
     createOrder({
       customerId: linked?.id ?? null,
@@ -201,7 +226,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
   }
 
   const openOrderZalo = (o: Order) => {
-    const c = o.customerId ? db.customers.find((x) => x.id === o.customerId) : null
+    const c = getCustomerById(o.customerId)
     onOpenZalo({
       customerName: resolveOrderCustomerName(o),
       phone: c?.phone || o.customerPhone || o.customerPhoneHint,
@@ -482,11 +507,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
                 </tr>
               </thead>
               <tbody>
-                {filteredOrders.map((o) => {
+                {visibleOrders.map((o) => {
                   const st = statusMeta(o.status)
                   const pm = paymentMeta(o.paymentMethod)
                   const custName = resolveOrderCustomerName(o)
-                  const c = o.customerId ? db.customers.find((x) => x.id === o.customerId) : null
+                  const c = getCustomerById(o.customerId)
                   const mapsUrl = buildGoogleMapsURL(
                     c?.latitude ?? null,
                     c?.longitude ?? null,
@@ -637,6 +662,33 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
                 })}
               </tbody>
             </table>
+            {filteredOrders.length > visibleOrders.length && (
+              <div
+                className="row-stack"
+                style={{
+                  justifyContent: 'space-between',
+                  padding: '12px 16px',
+                  borderTop: '1px solid var(--border)',
+                  background: 'color-mix(in srgb, var(--bg-subtle) 55%, var(--surface))',
+                }}
+              >
+                <span className="field-hint">
+                  Đang hiển thị <strong className="mono">{visibleOrders.length}</strong> /{' '}
+                  <strong className="mono">{filteredOrders.length}</strong> đơn hàng
+                </span>
+                <div className="row-stack" style={{ gap: 8 }}>
+                  <button
+                    className="btn btn-sm btn-primary"
+                    onClick={() => setVisibleLimit((n) => n + ORDERS_PAGE_SIZE)}
+                  >
+                    Xem thêm {Math.min(ORDERS_PAGE_SIZE, filteredOrders.length - visibleOrders.length)} đơn
+                  </button>
+                  <button className="btn btn-sm" onClick={() => setVisibleLimit(filteredOrders.length)}>
+                    Hiện tất cả ({filteredOrders.length})
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -661,7 +713,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
                     onChange={(e) => {
                       const id = e.target.value
                       setMCustomerId(id)
-                      const c = db.customers.find((x) => x.id === id)
+                      const c = getCustomerById(id || null)
                       if (c) {
                         setMCustomerName(c.name)
                         setMPhone(c.phone)

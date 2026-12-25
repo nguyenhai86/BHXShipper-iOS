@@ -173,12 +173,57 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const isSyncingRef = useRef(false)
   const lastAutoSyncMsRef = useRef(0)
 
+  const hasMountedDbRef = useRef(false)
+  const dbDirtyRef = useRef(false)
+  const dbPersistTimerRef = useRef<number | null>(null)
+
   useEffect(() => {
-    try {
-      localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db))
-    } catch {
-      // ignore quota error
+    const flushDbNow = () => {
+      if (!dbDirtyRef.current) return
+      dbDirtyRef.current = false
+      if (dbPersistTimerRef.current !== null) {
+        window.clearTimeout(dbPersistTimerRef.current)
+        dbPersistTimerRef.current = null
+      }
+      try {
+        localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(dbRef.current))
+      } catch {
+        // ignore quota error
+      }
     }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushDbNow()
+    }
+    window.addEventListener('pagehide', flushDbNow)
+    window.addEventListener('beforeunload', flushDbNow)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      flushDbNow()
+      window.removeEventListener('pagehide', flushDbNow)
+      window.removeEventListener('beforeunload', flushDbNow)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!hasMountedDbRef.current) {
+      hasMountedDbRef.current = true
+      return
+    }
+    dbDirtyRef.current = true
+    if (dbPersistTimerRef.current !== null) {
+      window.clearTimeout(dbPersistTimerRef.current)
+    }
+    dbPersistTimerRef.current = window.setTimeout(() => {
+      dbPersistTimerRef.current = null
+      if (!dbDirtyRef.current) return
+      dbDirtyRef.current = false
+      try {
+        localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(dbRef.current))
+      } catch {
+        // ignore quota error
+      }
+    }, 350)
   }, [db])
 
   const activeVibe: VisualVibe = settings.vibe ?? 'cyber'
@@ -461,20 +506,33 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     [notify]
   )
 
-  // Customers
+  // Customers — chỉ mục O(1) theo ID và SĐT chuẩn hóa giúp render bảng & khớp hóa đơn siêu nhanh
+  const { customersById, customersByPhone } = useMemo(() => {
+    const byId = new Map<string, Customer>()
+    const byPhone = new Map<string, Customer>()
+    for (const c of db.customers) {
+      byId.set(c.id, c)
+      const p = normalizedVNPhone(c.phone)
+      if (p.length >= 9 && !byPhone.has(p)) {
+        byPhone.set(p, c)
+      }
+    }
+    return { customersById: byId, customersByPhone: byPhone }
+  }, [db.customers])
+
   const getCustomerById = useCallback(
     (id: string | null) => {
       if (!id) return null
-      return db.customers.find((c) => c.id === id) || null
+      return customersById.get(id) ?? null
     },
-    [db.customers]
+    [customersById]
   )
 
   const findMatchingCustomer = useCallback(
     (phone?: string, last4?: string, nameHint?: string): Customer | null => {
       const cleanPhone = normalizedVNPhone(phone || '')
       if (cleanPhone.length >= 9) {
-        const byPhone = db.customers.find((c) => normalizedVNPhone(c.phone) === cleanPhone)
+        const byPhone = customersByPhone.get(cleanPhone)
         if (byPhone) return byPhone
       }
       const cleanLast4 = (last4 || '').replace(/\D/g, '').slice(-4)
@@ -513,19 +571,19 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
       return null
     },
-    [db.customers]
+    [customersByPhone, db.customers]
   )
 
   const resolveOrderCustomerName = useCallback(
     (order: Order): string => {
-      const linked = order.customerId ? db.customers.find((c) => c.id === order.customerId) : null
+      const linked = order.customerId ? customersById.get(order.customerId) : undefined
       if (linked?.name.trim()) return linked.name.trim()
       if (order.customerNameHint.trim()) return order.customerNameHint.trim()
       if (order.receiverName.trim()) return order.receiverName.trim()
       if (order.customerPhoneLast4) return `Khách ***${order.customerPhoneLast4}`
       return 'Khách lẻ'
     },
-    [db.customers]
+    [customersById]
   )
 
   const upsertCustomer = useCallback(
@@ -533,8 +591,9 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const now = new Date().toISOString()
       const cleanPhone = normalizedVNPhone(input.phone || '')
       const existing =
-        (input.id ? db.customers.find((c) => c.id === input.id) : null) ||
-        (cleanPhone ? db.customers.find((c) => normalizedVNPhone(c.phone) === cleanPhone) : null)
+        (input.id ? customersById.get(input.id) : undefined) ||
+        (cleanPhone ? customersByPhone.get(cleanPhone) : undefined) ||
+        null
 
       if (existing) {
         const updated: Customer = {
@@ -576,7 +635,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setDb((prev) => ({ ...prev, customers: [created, ...prev.customers] }))
       return created
     },
-    [db.customers]
+    [customersById, customersByPhone]
   )
 
   const deleteCustomer = useCallback(

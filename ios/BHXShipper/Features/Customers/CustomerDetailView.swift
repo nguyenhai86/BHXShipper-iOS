@@ -26,7 +26,7 @@ struct CustomerDetailView: View {
     @State private var zaloContext: ZaloTemplateContext? = nil
 
     private var customer: Customer? {
-        store.customers.first { $0.id == customerId }
+        store.customer(forId: customerId)
     }
 
     var body: some View {

@@ -18,7 +18,7 @@ extension AppStore {
 
     func cashier(forId id: String?) -> Cashier? {
         guard let id = id, !id.isEmpty else { return nil }
-        return cashiers.first { $0.id == id }
+        return cashiersById[id]
     }
 
     @discardableResult
@@ -40,7 +40,7 @@ extension AppStore {
         )
         DatabaseManager.shared.upsertCashier(newCashier)
         reloadAll()
-        return cashiers.first(where: { $0.id == newCashier.id }) ?? newCashier
+        return cashiersById[newCashier.id] ?? newCashier
     }
 
     func saveCashier(_ cashier: Cashier) {
@@ -74,7 +74,7 @@ extension AppStore {
 
     func batch(forId id: String?) -> HandoverBatch? {
         guard let id = id, !id.isEmpty else { return nil }
-        return handoverBatches.first { $0.id == id }
+        return batchesById[id]
     }
 
     func orders(inBatch batchId: String) -> [Order] {

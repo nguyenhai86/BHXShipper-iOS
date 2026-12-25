@@ -17,8 +17,8 @@
     var(--sidebar-bg-mid) 52%,
     var(--sidebar-bg-bottom) 100%
   );
-  backdrop-filter: blur(26px) saturate(185%);
-  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  backdrop-filter: blur(12px) saturate(150%);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
   color: var(--sidebar-text);
   border-right: 1px solid var(--sidebar-border);
   box-shadow: 8px 0 36px rgba(0, 0, 0, 0.28);
@@ -368,8 +368,8 @@
   top: 0;
   z-index: 20;
   background: color-mix(in srgb, var(--surface) 78%, transparent);
-  backdrop-filter: blur(22px) saturate(190%);
-  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  backdrop-filter: blur(12px) saturate(150%);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
   border-bottom: 1px solid var(--border);
   box-shadow: 0 6px 26px rgba(0, 0, 0, 0.09);
   display: flex;
@@ -481,7 +481,6 @@
   background:
     linear-gradient(var(--surface-solid), var(--surface-solid)) padding-box,
     var(--holo-gradient) border-box;
-  animation: holoRotate 4.5s linear infinite;
   color: var(--text);
   font-size: 12.5px;
   font-weight: 800;
@@ -492,6 +491,7 @@
 }
 
 .vibe-pill:hover {
+  animation: holoRotate 3s linear infinite;
   transform: translateY(-2px) scale(1.03);
   box-shadow: 0 10px 26px -5px var(--cyan-glow);
 }

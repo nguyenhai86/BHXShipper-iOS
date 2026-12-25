@@ -7,16 +7,21 @@ extension AppStore {
     // MARK: - 2. Customer Photos CRUD (FK2 customer_id & FK3 customer_phone)
 
     func photos(for customer: Customer) -> [CustomerPhoto] {
+        let byId = photosByCustomerId[customer.id] ?? []
         let cleanPhone = customer.normalizedPhone
-        return customerPhotos
-            .filter { photo in
-                photo.customerId == customer.id ||
-                (!cleanPhone.isEmpty && photo.customerPhone?.normalizedVNPhone == cleanPhone)
-            }
-            .sorted {
-                if $0.sortOrder != $1.sortOrder { return $0.sortOrder < $1.sortOrder }
-                return $0.createdAt < $1.createdAt
-            }
+        guard !cleanPhone.isEmpty, let byPhone = photosByPhone[cleanPhone], !byPhone.isEmpty else {
+            return byId
+        }
+        if byId.isEmpty { return byPhone }
+        var seen = Set(byId.map { $0.id })
+        var merged = byId
+        for p in byPhone where seen.insert(p.id).inserted {
+            merged.append(p)
+        }
+        return merged.sorted {
+            if $0.sortOrder != $1.sortOrder { return $0.sortOrder < $1.sortOrder }
+            return $0.createdAt < $1.createdAt
+        }
     }
 
     @discardableResult
@@ -152,15 +157,14 @@ extension AppStore {
 
     func customer(forId id: String?) -> Customer? {
         guard let id = id, !id.isEmpty else { return nil }
-        return customers.first { $0.id == id }
+        return customersById[id]
     }
 
-    /// Tra cứu đúng 1 khách hàng của đơn qua FK4 (`customerPhone`), dự phòng FK5 (`customerId`)
+    /// Tra cứu đúng 1 khách hàng của đơn qua FK4 (`customerPhone`), dự phòng FK5 (`customerId`) — O(1)
     func customer(forOrder order: Order) -> Customer? {
-        if let fkPhone = order.customerPhone?.normalizedVNPhone, !fkPhone.isEmpty {
-            if let byPhone = customers.first(where: { $0.normalizedPhone == fkPhone }) {
-                return byPhone
-            }
+        if let fkPhone = order.customerPhone?.normalizedVNPhone, !fkPhone.isEmpty,
+           let byPhone = customersByPhone[fkPhone] {
+            return byPhone
         }
         return customer(forId: order.customerId)
     }
@@ -696,17 +700,26 @@ extension AppStore {
     }
 
     func orders(for customer: Customer) -> [Order] {
+        let byId = ordersByCustomerId[customer.id] ?? []
         let cleanPhone = customer.normalizedPhone
-        let last4 = customer.phoneLast4
-        return orders.filter { order in
-            if !cleanPhone.isEmpty && order.customerPhone?.normalizedVNPhone == cleanPhone { return true }
-            if order.customerId == customer.id { return true }
-            if !cleanPhone.isEmpty && order.customerPhoneHint.normalizedVNPhone == cleanPhone { return true }
-            if last4.count == 4 && order.customerPhoneLast4 == last4 && customerNamesMatch(customer.name, order.customerNameHint) {
-                return true
-            }
-            return false
+        let byPhone = cleanPhone.isEmpty ? [] : (ordersByPhone[cleanPhone] ?? [])
+
+        if byPhone.isEmpty {
+            return byId
         }
+        if byId.isEmpty {
+            return byPhone
+        }
+        var seen = Set<String>(minimumCapacity: byId.count + byPhone.count)
+        var merged: [Order] = []
+        merged.reserveCapacity(byId.count + byPhone.count)
+        for o in byId where seen.insert(o.id).inserted {
+            merged.append(o)
+        }
+        for o in byPhone where seen.insert(o.id).inserted {
+            merged.append(o)
+        }
+        return merged.sorted { $0.deliveryTime > $1.deliveryTime }
     }
 
 }

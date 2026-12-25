@@ -45,6 +45,9 @@ final class DatabaseManager {
             print("[DB] Failed to open database at \(path)")
         }
         exec("PRAGMA journal_mode = WAL;")
+        exec("PRAGMA synchronous = NORMAL;")
+        exec("PRAGMA temp_store = MEMORY;")
+        exec("PRAGMA cache_size = -8000;")
         exec("PRAGMA foreign_keys = ON;")
     }
 

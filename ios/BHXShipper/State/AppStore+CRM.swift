@@ -24,25 +24,25 @@ extension AppStore {
     }
 
     func promises(for customer: Customer) -> [CustomerPromise] {
+        let byId = promisesByCustomerId[customer.id] ?? []
         let cleanPhone = customer.normalizedPhone
-        return customerPromises
-            .filter { p in
-                p.customerId == customer.id ||
-                (!cleanPhone.isEmpty && p.customerPhone?.normalizedVNPhone == cleanPhone)
-            }
-            .sorted { a, b in
-                if a.isCompleted != b.isCompleted { return !a.isCompleted }
-                return a.updatedAt > b.updatedAt
-            }
+        guard !cleanPhone.isEmpty, let byPhone = promisesByPhone[cleanPhone], !byPhone.isEmpty else {
+            return byId
+        }
+        if byId.isEmpty { return byPhone }
+        var seen = Set(byId.map { $0.id })
+        var merged = byId
+        for p in byPhone where seen.insert(p.id).inserted {
+            merged.append(p)
+        }
+        return merged.sorted { a, b in
+            if a.isCompleted != b.isCompleted { return !a.isCompleted }
+            return a.updatedAt > b.updatedAt
+        }
     }
 
     func promises(for order: Order) -> [CustomerPromise] {
-        customerPromises
-            .filter { $0.orderId == order.id }
-            .sorted { a, b in
-                if a.isCompleted != b.isCompleted { return !a.isCompleted }
-                return a.updatedAt > b.updatedAt
-            }
+        promisesByOrderId[order.id] ?? []
     }
 
     func customer(forPromise promise: CustomerPromise) -> Customer? {
@@ -50,14 +50,14 @@ extension AppStore {
             return byId
         }
         if let phone = promise.customerPhone?.normalizedVNPhone, !phone.isEmpty {
-            return customers.first { $0.normalizedPhone == phone }
+            return customersByPhone[phone]
         }
         return nil
     }
 
     func order(forPromise promise: CustomerPromise) -> Order? {
         guard let oid = promise.orderId, !oid.isEmpty else { return nil }
-        return orders.first { $0.id == oid }
+        return ordersById[oid]
     }
 
     /// Lưu ghi chú Hẹn hàng / Nợ hàng — tự bảo toàn FK8 (`customer_id`), FK9 (`customer_phone`), FK10 (`order_id`)
@@ -71,7 +71,7 @@ extension AppStore {
         // Giải quyết FK8 & FK9 hợp lệ với bảng `customers`
         var resolvedCustomer: Customer? = customer(forId: updated.customerId)
         if resolvedCustomer == nil, let rawPhone = (newCustomerPhone ?? updated.customerPhone)?.normalizedVNPhone, rawPhone.count >= 9 {
-            if let existing = customers.first(where: { $0.normalizedPhone == rawPhone }) {
+            if let existing = customersByPhone[rawPhone] {
                 resolvedCustomer = existing
             } else {
                 let fallbackName = updated.customerNameSnapshot.isEmpty ? "Khách \(rawPhone.phoneLast4)" : updated.customerNameSnapshot
@@ -93,7 +93,7 @@ extension AppStore {
         }
 
         // Đảm bảo FK10 (`order_id`) tồn tại trong `orders`
-        if let oid = updated.orderId, !orders.contains(where: { $0.id == oid }) {
+        if let oid = updated.orderId, ordersById[oid] == nil {
             updated.orderId = nil
         }
 
@@ -196,7 +196,7 @@ extension AppStore {
             return byId
         }
         if let phone = interest.customerPhone?.normalizedVNPhone, !phone.isEmpty {
-            return customers.first { $0.normalizedPhone == phone }
+            return customersByPhone[phone]
         }
         return nil
     }
@@ -231,7 +231,7 @@ extension AppStore {
         // Giải quyết FK11 & FK12 hợp lệ với bảng `customers`
         var resolvedCustomer: Customer? = customer(forId: updated.customerId)
         if resolvedCustomer == nil, let rawPhone = (newCustomerPhone ?? updated.customerPhone)?.normalizedVNPhone, rawPhone.count >= 9 {
-            if let existing = customers.first(where: { $0.normalizedPhone == rawPhone }) {
+            if let existing = customersByPhone[rawPhone] {
                 resolvedCustomer = existing
             } else {
                 let fallbackName = updated.customerNameSnapshot.isEmpty ? "Khách \(rawPhone.phoneLast4)" : updated.customerNameSnapshot

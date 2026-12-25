@@ -312,7 +312,7 @@ private struct CustomerRowCard: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
-                if let img = ImageStorageService.shared.loadImage(relativePath: firstPhotoPath) {
+                if let img = ImageStorageService.shared.loadThumbnail(relativePath: firstPhotoPath, maxPixelSize: 180) {
                     Image(uiImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)

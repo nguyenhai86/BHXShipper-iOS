@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import {
   Banknote,
   CalendarClock,
@@ -26,13 +26,6 @@ import { ShipperStoreProvider, useShipperStore } from './store/useShipperStore'
 import type { Customer, VisualVibe } from './domain'
 import { isCustomerOwing, needsCashHandover } from './domain'
 import { DashboardPage } from './pages/DashboardPage'
-import { OrdersPage } from './pages/OrdersPage'
-import { ScanAIPage } from './pages/ScanAIPage'
-import { CustomersPage } from './pages/CustomersPage'
-import { SalesAndPromisesPage } from './pages/SalesAndPromisesPage'
-import { ReconcilePage } from './pages/ReconcilePage'
-import { ComplaintsPage } from './pages/ComplaintsPage'
-import { SettingsPage } from './pages/SettingsPage'
 import {
   ChangeCalculatorModal,
   CustomerFormModal,
@@ -45,6 +38,24 @@ import type { ZaloModalContext } from './components/modals'
 import { buildMagicSetupLink } from './utils/configTransfer'
 import { copyTextReliable } from './components/common/CopyOVButton'
 import { AuroraStage } from './components/common/AuroraStage'
+
+// Tách chunk các trang phụ để rút gọn bundle ban đầu và khởi động web siêu nhanh
+const OrdersPage = lazy(() => import('./pages/OrdersPage').then((m) => ({ default: m.OrdersPage })))
+const ScanAIPage = lazy(() => import('./pages/ScanAIPage').then((m) => ({ default: m.ScanAIPage })))
+const CustomersPage = lazy(() => import('./pages/CustomersPage').then((m) => ({ default: m.CustomersPage })))
+const SalesAndPromisesPage = lazy(() =>
+  import('./pages/SalesAndPromisesPage').then((m) => ({ default: m.SalesAndPromisesPage }))
+)
+const ReconcilePage = lazy(() => import('./pages/ReconcilePage').then((m) => ({ default: m.ReconcilePage })))
+const ComplaintsPage = lazy(() => import('./pages/ComplaintsPage').then((m) => ({ default: m.ComplaintsPage })))
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })))
+
+const PageLoadingFallback: React.FC = () => (
+  <div className="card" style={{ padding: 36, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10 }}>
+    <Loader2 size={18} className="spin" color="var(--cyan)" />
+    <span style={{ color: 'var(--text-secondary)', fontWeight: 700 }}>Đang tải trang...</span>
+  </div>
+)
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>
@@ -143,12 +154,22 @@ const AppShell: React.FC = () => {
   }, [])
 
   const badges = useMemo(() => {
-    const pendingCash = db.orders.filter(needsCashHandover).length
-    const unpaid = db.orders.filter(isCustomerOwing).length
-    const openPromises = db.customerPromises.filter((p) => !p.isCompleted).length
-    const openComplaints = db.orders.filter((o) => Boolean(o.needsDistanceComplaint) && !o.distanceComplaintResolved).length
+    let pendingCash = 0
+    let unpaid = 0
+    let openComplaints = 0
+    for (const o of db.orders) {
+      if (needsCashHandover(o)) pendingCash++
+      if (isCustomerOwing(o)) unpaid++
+      if (o.needsDistanceComplaint && !o.distanceComplaintResolved) openComplaints++
+    }
+    let openPromises = 0
+    for (const p of db.customerPromises) {
+      if (!p.isCompleted) openPromises++
+    }
     return { pendingCash, unpaid, openPromises, openComplaints }
   }, [db.customerPromises, db.orders])
+
+  const todayLabel = useMemo(() => formatTodayVN(), [])
 
   const hasSupabase = Boolean(settings.supabaseUrl.trim() && settings.supabaseAnonKey.trim())
   const currentMeta = PAGE_META[activeTab]
@@ -364,7 +385,7 @@ const AppShell: React.FC = () => {
               </div>
               <div style={{ minWidth: 0 }}>
                 <h1 className="topbar-title">{currentMeta.title}</h1>
-                <div className="topbar-date">{formatTodayVN()}</div>
+                <div className="topbar-date">{todayLabel}</div>
               </div>
             </div>
 
@@ -426,41 +447,43 @@ const AppShell: React.FC = () => {
 
         <main className="page-body">
           <div key={activeTab} className="page-stage">
-            {activeTab === 'dashboard' && (
-              <DashboardPage
-                onNavigate={navigateTo}
-                onOpenOrder={setSelectedOrderId}
-                onOpenHandover={setHandoverOrderIds}
-                onOpenChangeCalc={(amount, title) => setChangeCalc({ amount, title })}
-                onOpenZalo={setZaloContext}
-              />
-            )}
-            {activeTab === 'orders' && (
-              <OrdersPage
-                onOpenOrder={setSelectedOrderId}
-                onOpenHandover={setHandoverOrderIds}
-                onOpenZalo={setZaloContext}
-              />
-            )}
-            {activeTab === 'scan' && <ScanAIPage onNavigate={navigateTo} />}
-            {activeTab === 'customers' && (
-              <CustomersPage
-                selectedCustomerId={selectedCustomerId}
-                onSelectCustomerId={setSelectedCustomerId}
-                onOpenCustomerForm={setCustomerFormTarget}
-                onOpenOrder={setSelectedOrderId}
-                onOpenZalo={setZaloContext}
-              />
-            )}
-            {activeTab === 'sales' && <SalesAndPromisesPage onOpenZalo={setZaloContext} />}
-            {activeTab === 'reconcile' && (
-              <ReconcilePage
-                onOpenHandover={setHandoverOrderIds}
-                onOpenChangeCalc={(amount, title) => setChangeCalc({ amount, title })}
-              />
-            )}
-            {activeTab === 'complaints' && <ComplaintsPage onOpenOrder={setSelectedOrderId} />}
-            {activeTab === 'settings' && <SettingsPage focusSection={settingsFocus} />}
+            <Suspense fallback={<PageLoadingFallback />}>
+              {activeTab === 'dashboard' && (
+                <DashboardPage
+                  onNavigate={navigateTo}
+                  onOpenOrder={setSelectedOrderId}
+                  onOpenHandover={setHandoverOrderIds}
+                  onOpenChangeCalc={(amount, title) => setChangeCalc({ amount, title })}
+                  onOpenZalo={setZaloContext}
+                />
+              )}
+              {activeTab === 'orders' && (
+                <OrdersPage
+                  onOpenOrder={setSelectedOrderId}
+                  onOpenHandover={setHandoverOrderIds}
+                  onOpenZalo={setZaloContext}
+                />
+              )}
+              {activeTab === 'scan' && <ScanAIPage onNavigate={navigateTo} />}
+              {activeTab === 'customers' && (
+                <CustomersPage
+                  selectedCustomerId={selectedCustomerId}
+                  onSelectCustomerId={setSelectedCustomerId}
+                  onOpenCustomerForm={setCustomerFormTarget}
+                  onOpenOrder={setSelectedOrderId}
+                  onOpenZalo={setZaloContext}
+                />
+              )}
+              {activeTab === 'sales' && <SalesAndPromisesPage onOpenZalo={setZaloContext} />}
+              {activeTab === 'reconcile' && (
+                <ReconcilePage
+                  onOpenHandover={setHandoverOrderIds}
+                  onOpenChangeCalc={(amount, title) => setChangeCalc({ amount, title })}
+                />
+              )}
+              {activeTab === 'complaints' && <ComplaintsPage onOpenOrder={setSelectedOrderId} />}
+              {activeTab === 'settings' && <SettingsPage focusSection={settingsFocus} />}
+            </Suspense>
           </div>
         </main>
       </div>

@@ -823,7 +823,7 @@ struct OrderRowCard: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             Group {
-                if let img = ImageStorageService.shared.loadImage(relativePath: order.localImagePath) {
+                if let img = ImageStorageService.shared.loadThumbnail(relativePath: order.localImagePath, maxPixelSize: 180) {
                     Image(uiImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)

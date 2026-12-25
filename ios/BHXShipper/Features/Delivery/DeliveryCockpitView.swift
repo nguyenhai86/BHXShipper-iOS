@@ -1177,7 +1177,7 @@ struct DeliveryCockpitView: View {
 
         return VStack(spacing: 10) {
             HStack(spacing: 10) {
-                if let img = ImageStorageService.shared.loadImage(relativePath: thumbPath) {
+                if let img = ImageStorageService.shared.loadThumbnail(relativePath: thumbPath, maxPixelSize: 180) {
                     Image(uiImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)

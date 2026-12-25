@@ -43,9 +43,11 @@ export function isValidBHXInvoiceCode(code: string): boolean {
   return /^OV\d{15}$/.test(clean)
 }
 
+const VND_NUMBER_FMT = new Intl.NumberFormat('vi-VN')
+
 export function formatVND(amount: number): string {
   const safe = Math.round(Number.isFinite(amount) ? amount : 0)
-  return safe.toLocaleString('vi-VN') + 'đ'
+  return VND_NUMBER_FMT.format(safe) + 'đ'
 }
 
 export function compactVND(amount: number): string {
@@ -94,7 +96,11 @@ export function shortTimeVN(iso: string): string {
 export function shortDateTimeVN(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
-  return `${shortDateVN(iso)}/${d.getFullYear()} ${shortTimeVN(iso)}`
+  const day = String(d.getDate()).padStart(2, '0')
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${day}/${m}/${d.getFullYear()} ${hh}:${mm}`
 }
 
 export function statusMeta(status: OrderStatus): { label: string; tone: string } {

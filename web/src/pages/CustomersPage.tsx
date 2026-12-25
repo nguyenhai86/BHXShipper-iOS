@@ -35,6 +35,8 @@ interface CustomersPageProps {
   onOpenZalo: (ctx: ZaloModalContext) => void
 }
 
+const CUSTOMERS_PAGE_SIZE = 60
+
 const AVATAR_GRADIENTS = [
   'linear-gradient(135deg, #10b981, #059669)',
   'linear-gradient(135deg, #0ea5e9, #0284c7)',
@@ -70,6 +72,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
 }) => {
   const {
     db,
+    getCustomerById,
     deleteCustomer,
     upsertPromise,
     togglePromiseCompleted,
@@ -79,6 +82,16 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
 
   const [query, setQuery] = useState('')
   const [sevFilter, setSevFilter] = useState<'all' | CustomerSeverity>('all')
+  const filterKey = `${query}|${sevFilter}`
+  const [paging, setPaging] = useState<{ key: string; limit: number }>({ key: filterKey, limit: CUSTOMERS_PAGE_SIZE })
+  const visibleLimit = paging.key === filterKey ? paging.limit : CUSTOMERS_PAGE_SIZE
+  const setVisibleLimit = (updater: number | ((prev: number) => number)) => {
+    setPaging((prev) => {
+      const base = prev.key === filterKey ? prev.limit : CUSTOMERS_PAGE_SIZE
+      const next = typeof updater === 'function' ? updater(base) : updater
+      return { key: filterKey, limit: next }
+    })
+  }
   const [detailTab, setDetailTab] = useState<'orders' | 'promises' | 'interests'>('orders')
   const [quickPromise, setQuickPromise] = useState('')
   const [quickInterest, setQuickInterest] = useState('')
@@ -96,6 +109,11 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
     return map
   }, [db.orders])
 
+  const gpsCustomerCount = useMemo(
+    () => db.customers.reduce((acc, c) => acc + (c.latitude != null && c.longitude != null ? 1 : 0), 0),
+    [db.customers]
+  )
+
   const filtered = useMemo(() => {
     const q = vietnameseNormalized(query)
     return db.customers.filter((c) => {
@@ -108,13 +126,15 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
     })
   }, [db.customers, query, sevFilter])
 
+  const visibleCustomers = useMemo(() => filtered.slice(0, visibleLimit), [filtered, visibleLimit])
+
   const activeCustomer = useMemo(() => {
     if (selectedCustomerId) {
-      const found = db.customers.find((c) => c.id === selectedCustomerId)
+      const found = getCustomerById(selectedCustomerId)
       if (found) return found
     }
     return filtered[0] || null
-  }, [db.customers, filtered, selectedCustomerId])
+  }, [filtered, getCustomerById, selectedCustomerId])
 
   const activeOrders = useMemo(
     () => (activeCustomer ? db.orders.filter((o) => o.customerId === activeCustomer.id) : []),
@@ -187,7 +207,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
           <div className="banner-metric-chip">
             <span className="banner-metric-label">Có tọa độ GPS</span>
             <span className="banner-metric-val" style={{ color: '#6ee7b7' }}>
-              {db.customers.filter((c) => c.latitude != null && c.longitude != null).length} nhà
+              {gpsCustomerCount} nhà
             </span>
           </div>
           <button className="btn btn-white" onClick={() => onOpenCustomerForm({})}>
@@ -239,67 +259,79 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
               <div>Chưa có khách hàng nào.</div>
             </div>
           ) : (
-            filtered.map((c) => {
-              const sev = severityMeta(c.severity)
-              const stat = customerStats.get(c.id) || { orderCount: 0, spent: 0, debt: 0 }
-              const isSelected = activeCustomer?.id === c.id
-              const av = customerAvatarStyle(c.name)
-              return (
+            <>
+              {visibleCustomers.map((c) => {
+                const sev = severityMeta(c.severity)
+                const stat = customerStats.get(c.id) || { orderCount: 0, spent: 0, debt: 0 }
+                const isSelected = activeCustomer?.id === c.id
+                const av = customerAvatarStyle(c.name)
+                return (
+                  <button
+                    key={c.id}
+                    onClick={() => onSelectCustomerId(c.id)}
+                    className="interactive-row"
+                    style={{
+                      textAlign: 'left',
+                      width: '100%',
+                      padding: '10px 12px',
+                      flexWrap: 'nowrap',
+                      alignItems: 'center',
+                      borderColor: isSelected ? 'var(--brand-bright)' : undefined,
+                      background: isSelected
+                        ? 'linear-gradient(120deg, var(--brand-soft), color-mix(in srgb, var(--blue-soft) 35%, var(--surface)))'
+                        : undefined,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div className="customer-avatar" style={{ background: av.background }}>
+                      {av.initials}
+                    </div>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="row-stack" style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}>
+                        <strong
+                          style={{
+                            fontSize: 13.5,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {c.name}
+                        </strong>
+                        <div className="row-stack" style={{ gap: 4, flexShrink: 0 }}>
+                          {stat.debt > 0 && <span className="badge red">Nợ {formatVND(stat.debt)}</span>}
+                          {c.severity !== 'neutral' && <span className={`badge ${sev.tone}`}>{sev.shortLabel}</span>}
+                        </div>
+                      </div>
+                      <div className="row-stack" style={{ justifyContent: 'space-between', marginTop: 3 }}>
+                        <span className="mono field-hint">{c.phone || 'Chưa có SĐT'}</span>
+                        <span className="badge neutral" style={{ padding: '1px 7px', fontSize: 11 }}>
+                          {stat.orderCount} đơn
+                        </span>
+                      </div>
+                      {c.address && (
+                        <div
+                          className="field-hint"
+                          style={{ marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                        >
+                          {c.address}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                )
+              })}
+              {filtered.length > visibleCustomers.length && (
                 <button
-                  key={c.id}
-                  onClick={() => onSelectCustomerId(c.id)}
-                  className="interactive-row"
-                  style={{
-                    textAlign: 'left',
-                    width: '100%',
-                    padding: '10px 12px',
-                    flexWrap: 'nowrap',
-                    alignItems: 'center',
-                    borderColor: isSelected ? 'var(--brand-bright)' : undefined,
-                    background: isSelected
-                      ? 'linear-gradient(120deg, var(--brand-soft), color-mix(in srgb, var(--blue-soft) 35%, var(--surface)))'
-                      : undefined,
-                    cursor: 'pointer',
-                  }}
+                  className="btn btn-sm"
+                  style={{ width: '100%', marginTop: 4 }}
+                  onClick={() => setVisibleLimit((n) => n + CUSTOMERS_PAGE_SIZE)}
                 >
-                  <div className="customer-avatar" style={{ background: av.background }}>
-                    {av.initials}
-                  </div>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div className="row-stack" style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}>
-                      <strong
-                        style={{
-                          fontSize: 13.5,
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {c.name}
-                      </strong>
-                      <div className="row-stack" style={{ gap: 4, flexShrink: 0 }}>
-                        {stat.debt > 0 && <span className="badge red">Nợ {formatVND(stat.debt)}</span>}
-                        {c.severity !== 'neutral' && <span className={`badge ${sev.tone}`}>{sev.shortLabel}</span>}
-                      </div>
-                    </div>
-                    <div className="row-stack" style={{ justifyContent: 'space-between', marginTop: 3 }}>
-                      <span className="mono field-hint">{c.phone || 'Chưa có SĐT'}</span>
-                      <span className="badge neutral" style={{ padding: '1px 7px', fontSize: 11 }}>
-                        {stat.orderCount} đơn
-                      </span>
-                    </div>
-                    {c.address && (
-                      <div
-                        className="field-hint"
-                        style={{ marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                      >
-                        {c.address}
-                      </div>
-                    )}
-                  </div>
+                  Xem thêm {Math.min(CUSTOMERS_PAGE_SIZE, filtered.length - visibleCustomers.length)} khách (còn{' '}
+                  {filtered.length - visibleCustomers.length})
                 </button>
-              )
-            })
+              )}
+            </>
           )}
         </div>
       </div>
@@ -454,6 +486,8 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                       <img
                         src={p.cloudUrl || ''}
                         alt="Ảnh nhà khách"
+                        loading="lazy"
+                        decoding="async"
                         style={{
                           width: 112,
                           height: 84,
