@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useDeferredValue, useMemo, useState } from 'react'
 import {
   Barcode,
   CalendarClock,
@@ -81,8 +81,9 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
   } = useShipperStore()
 
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [sevFilter, setSevFilter] = useState<'all' | CustomerSeverity>('all')
-  const filterKey = `${query}|${sevFilter}`
+  const filterKey = `${deferredQuery}|${sevFilter}`
   const [paging, setPaging] = useState<{ key: string; limit: number }>({ key: filterKey, limit: CUSTOMERS_PAGE_SIZE })
   const visibleLimit = paging.key === filterKey ? paging.limit : CUSTOMERS_PAGE_SIZE
   const setVisibleLimit = (updater: number | ((prev: number) => number)) => {
@@ -115,7 +116,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
   )
 
   const filtered = useMemo(() => {
-    const q = vietnameseNormalized(query)
+    const q = vietnameseNormalized(deferredQuery)
     return db.customers.filter((c) => {
       if (sevFilter !== 'all' && c.severity !== sevFilter) return false
       if (q) {
@@ -124,7 +125,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
       }
       return true
     })
-  }, [db.customers, query, sevFilter])
+  }, [db.customers, deferredQuery, sevFilter])
 
   const visibleCustomers = useMemo(() => filtered.slice(0, visibleLimit), [filtered, visibleLimit])
 

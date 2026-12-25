@@ -10,10 +10,10 @@ extension AppStore {
     func hasExistingOrderWithReceiptImage(invoiceCode: String) -> Bool {
         let norm = invoiceCode.normalizedOVCode
         guard norm.isValidBHXInvoiceCode else { return false }
-        return orders.contains { order in
-            order.invoiceCode.normalizedOVCode == norm &&
-            (order.localImagePath != nil || !(order.cloudImageUrl ?? "").isEmpty)
+        if let order = ordersByOVCode[norm] {
+            return order.localImagePath != nil || !(order.cloudImageUrl ?? "").isEmpty
         }
+        return false
     }
 
     /// Đánh dấu / Bỏ đánh dấu "Không có Zalo" bằng cột chuẩn `hasNoZalo`

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useDeferredValue, useMemo, useState } from 'react'
 import {
   Check,
   Copy,
@@ -53,12 +53,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
   } = useShipperStore()
 
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [dateFilter, setDateFilter] = useState<DateFilter>('today')
   const [statusFilter, setStatusFilter] = useState<'ALL' | OrderStatus>('ALL')
   const [paymentFilter, setPaymentFilter] = useState<'ALL' | PaymentMethod>('ALL')
   const [onlyUnpaid, setOnlyUnpaid] = useState(false)
   const [onlyComplaints, setOnlyComplaints] = useState(false)
-  const filterKey = `${query}|${dateFilter}|${statusFilter}|${paymentFilter}|${onlyUnpaid}|${onlyComplaints}`
+  const filterKey = `${deferredQuery}|${dateFilter}|${statusFilter}|${paymentFilter}|${onlyUnpaid}|${onlyComplaints}`
   const [paging, setPaging] = useState<{ key: string; limit: number }>({ key: filterKey, limit: ORDERS_PAGE_SIZE })
   const visibleLimit = paging.key === filterKey ? paging.limit : ORDERS_PAGE_SIZE
   const setVisibleLimit = (updater: number | ((prev: number) => number)) => {
@@ -89,7 +90,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
   const [mPaid, setMPaid] = useState(true)
 
   const filteredOrders = useMemo(() => {
-    const q = vietnameseNormalized(query)
+    const q = vietnameseNormalized(deferredQuery)
     const now = Date.now()
     const startOfMonth = new Date()
     startOfMonth.setDate(1)
@@ -112,7 +113,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onOpenOrder, onOpenHando
       }
       return true
     })
-  }, [dateFilter, db.orders, onlyComplaints, onlyUnpaid, paymentFilter, query, resolveOrderCustomerName, statusFilter])
+  }, [dateFilter, db.orders, deferredQuery, onlyComplaints, onlyUnpaid, paymentFilter, resolveOrderCustomerName, statusFilter])
 
   const visibleOrders = useMemo(
     () => filteredOrders.slice(0, visibleLimit),

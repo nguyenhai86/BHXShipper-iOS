@@ -33,7 +33,9 @@ extension AppStore {
         defer { isSyncing = false }
 
         let summary = await SupabaseSyncService.shared.pullFromSupabase(settings: settings)
-        reloadAll()
+        if summary.totalRestored > 0 {
+            reloadAll()
+        }
 
         if let err = summary.errorMessage {
             lastSyncMessage = "Lỗi tải về: \(err)"
@@ -42,10 +44,15 @@ extension AppStore {
             var updated = settings
             updated.lastSyncDate = Date()
             updateSettings(updated)
-            let promiseText = summary.restoredPromises > 0 ? ", \(summary.restoredPromises) hẹn/nợ" : ""
-            let interestText = summary.restoredInterests > 0 ? ", \(summary.restoredInterests) chào hàng" : ""
-            lastSyncMessage = "Tải về \(summary.restoredOrders) đơn, \(summary.restoredCustomers) khách, \(summary.restoredCustomerPhotos) ảnh, \(summary.restoredBatches) đợt nộp\(promiseText)\(interestText)."
-            showToast("Đã tải \(summary.totalRestored) mục từ Cloud")
+            if summary.totalRestored == 0 {
+                lastSyncMessage = "Dữ liệu trên iPhone đã khớp mới nhất với Cloud."
+                showToast("Dữ liệu đã mới nhất")
+            } else {
+                let promiseText = summary.restoredPromises > 0 ? ", \(summary.restoredPromises) hẹn/nợ" : ""
+                let interestText = summary.restoredInterests > 0 ? ", \(summary.restoredInterests) chào hàng" : ""
+                lastSyncMessage = "Cập nhật \(summary.restoredOrders) đơn, \(summary.restoredCustomers) khách, \(summary.restoredCustomerPhotos) ảnh, \(summary.restoredBatches) đợt nộp\(promiseText)\(interestText)."
+                showToast("Đã tải \(summary.totalRestored) mục mới từ Cloud")
+            }
             if settings.phoneContactsSyncEnabled && summary.restoredCustomers > 0 {
                 Task {
                     _ = await PhoneContactsSyncService.shared.syncAllCustomers(customers)
@@ -101,52 +108,54 @@ extension AppStore {
         var deletedFiles = 0
         var freedBytes: Int64 = 0
 
-        for var order in orders where order.syncStatus == .synced && !(order.cloudImageUrl ?? "").isEmpty {
-            if olderThanDays > 0 && order.deliveryTime > cutoff { continue }
-            var changed = false
-            if let local = order.localImagePath, !local.isEmpty {
-                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
-                ImageStorageService.shared.deleteImage(relativePath: local)
-                order.localImagePath = nil
-                if sz > 0 { deletedFiles += 1; freedBytes += sz }
-                changed = true
+        DatabaseManager.shared.performInTransaction {
+            for var order in orders where order.syncStatus == .synced && !(order.cloudImageUrl ?? "").isEmpty {
+                if olderThanDays > 0 && order.deliveryTime > cutoff { continue }
+                var changed = false
+                if let local = order.localImagePath, !local.isEmpty {
+                    let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
+                    ImageStorageService.shared.deleteImage(relativePath: local)
+                    order.localImagePath = nil
+                    if sz > 0 { deletedFiles += 1; freedBytes += sz }
+                    changed = true
+                }
+                if let orig = order.originalBatchImagePath, !orig.isEmpty {
+                    let sz = ImageStorageService.shared.fileSizeBytes(relativePath: orig)
+                    ImageStorageService.shared.deleteImage(relativePath: orig)
+                    order.originalBatchImagePath = nil
+                    if sz > 0 { deletedFiles += 1; freedBytes += sz }
+                    changed = true
+                }
+                if changed {
+                    DatabaseManager.shared.upsertOrder(order)
+                }
             }
-            if let orig = order.originalBatchImagePath, !orig.isEmpty {
-                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: orig)
-                ImageStorageService.shared.deleteImage(relativePath: orig)
-                order.originalBatchImagePath = nil
-                if sz > 0 { deletedFiles += 1; freedBytes += sz }
-                changed = true
+
+            for var photo in customerPhotos where photo.syncStatus == .synced && !(photo.cloudUrl ?? "").isEmpty {
+                if olderThanDays > 0 && photo.updatedAt > cutoff { continue }
+                if let local = photo.localPath, !local.isEmpty {
+                    let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
+                    ImageStorageService.shared.deleteImage(relativePath: local)
+                    photo.localPath = nil
+                    if sz > 0 { deletedFiles += 1; freedBytes += sz }
+                    DatabaseManager.shared.upsertCustomerPhoto(photo)
+                }
             }
-            if changed {
-                DatabaseManager.shared.upsertOrder(order)
+
+            for var batch in handoverBatches where batch.syncStatus == .synced && !(batch.collageCloudUrl ?? "").isEmpty {
+                if olderThanDays > 0 && batch.handoverTime > cutoff { continue }
+                if let local = batch.collageLocalPath, !local.isEmpty {
+                    let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
+                    ImageStorageService.shared.deleteImage(relativePath: local)
+                    batch.collageLocalPath = nil
+                    if sz > 0 { deletedFiles += 1; freedBytes += sz }
+                    DatabaseManager.shared.upsertHandoverBatch(batch)
+                }
             }
         }
 
-        for var photo in customerPhotos where photo.syncStatus == .synced && !(photo.cloudUrl ?? "").isEmpty {
-            if olderThanDays > 0 && photo.updatedAt > cutoff { continue }
-            if let local = photo.localPath, !local.isEmpty {
-                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
-                ImageStorageService.shared.deleteImage(relativePath: local)
-                photo.localPath = nil
-                if sz > 0 { deletedFiles += 1; freedBytes += sz }
-                DatabaseManager.shared.upsertCustomerPhoto(photo)
-            }
-        }
-
-        for var batch in handoverBatches where batch.syncStatus == .synced && !(batch.collageCloudUrl ?? "").isEmpty {
-            if olderThanDays > 0 && batch.handoverTime > cutoff { continue }
-            if let local = batch.collageLocalPath, !local.isEmpty {
-                let sz = ImageStorageService.shared.fileSizeBytes(relativePath: local)
-                ImageStorageService.shared.deleteImage(relativePath: local)
-                batch.collageLocalPath = nil
-                if sz > 0 { deletedFiles += 1; freedBytes += sz }
-                DatabaseManager.shared.upsertHandoverBatch(batch)
-            }
-        }
-
-        reloadAll()
         if deletedFiles > 0 {
+            reloadAll()
             showToast("Đã giải phóng \(ImageStorageService.formatBytes(freedBytes)) (\(deletedFiles) ảnh)")
         } else {
             showToast("Không có ảnh đã lên Cloud cần dọn")
@@ -155,7 +164,7 @@ extension AppStore {
     }
 
 
-    // MARK: - Sync Orchestration (6 bảng, 2 chiều)
+    // MARK: - Sync Orchestration (7 bảng, 2 chiều)
 
     func syncNow(silentIfNotConfigured: Bool = false) async {
         guard settings.isSupabaseConfigured else {
@@ -171,7 +180,9 @@ extension AppStore {
         defer { isSyncing = false }
 
         let summary = await SupabaseSyncService.shared.syncAllPending(settings: settings)
-        reloadAll()
+        if summary.totalSynced > 0 || summary.failedCount > 0 {
+            reloadAll()
+        }
 
         if summary.failedCount == 0 {
             var updated = settings
@@ -230,10 +241,12 @@ extension AppStore {
                 let summary = await SupabaseSyncService.shared.pullFromSupabase(settings: settings)
                 isSyncing = false
                 if summary.errorMessage == nil {
-                    var updated = settings
-                    updated.lastSyncDate = Date()
-                    updateSettings(updated)
-                    reloadAll()
+                    if summary.totalRestored > 0 {
+                        var updated = settings
+                        updated.lastSyncDate = Date()
+                        updateSettings(updated)
+                        reloadAll()
+                    }
                 }
             }
         }

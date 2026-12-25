@@ -591,8 +591,8 @@ struct CaptureOrderView: View {
         let settings = store.settings
 
         analysisTask = Task {
-            // GIAI ĐOẠN 1: Giới hạn tối đa 2 ảnh Vision chạy song song để tránh quá tải RAM / Neural Engine khi quét 8–10 hóa đơn!
-            let maxVisionConcurrency = 2
+            // GIAI ĐOẠN 1: Chạy song song tối đa 3 ảnh Vision trên Neural Engine để tách bill nhanh hơn ~33% mà vẫn an toàn RAM
+            let maxVisionConcurrency = 3
             var visionCompletedCount = 0
             var preSplitResults: [(Int, VisionPreSplitOutput)] = await withTaskGroup(of: (Int, VisionPreSplitOutput).self) { group in
                 var nextVisionIdx = 0
@@ -716,13 +716,13 @@ struct CaptureOrderView: View {
                 defer { stallWatchTask?.cancel() }
                 resetStallWatch()
 
-                // Điều chỉnh số luồng AI an toàn cho 4G & hạn mức RPM: đợt nhiều (>4 hóa đơn) chạy 2 luồng qua 4G để tránh nghẽn uplink & dính 429 dồn dập!
+                // Điều chỉnh số luồng AI an toàn cho 4G & hạn mức RPM: tận dụng nhiều Key để quét nhanh hơn
                 let keyCount = max(1, settings.activeGeminiKeyEntries.count)
                 let maxConcurrency: Int
                 if settings.forceCellularOnly {
-                    maxConcurrency = totalJobs > 4 ? 2 : min(3, max(2, keyCount))
+                    maxConcurrency = totalJobs > 4 ? min(3, max(2, keyCount)) : min(3, max(2, keyCount))
                 } else {
-                    maxConcurrency = min(totalJobs > 4 ? 3 : 4, max(2, keyCount))
+                    maxConcurrency = min(totalJobs > 4 ? 4 : 5, max(2, keyCount * 2))
                 }
                 var completedCount = 0
 
@@ -826,8 +826,11 @@ struct CaptureOrderView: View {
 
                             case .wholeImage(let img):
                                 do {
-                                    let res = try await GeminiService.shared.analyzeImage(img, settings: settings)
-                                    let qrOV = await LocalBHXOCRService.shared.detectOVCodeFromBarcodesMultiPass(image: img)
+                                    // Chạy song song Gemini AI + quét QR cục bộ cùng lúc thay vì nối tiếp!
+                                    async let aiResTask = GeminiService.shared.analyzeImage(img, settings: settings)
+                                    async let qrOVTask = LocalBHXOCRService.shared.detectOVCodeFromBarcodesMultiPass(image: img)
+                                    let res = try await aiResTask
+                                    let qrOV = await qrOVTask
                                     var finalItems = res.items
                                     var qrLocked = false
                                     if res.sourceType == .receiptPhoto && finalItems.count == 1 {

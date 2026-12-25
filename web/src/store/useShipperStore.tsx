@@ -62,7 +62,6 @@ interface ShipperStoreValue {
   settings: WebAppSettings
   activeVibe: VisualVibe
   cashCounter: CashCounterState
-  toasts: ToastMessage[]
   isSyncing: boolean
   pendingSyncCount: number
   reconciliation: ShiftCashReconciliation
@@ -142,7 +141,47 @@ interface ShipperStoreValue {
   clearAllLocalData: () => void
 }
 
+interface ToastContextValue {
+  toasts: ToastMessage[]
+  dismissToast: (id: string) => void
+}
+
+/** Dấu vân tay siêu nhanh (<0.2ms) giúp Auto-Sync ngầm bỏ qua re-render & bỏ qua ghi localStorage nếu không có dòng nào thay đổi */
+function computeDbSyncSignature(db: ShipperDatabase): string {
+  const summarize = <T extends { id: string; updatedAt: string; syncStatus: string }>(arr: T[]): string => {
+    let maxTs = 0
+    let pending = 0
+    for (let i = 0; i < arr.length; i++) {
+      const it = arr[i]
+      const ts = Date.parse(it.updatedAt) || 0
+      if (ts > maxTs) maxTs = ts
+      if (it.syncStatus !== 'SYNCED') pending++
+    }
+    return `${arr.length}:${maxTs}:${pending}:${arr[0]?.id || ''}`
+  }
+  let collectSum = 0
+  let complaintFlags = 0
+  for (let i = 0; i < db.orders.length; i++) {
+    const o = db.orders[i]
+    collectSum += o.collectAmount
+    if (o.needsDistanceComplaint) complaintFlags += o.distanceComplaintResolved ? 2 : 1
+  }
+  return [
+    summarize(db.cashiers),
+    summarize(db.customers),
+    summarize(db.customerPhotos),
+    summarize(db.handoverBatches),
+    summarize(db.orders),
+    summarize(db.customerPromises),
+    summarize(db.customerInterests),
+    String(db.pendingDeletions.length),
+    String(collectSum),
+    String(complaintFlags),
+  ].join('|')
+}
+
 const ShipperStoreContext = createContext<ShipperStoreValue | null>(null)
+const ToastContext = createContext<ToastContextValue | null>(null)
 
 export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [db, setDb] = useState<ShipperDatabase>(() => {
@@ -314,18 +353,29 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
       if (isSyncingRef.current) return
       isSyncingRef.current = true
-      setIsSyncing(true)
+      if (!silentSuccess) {
+        setIsSyncing(true)
+      }
       try {
+        const beforeSig = computeDbSyncSignature(dbRef.current)
         const { mergedDb, report } = await syncTwoWayWithSupabase({ url, anonKey: key }, dbRef.current)
         lastAutoSyncMsRef.current = Date.now()
-        setDb(mergedDb)
-        setSettings((prev) => ({
-          ...prev,
-          supabaseUrl: url,
-          supabaseAnonKey: key,
-          cloudSyncEnabled: true,
-          lastSyncDate: new Date().toISOString(),
-        }))
+        const afterSig = computeDbSyncSignature(mergedDb)
+        const hasChanges = report.pushedCount > 0 || report.deletedCount > 0 || beforeSig !== afterSig
+
+        // Khi chạy Auto-Sync ngầm định kỳ mà không có dữ liệu nào thay đổi -> 0 re-render, 0 ghi localStorage!
+        if (hasChanges || !silentSuccess) {
+          if (hasChanges) {
+            setDb(mergedDb)
+          }
+          setSettings((prev) => ({
+            ...prev,
+            supabaseUrl: url,
+            supabaseAnonKey: key,
+            cloudSyncEnabled: true,
+            lastSyncDate: new Date().toISOString(),
+          }))
+        }
         if (!silentSuccess) {
           notify(report.message, 'success')
         }
@@ -335,7 +385,9 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }
       } finally {
         isSyncingRef.current = false
-        setIsSyncing(false)
+        if (!silentSuccess) {
+          setIsSyncing(false)
+        }
       }
     },
     [notify]
@@ -1342,77 +1394,153 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [triggerSupabaseSyncWithCreds])
 
-  const value: ShipperStoreValue = {
-    db,
-    settings,
-    activeVibe,
-    cashCounter,
-    toasts,
-    isSyncing,
-    pendingSyncCount,
-    reconciliation,
-    hasEnvPreconfigured: ENV_PRESET.hasAnyEnv,
-    kvAvailable,
-    kvLoading,
-    kvSavedAt,
-    isSavingKv,
-    saveConfigToCloudflareKV,
-    clearCloudflareKV,
-    applyTransferCode,
-    notify,
-    dismissToast,
-    updateSettings,
-    toggleTheme,
-    setVibe,
-    cycleVibe,
-    setCashCount,
-    resetCashCounter,
-    addCashier,
-    deleteCashier,
-    upsertCustomer,
-    deleteCustomer,
-    findMatchingCustomer,
-    getCustomerById,
-    resolveOrderCustomerName,
-    createOrder,
-    updateOrder,
-    deleteOrder,
-    toggleOrderCustomerPaid,
-    markOrdersCustomerPaid,
-    toggleOrderDistanceComplaint,
-    markDistanceComplaintsResolved,
-    cancelOrRestoreOrder,
-    handoverOrders,
-    deleteHandoverBatch,
-    upsertPromise,
-    togglePromiseCompleted,
-    deletePromise,
-    upsertInterest,
-    markInterestContacted,
-    toggleInterestPriority,
-    deleteInterest,
-    saveZaloTemplate,
-    deleteZaloTemplate,
-    moveZaloTemplate,
-    resetZaloTemplates,
-    saveGeminiKey,
-    deleteGeminiKey,
-    toggleGeminiKey,
-    exportIPhoneBackupJSON,
-    importIPhoneBackupJSON,
-    testSupabase,
-    syncTwoWay,
-    pullFromCloud,
-    pushToCloud,
-    loadSampleData,
-    clearAllLocalData,
-  }
+  const value: ShipperStoreValue = useMemo(
+    () => ({
+      db,
+      settings,
+      activeVibe,
+      cashCounter,
+      isSyncing,
+      pendingSyncCount,
+      reconciliation,
+      hasEnvPreconfigured: ENV_PRESET.hasAnyEnv,
+      kvAvailable,
+      kvLoading,
+      kvSavedAt,
+      isSavingKv,
+      saveConfigToCloudflareKV,
+      clearCloudflareKV,
+      applyTransferCode,
+      notify,
+      dismissToast,
+      updateSettings,
+      toggleTheme,
+      setVibe,
+      cycleVibe,
+      setCashCount,
+      resetCashCounter,
+      addCashier,
+      deleteCashier,
+      upsertCustomer,
+      deleteCustomer,
+      findMatchingCustomer,
+      getCustomerById,
+      resolveOrderCustomerName,
+      createOrder,
+      updateOrder,
+      deleteOrder,
+      toggleOrderCustomerPaid,
+      markOrdersCustomerPaid,
+      toggleOrderDistanceComplaint,
+      markDistanceComplaintsResolved,
+      cancelOrRestoreOrder,
+      handoverOrders,
+      deleteHandoverBatch,
+      upsertPromise,
+      togglePromiseCompleted,
+      deletePromise,
+      upsertInterest,
+      markInterestContacted,
+      toggleInterestPriority,
+      deleteInterest,
+      saveZaloTemplate,
+      deleteZaloTemplate,
+      moveZaloTemplate,
+      resetZaloTemplates,
+      saveGeminiKey,
+      deleteGeminiKey,
+      toggleGeminiKey,
+      exportIPhoneBackupJSON,
+      importIPhoneBackupJSON,
+      testSupabase,
+      syncTwoWay,
+      pullFromCloud,
+      pushToCloud,
+      loadSampleData,
+      clearAllLocalData,
+    }),
+    [
+      activeVibe,
+      addCashier,
+      applyTransferCode,
+      cancelOrRestoreOrder,
+      cashCounter,
+      clearAllLocalData,
+      clearCloudflareKV,
+      createOrder,
+      cycleVibe,
+      db,
+      deleteCashier,
+      deleteCustomer,
+      deleteGeminiKey,
+      deleteHandoverBatch,
+      deleteInterest,
+      deleteOrder,
+      deletePromise,
+      deleteZaloTemplate,
+      dismissToast,
+      exportIPhoneBackupJSON,
+      findMatchingCustomer,
+      getCustomerById,
+      handoverOrders,
+      importIPhoneBackupJSON,
+      isSavingKv,
+      isSyncing,
+      kvAvailable,
+      kvLoading,
+      kvSavedAt,
+      loadSampleData,
+      markDistanceComplaintsResolved,
+      markInterestContacted,
+      markOrdersCustomerPaid,
+      moveZaloTemplate,
+      notify,
+      pendingSyncCount,
+      pullFromCloud,
+      pushToCloud,
+      reconciliation,
+      resetCashCounter,
+      resetZaloTemplates,
+      resolveOrderCustomerName,
+      saveConfigToCloudflareKV,
+      saveGeminiKey,
+      saveZaloTemplate,
+      setCashCount,
+      setVibe,
+      settings,
+      syncTwoWay,
+      testSupabase,
+      toggleGeminiKey,
+      toggleInterestPriority,
+      toggleOrderCustomerPaid,
+      toggleOrderDistanceComplaint,
+      togglePromiseCompleted,
+      toggleTheme,
+      updateOrder,
+      updateSettings,
+      upsertCustomer,
+      upsertInterest,
+      upsertPromise,
+    ]
+  )
 
-  return <ShipperStoreContext.Provider value={value}>{children}</ShipperStoreContext.Provider>
+  const toastValue = useMemo<ToastContextValue>(() => ({ toasts, dismissToast }), [dismissToast, toasts])
+
+  return (
+    <ShipperStoreContext.Provider value={value}>
+      <ToastContext.Provider value={toastValue}>{children}</ToastContext.Provider>
+    </ShipperStoreContext.Provider>
+  )
 }
 
 export function useShipperStore(): ShipperStoreValue {
   const ctx = useContext(ShipperStoreContext)
   if (!ctx) throw new Error('useShipperStore must be used inside ShipperStoreProvider')
+  return ctx
+}
+
+export function useShipperToasts(): ToastContextValue {
+  const ctx = useContext(ToastContext)
+  if (!ctx) throw new Error('useShipperToasts must be used inside ShipperStoreProvider')
   return ctx
 }

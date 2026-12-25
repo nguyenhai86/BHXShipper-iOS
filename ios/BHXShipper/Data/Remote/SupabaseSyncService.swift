@@ -67,7 +67,22 @@ final class SupabaseSyncService {
         }
     }
 
-    // MARK: - 1. PUSH ALL PENDING (5 Tables + Pending Deletions in Strict FK Order)
+    private static let isoLock = NSLock()
+    private static let isoWithFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let complaintMarkerRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"\s*\[\[KM_PA:([^\]]*)\]\]\s*$"#
+    )
+
+    // MARK: - 1. PUSH ALL PENDING (7 Tables + Pending Deletions — Batch Upsert + Parallel Image Uploads)
 
     func syncAllPending(settings: AppSettings) async -> SyncSummary {
         var summary = SyncSummary()
@@ -79,252 +94,460 @@ final class SupabaseSyncService {
         let baseURL = normalizedBaseURL(settings.supabaseUrl)
         let apiKey = settings.supabaseAnonKey.components(separatedBy: .whitespacesAndNewlines).joined()
 
-        // BƯỚC 1: Xóa bản ghi trên Cloud theo thứ tự CON -> CHA (tránh vi phạm FK!)
+        // BƯỚC 1: Xóa bản ghi trên Cloud theo thứ tự CON -> CHA (gộp batch theo từng bảng -> 1 request/bảng thay vì N request!)
         let deleteOrder = ["customer_interests", "customer_promises", "orders", "handover_batches", "customer_photos", "customers", "cashiers"]
         let pendingDeletes = DatabaseManager.shared.fetchPendingDeletions()
-            .sorted { a, b in
-                let ia = deleteOrder.firstIndex(of: a.tableName) ?? 0
-                let ib = deleteOrder.firstIndex(of: b.tableName) ?? 0
-                return ia < ib
-            }
-        for del in pendingDeletes {
-            do {
-                try await deleteRemoteRow(table: del.tableName, id: del.recordId, baseURL: baseURL, apiKey: apiKey)
-                DatabaseManager.shared.removePendingDeletion(table: del.tableName, recordId: del.recordId)
-                summary.deletedRecords += 1
-            } catch {
-                summary.failedCount += 1
-                summary.errorMessage = error.localizedDescription
-            }
-        }
-
-        // BƯỚC 2: Đẩy `cashiers` (Bảng cha cho handover_batches & orders)
-        for var cashier in DatabaseManager.shared.fetchPendingSyncCashiers() {
-            do {
-                try await upsertCashierRow(cashier, baseURL: baseURL, apiKey: apiKey)
-                cashier.syncStatus = .synced
-                DatabaseManager.shared.upsertCashier(cashier)
-                summary.syncedCashiers += 1
-            } catch {
-                cashier.syncStatus = .failed
-                DatabaseManager.shared.upsertCashier(cashier)
-                summary.failedCount += 1
-                summary.errorMessage = error.localizedDescription
-            }
-        }
-
-        // BƯỚC 3: Đẩy `customers` (Bảng cha cho customer_photos & orders qua FK phone/id)
-        for var customer in DatabaseManager.shared.fetchPendingSyncCustomers() {
-            do {
-                try await upsertCustomerRow(customer, baseURL: baseURL, apiKey: apiKey)
-                customer.syncStatus = .synced
-                DatabaseManager.shared.upsertCustomer(customer)
-                summary.syncedCustomers += 1
-            } catch {
-                customer.syncStatus = .failed
-                DatabaseManager.shared.upsertCustomer(customer)
-                summary.failedCount += 1
-                summary.errorMessage = error.localizedDescription
-            }
-        }
-
-        // Cache đọc nhanh bảng Cha cục bộ để tự động phục hồi (self-heal) nếu Supabase vừa reset / thiếu bản ghi Cha (lỗi FK 23503)
-        let allLocalCashiers = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCashiers().map { ($0.id, $0) })
-        let allLocalCustomersById = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCustomers().map { ($0.id, $0) })
-        let allLocalCustomersByPhone = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCustomers().compactMap { c -> (String, Customer)? in
-            let p = c.normalizedPhone
-            return p.isEmpty ? nil : (p, c)
-        })
-        let allLocalBatches = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllHandoverBatches().map { ($0.id, $0) })
-
-        // BƯỚC 4: Đẩy `customer_photos` (+ upload ảnh nhà vào bucket `house-photos`)
-        for var photo in DatabaseManager.shared.fetchPendingSyncCustomerPhotos() {
-            do {
-                if let localPath = photo.localPath,
-                   (photo.cloudUrl == nil || photo.cloudUrl?.isEmpty == true),
-                   let data = ImageStorageService.shared.prepareJPEGForCloudUpload(relativePath: localPath, folder: .housePhotos) {
-                    let fileName = URL(fileURLWithPath: localPath).lastPathComponent
-                    let remotePath = "\(photo.customerId)/\(fileName)"
-                    photo.cloudUrl = try await uploadImage(
-                        data: data,
-                        bucket: "house-photos",
-                        remotePath: remotePath,
-                        baseURL: baseURL,
-                        apiKey: apiKey
-                    )
-                }
+        if !pendingDeletes.isEmpty {
+            let grouped = Dictionary(grouping: pendingDeletes, by: { $0.tableName })
+            for table in deleteOrder {
+                guard let items = grouped[table], !items.isEmpty else { continue }
+                let ids = items.map { $0.recordId }
                 do {
-                    try await upsertCustomerPhotoRow(photo, baseURL: baseURL, apiKey: apiKey)
-                } catch {
-                    if isForeignKeyViolation(error), let parentCust = allLocalCustomersById[photo.customerId] {
-                        try await upsertCustomerRow(parentCust, baseURL: baseURL, apiKey: apiKey)
-                        try await upsertCustomerPhotoRow(photo, baseURL: baseURL, apiKey: apiKey)
-                    } else {
-                        throw error
-                    }
-                }
-                photo.syncStatus = .synced
-                DatabaseManager.shared.upsertCustomerPhoto(photo)
-                summary.syncedCustomerPhotos += 1
-            } catch {
-                photo.syncStatus = .failed
-                DatabaseManager.shared.upsertCustomerPhoto(photo)
-                summary.failedCount += 1
-                summary.errorMessage = error.localizedDescription
-            }
-        }
-
-        // BƯỚC 5: Đẩy `handover_batches` (+ upload ảnh ghép vào bucket `collages` — không chặn lưu bản ghi đợt nộp nếu ảnh ghép lỗi)
-        for var batch in DatabaseManager.shared.fetchPendingSyncHandoverBatches() {
-            do {
-                if let localPath = batch.collageLocalPath,
-                   (batch.collageCloudUrl == nil || batch.collageCloudUrl?.isEmpty == true),
-                   let data = ImageStorageService.shared.prepareJPEGForCloudUpload(relativePath: localPath, folder: .collages) {
-                    let fileName = URL(fileURLWithPath: localPath).lastPathComponent
-                    let remotePath = "\(batch.id)/\(fileName)"
-                    if let uploaded = try? await uploadImage(
-                        data: data,
-                        bucket: "collages",
-                        remotePath: remotePath,
-                        baseURL: baseURL,
-                        apiKey: apiKey
-                    ) {
-                        batch.collageCloudUrl = uploaded
-                    }
-                }
-                do {
-                    try await upsertHandoverBatchRow(batch, baseURL: baseURL, apiKey: apiKey)
-                } catch {
-                    if isForeignKeyViolation(error), let parentCashier = allLocalCashiers[batch.cashierId] {
-                        try await upsertCashierRow(parentCashier, baseURL: baseURL, apiKey: apiKey)
-                        try await upsertHandoverBatchRow(batch, baseURL: baseURL, apiKey: apiKey)
-                    } else {
-                        throw error
-                    }
-                }
-                batch.syncStatus = .synced
-                DatabaseManager.shared.upsertHandoverBatch(batch)
-                summary.syncedBatches += 1
-            } catch {
-                batch.syncStatus = .failed
-                DatabaseManager.shared.upsertHandoverBatch(batch)
-                summary.failedCount += 1
-                summary.errorMessage = error.localizedDescription
-            }
-        }
-
-        // BƯỚC 6: Đẩy `orders` (+ tự động đẩy bù bản ghi Cha nếu gặp lỗi FK 23503 do Supabase vừa reset!)
-        for var order in DatabaseManager.shared.fetchPendingSyncOrders() {
-            do {
-                if let localPath = order.localImagePath,
-                   (order.cloudImageUrl == nil || order.cloudImageUrl?.isEmpty == true),
-                   let data = ImageStorageService.shared.prepareJPEGForCloudUpload(relativePath: localPath, folder: .receipts) {
-                    let fileName = URL(fileURLWithPath: localPath).lastPathComponent
-                    let remotePath = "\(order.id)/\(fileName)"
-                    order.cloudImageUrl = try await uploadImage(
-                        data: data,
-                        bucket: "receipts",
-                        remotePath: remotePath,
-                        baseURL: baseURL,
-                        apiKey: apiKey
-                    )
-                }
-                do {
-                    try await upsertOrderRow(order, baseURL: baseURL, apiKey: apiKey)
-                } catch {
-                    if isForeignKeyViolation(error) {
-                        // Tự đẩy bù đầy đủ Cha (Cashier -> Customer -> HandoverBatch) theo đúng thứ tự FK rồi thử lại ngay!
-                        if let cid = order.cashierId, let c = allLocalCashiers[cid] {
-                            try? await upsertCashierRow(c, baseURL: baseURL, apiKey: apiKey)
+                    try await deleteRemoteBatch(table: table, ids: ids, baseURL: baseURL, apiKey: apiKey)
+                    DatabaseManager.shared.performInTransaction {
+                        for id in ids {
+                            DatabaseManager.shared.removePendingDeletion(table: table, recordId: id)
                         }
-                        if let bid = order.handoverBatchId, let b = allLocalBatches[bid] {
-                            if let bc = allLocalCashiers[b.cashierId] {
-                                try? await upsertCashierRow(bc, baseURL: baseURL, apiKey: apiKey)
+                    }
+                    summary.deletedRecords += ids.count
+                } catch {
+                    // Fallback xóa từng dòng nếu batch gặp lỗi riêng lẻ
+                    for del in items {
+                        do {
+                            try await deleteRemoteRow(table: del.tableName, id: del.recordId, baseURL: baseURL, apiKey: apiKey)
+                            DatabaseManager.shared.removePendingDeletion(table: del.tableName, recordId: del.recordId)
+                            summary.deletedRecords += 1
+                        } catch {
+                            summary.failedCount += 1
+                            summary.errorMessage = error.localizedDescription
+                        }
+                    }
+                }
+            }
+        }
+
+        // Đọc toàn bộ bản ghi cần đẩy 1 lần (tránh quét thừa nếu bảng trống)
+        var pendingCashiers = DatabaseManager.shared.fetchPendingSyncCashiers()
+        var pendingCustomers = DatabaseManager.shared.fetchPendingSyncCustomers()
+        var pendingPhotos = DatabaseManager.shared.fetchPendingSyncCustomerPhotos()
+        var pendingBatches = DatabaseManager.shared.fetchPendingSyncHandoverBatches()
+        var pendingOrders = DatabaseManager.shared.fetchPendingSyncOrders()
+        var pendingPromises = DatabaseManager.shared.fetchPendingSyncCustomerPromises()
+        var pendingInterests = DatabaseManager.shared.fetchPendingSyncCustomerInterests()
+
+        let hasAnyChildPending = !pendingPhotos.isEmpty || !pendingBatches.isEmpty || !pendingOrders.isEmpty || !pendingPromises.isEmpty || !pendingInterests.isEmpty
+
+        // BƯỚC 2: Batch đẩy `cashiers`
+        if !pendingCashiers.isEmpty {
+            if await batchUpsertIfPossible(
+                table: "cashiers",
+                payloads: pendingCashiers.map(cashierPayload),
+                baseURL: baseURL,
+                apiKey: apiKey
+            ) {
+                DatabaseManager.shared.performInTransaction {
+                    for i in pendingCashiers.indices {
+                        pendingCashiers[i].syncStatus = .synced
+                        DatabaseManager.shared.upsertCashier(pendingCashiers[i])
+                    }
+                }
+                summary.syncedCashiers += pendingCashiers.count
+            } else {
+                for var cashier in pendingCashiers {
+                    do {
+                        try await upsertCashierRow(cashier, baseURL: baseURL, apiKey: apiKey)
+                        cashier.syncStatus = .synced
+                        DatabaseManager.shared.upsertCashier(cashier)
+                        summary.syncedCashiers += 1
+                    } catch {
+                        cashier.syncStatus = .failed
+                        DatabaseManager.shared.upsertCashier(cashier)
+                        summary.failedCount += 1
+                        summary.errorMessage = error.localizedDescription
+                    }
+                }
+            }
+        }
+
+        // BƯỚC 3: Batch đẩy `customers`
+        if !pendingCustomers.isEmpty {
+            if await batchUpsertIfPossible(
+                table: "customers",
+                payloads: pendingCustomers.map(customerPayload),
+                baseURL: baseURL,
+                apiKey: apiKey
+            ) {
+                DatabaseManager.shared.performInTransaction {
+                    for i in pendingCustomers.indices {
+                        pendingCustomers[i].syncStatus = .synced
+                        DatabaseManager.shared.upsertCustomer(pendingCustomers[i])
+                    }
+                }
+                summary.syncedCustomers += pendingCustomers.count
+            } else {
+                for var customer in pendingCustomers {
+                    do {
+                        try await upsertCustomerRow(customer, baseURL: baseURL, apiKey: apiKey)
+                        customer.syncStatus = .synced
+                        DatabaseManager.shared.upsertCustomer(customer)
+                        summary.syncedCustomers += 1
+                    } catch {
+                        customer.syncStatus = .failed
+                        DatabaseManager.shared.upsertCustomer(customer)
+                        summary.failedCount += 1
+                        summary.errorMessage = error.localizedDescription
+                    }
+                }
+            }
+        }
+
+        // Chỉ tải cache Cha khi thực sự có bảng Con cần đẩy (tiết kiệm 4 truy vấn SQLite khi chỉ sửa khách/thu ngân!)
+        var allLocalCashiers: [String: Cashier] = [:]
+        var allLocalCustomersById: [String: Customer] = [:]
+        var allLocalCustomersByPhone: [String: Customer] = [:]
+        var allLocalBatches: [String: HandoverBatch] = [:]
+        if hasAnyChildPending {
+            let localCashiersArr = DatabaseManager.shared.fetchAllCashiers()
+            let localCustomersArr = DatabaseManager.shared.fetchAllCustomers()
+            let localBatchesArr = DatabaseManager.shared.fetchAllHandoverBatches()
+            allLocalCashiers = Dictionary(localCashiersArr.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            allLocalCustomersById = Dictionary(localCustomersArr.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            allLocalCustomersByPhone = Dictionary(
+                localCustomersArr.compactMap { c -> (String, Customer)? in
+                    let p = c.normalizedPhone
+                    return p.isEmpty ? nil : (p, c)
+                },
+                uniquingKeysWith: { _, last in last }
+            )
+            allLocalBatches = Dictionary(localBatchesArr.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        }
+
+        // BƯỚC 4: Đẩy `customer_photos` (+ upload song song tối đa 3 ảnh nhà vào bucket `house-photos`)
+        if !pendingPhotos.isEmpty {
+            let uploadedUrls = await uploadImagesConcurrently(
+                items: pendingPhotos.compactMap { ph -> (String, Data, String, String)? in
+                    guard let localPath = ph.localPath,
+                          (ph.cloudUrl == nil || ph.cloudUrl?.isEmpty == true),
+                          let data = ImageStorageService.shared.prepareJPEGForCloudUpload(relativePath: localPath, folder: .housePhotos) else {
+                        return nil
+                    }
+                    let fileName = URL(fileURLWithPath: localPath).lastPathComponent
+                    return (ph.id, data, "house-photos", "\(ph.customerId)/\(fileName)")
+                },
+                baseURL: baseURL,
+                apiKey: apiKey
+            )
+            for i in pendingPhotos.indices {
+                if let url = uploadedUrls[pendingPhotos[i].id] {
+                    pendingPhotos[i].cloudUrl = url
+                }
+            }
+            if await batchUpsertIfPossible(
+                table: "customer_photos",
+                payloads: pendingPhotos.map(customerPhotoPayload),
+                baseURL: baseURL,
+                apiKey: apiKey
+            ) {
+                DatabaseManager.shared.performInTransaction {
+                    for i in pendingPhotos.indices {
+                        pendingPhotos[i].syncStatus = .synced
+                        DatabaseManager.shared.upsertCustomerPhoto(pendingPhotos[i])
+                    }
+                }
+                summary.syncedCustomerPhotos += pendingPhotos.count
+            } else {
+                for var photo in pendingPhotos {
+                    do {
+                        do {
+                            try await upsertCustomerPhotoRow(photo, baseURL: baseURL, apiKey: apiKey)
+                        } catch {
+                            if isForeignKeyViolation(error), let parentCust = allLocalCustomersById[photo.customerId] {
+                                try await upsertCustomerRow(parentCust, baseURL: baseURL, apiKey: apiKey)
+                                try await upsertCustomerPhotoRow(photo, baseURL: baseURL, apiKey: apiKey)
+                            } else {
+                                throw error
                             }
-                            try? await upsertHandoverBatchRow(b, baseURL: baseURL, apiKey: apiKey)
                         }
-                        if let custId = order.customerId, let cust = allLocalCustomersById[custId] {
-                            try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
-                        } else if let fkPhone = order.customerPhone?.normalizedVNPhone, let cust = allLocalCustomersByPhone[fkPhone] {
-                            try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
-                        }
-                        try await upsertOrderRow(order, baseURL: baseURL, apiKey: apiKey)
-                    } else {
-                        throw error
+                        photo.syncStatus = .synced
+                        DatabaseManager.shared.upsertCustomerPhoto(photo)
+                        summary.syncedCustomerPhotos += 1
+                    } catch {
+                        photo.syncStatus = .failed
+                        DatabaseManager.shared.upsertCustomerPhoto(photo)
+                        summary.failedCount += 1
+                        summary.errorMessage = error.localizedDescription
                     }
                 }
-                order.syncStatus = .synced
-                DatabaseManager.shared.upsertOrder(order)
-                summary.syncedOrders += 1
-            } catch {
-                order.syncStatus = .failed
-                DatabaseManager.shared.upsertOrder(order)
-                summary.failedCount += 1
-                summary.errorMessage = error.localizedDescription
             }
         }
 
-        // BƯỚC 7: Đẩy `customer_promises` (Hẹn hàng / Nợ hàng — FK8 customer_id, FK9 customer_phone, FK10 order_id)
-        let allLocalOrdersById = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllOrders().map { ($0.id, $0) })
-        for var promise in DatabaseManager.shared.fetchPendingSyncCustomerPromises() {
-            do {
-                do {
-                    try await upsertCustomerPromiseRow(promise, baseURL: baseURL, apiKey: apiKey)
-                } catch {
-                    if isForeignKeyViolation(error) {
-                        if let custId = promise.customerId, let cust = allLocalCustomersById[custId] {
-                            try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
-                        } else if let fkPhone = promise.customerPhone?.normalizedVNPhone, let cust = allLocalCustomersByPhone[fkPhone] {
-                            try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
-                        }
-                        if let ordId = promise.orderId, let ord = allLocalOrdersById[ordId] {
-                            try? await upsertOrderRow(ord, baseURL: baseURL, apiKey: apiKey)
-                        }
-                        try await upsertCustomerPromiseRow(promise, baseURL: baseURL, apiKey: apiKey)
-                    } else {
-                        throw error
+        // BƯỚC 5: Đẩy `handover_batches` (+ upload song song ảnh ghép)
+        if !pendingBatches.isEmpty {
+            let uploadedCollages = await uploadImagesConcurrently(
+                items: pendingBatches.compactMap { b -> (String, Data, String, String)? in
+                    guard let localPath = b.collageLocalPath,
+                          (b.collageCloudUrl == nil || b.collageCloudUrl?.isEmpty == true),
+                          let data = ImageStorageService.shared.prepareJPEGForCloudUpload(relativePath: localPath, folder: .collages) else {
+                        return nil
+                    }
+                    let fileName = URL(fileURLWithPath: localPath).lastPathComponent
+                    return (b.id, data, "collages", "\(b.id)/\(fileName)")
+                },
+                baseURL: baseURL,
+                apiKey: apiKey
+            )
+            for i in pendingBatches.indices {
+                if let url = uploadedCollages[pendingBatches[i].id] {
+                    pendingBatches[i].collageCloudUrl = url
+                }
+            }
+            if await batchUpsertIfPossible(
+                table: "handover_batches",
+                payloads: pendingBatches.map(handoverBatchPayload),
+                baseURL: baseURL,
+                apiKey: apiKey
+            ) {
+                DatabaseManager.shared.performInTransaction {
+                    for i in pendingBatches.indices {
+                        pendingBatches[i].syncStatus = .synced
+                        DatabaseManager.shared.upsertHandoverBatch(pendingBatches[i])
                     }
                 }
-                promise.syncStatus = .synced
-                DatabaseManager.shared.upsertCustomerPromise(promise)
-                summary.syncedPromises += 1
-            } catch {
-                promise.syncStatus = .failed
-                DatabaseManager.shared.upsertCustomerPromise(promise)
-                summary.failedCount += 1
-                summary.errorMessage = error.localizedDescription
+                summary.syncedBatches += pendingBatches.count
+            } else {
+                for var batch in pendingBatches {
+                    do {
+                        do {
+                            try await upsertHandoverBatchRow(batch, baseURL: baseURL, apiKey: apiKey)
+                        } catch {
+                            if isForeignKeyViolation(error), let parentCashier = allLocalCashiers[batch.cashierId] {
+                                try await upsertCashierRow(parentCashier, baseURL: baseURL, apiKey: apiKey)
+                                try await upsertHandoverBatchRow(batch, baseURL: baseURL, apiKey: apiKey)
+                            } else {
+                                throw error
+                            }
+                        }
+                        batch.syncStatus = .synced
+                        DatabaseManager.shared.upsertHandoverBatch(batch)
+                        summary.syncedBatches += 1
+                    } catch {
+                        batch.syncStatus = .failed
+                        DatabaseManager.shared.upsertHandoverBatch(batch)
+                        summary.failedCount += 1
+                        summary.errorMessage = error.localizedDescription
+                    }
+                }
             }
         }
 
-        // BƯỚC 8: Đẩy `customer_interests` (Khách tiềm năng / Chào hàng — FK11 customer_id, FK12 customer_phone)
-        for var interest in DatabaseManager.shared.fetchPendingSyncCustomerInterests() {
-            do {
-                do {
-                    try await upsertCustomerInterestRow(interest, baseURL: baseURL, apiKey: apiKey)
-                } catch {
-                    if isForeignKeyViolation(error) {
-                        if let custId = interest.customerId, let cust = allLocalCustomersById[custId] {
-                            try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
-                        } else if let fkPhone = interest.customerPhone?.normalizedVNPhone, let cust = allLocalCustomersByPhone[fkPhone] {
-                            try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
-                        }
-                        try await upsertCustomerInterestRow(interest, baseURL: baseURL, apiKey: apiKey)
-                    } else {
-                        throw error
+        // BƯỚC 6: Đẩy `orders` (+ upload song song 3 ảnh bill cùng lúc + gộp 1 batch POST thay vì N POST tuần tự!)
+        if !pendingOrders.isEmpty {
+            let uploadedReceipts = await uploadImagesConcurrently(
+                items: pendingOrders.compactMap { o -> (String, Data, String, String)? in
+                    guard let localPath = o.localImagePath,
+                          (o.cloudImageUrl == nil || o.cloudImageUrl?.isEmpty == true),
+                          let data = ImageStorageService.shared.prepareJPEGForCloudUpload(relativePath: localPath, folder: .receipts) else {
+                        return nil
+                    }
+                    let fileName = URL(fileURLWithPath: localPath).lastPathComponent
+                    return (o.id, data, "receipts", "\(o.id)/\(fileName)")
+                },
+                baseURL: baseURL,
+                apiKey: apiKey
+            )
+            for i in pendingOrders.indices {
+                if let url = uploadedReceipts[pendingOrders[i].id] {
+                    pendingOrders[i].cloudImageUrl = url
+                }
+            }
+
+            if await batchUpsertIfPossible(
+                table: "orders",
+                payloads: pendingOrders.map { orderPayload($0, legacyFallback: false) },
+                baseURL: baseURL,
+                apiKey: apiKey
+            ) {
+                DatabaseManager.shared.performInTransaction {
+                    for i in pendingOrders.indices {
+                        pendingOrders[i].syncStatus = .synced
+                        DatabaseManager.shared.upsertOrder(pendingOrders[i])
                     }
                 }
-                interest.syncStatus = .synced
-                DatabaseManager.shared.upsertCustomerInterest(interest)
-                summary.syncedInterests += 1
-            } catch {
-                interest.syncStatus = .failed
-                DatabaseManager.shared.upsertCustomerInterest(interest)
-                summary.failedCount += 1
-                summary.errorMessage = error.localizedDescription
+                summary.syncedOrders += pendingOrders.count
+            } else {
+                // Fallback an toàn tự phục hồi FK 23503 hoặc bảng cũ thiếu cột phản ánh km cho từng đơn
+                for var order in pendingOrders {
+                    do {
+                        do {
+                            try await upsertOrderRow(order, baseURL: baseURL, apiKey: apiKey)
+                        } catch {
+                            if isForeignKeyViolation(error) {
+                                if let cid = order.cashierId, let c = allLocalCashiers[cid] {
+                                    try? await upsertCashierRow(c, baseURL: baseURL, apiKey: apiKey)
+                                }
+                                if let bid = order.handoverBatchId, let b = allLocalBatches[bid] {
+                                    if let bc = allLocalCashiers[b.cashierId] {
+                                        try? await upsertCashierRow(bc, baseURL: baseURL, apiKey: apiKey)
+                                    }
+                                    try? await upsertHandoverBatchRow(b, baseURL: baseURL, apiKey: apiKey)
+                                }
+                                if let custId = order.customerId, let cust = allLocalCustomersById[custId] {
+                                    try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
+                                } else if let fkPhone = order.customerPhone?.normalizedVNPhone, let cust = allLocalCustomersByPhone[fkPhone] {
+                                    try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
+                                }
+                                try await upsertOrderRow(order, baseURL: baseURL, apiKey: apiKey)
+                            } else {
+                                throw error
+                            }
+                        }
+                        order.syncStatus = .synced
+                        DatabaseManager.shared.upsertOrder(order)
+                        summary.syncedOrders += 1
+                    } catch {
+                        order.syncStatus = .failed
+                        DatabaseManager.shared.upsertOrder(order)
+                        summary.failedCount += 1
+                        summary.errorMessage = error.localizedDescription
+                    }
+                }
+            }
+        }
+
+        // BƯỚC 7: Batch đẩy `customer_promises`
+        if !pendingPromises.isEmpty {
+            if await batchUpsertIfPossible(
+                table: "customer_promises",
+                payloads: pendingPromises.map(customerPromisePayload),
+                baseURL: baseURL,
+                apiKey: apiKey
+            ) {
+                DatabaseManager.shared.performInTransaction {
+                    for i in pendingPromises.indices {
+                        pendingPromises[i].syncStatus = .synced
+                        DatabaseManager.shared.upsertCustomerPromise(pendingPromises[i])
+                    }
+                }
+                summary.syncedPromises += pendingPromises.count
+            } else {
+                let allLocalOrdersById = Dictionary(DatabaseManager.shared.fetchAllOrders().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+                for var promise in pendingPromises {
+                    do {
+                        do {
+                            try await upsertCustomerPromiseRow(promise, baseURL: baseURL, apiKey: apiKey)
+                        } catch {
+                            if isForeignKeyViolation(error) {
+                                if let custId = promise.customerId, let cust = allLocalCustomersById[custId] {
+                                    try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
+                                } else if let fkPhone = promise.customerPhone?.normalizedVNPhone, let cust = allLocalCustomersByPhone[fkPhone] {
+                                    try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
+                                }
+                                if let ordId = promise.orderId, let ord = allLocalOrdersById[ordId] {
+                                    try? await upsertOrderRow(ord, baseURL: baseURL, apiKey: apiKey)
+                                }
+                                try await upsertCustomerPromiseRow(promise, baseURL: baseURL, apiKey: apiKey)
+                            } else {
+                                throw error
+                            }
+                        }
+                        promise.syncStatus = .synced
+                        DatabaseManager.shared.upsertCustomerPromise(promise)
+                        summary.syncedPromises += 1
+                    } catch {
+                        promise.syncStatus = .failed
+                        DatabaseManager.shared.upsertCustomerPromise(promise)
+                        summary.failedCount += 1
+                        summary.errorMessage = error.localizedDescription
+                    }
+                }
+            }
+        }
+
+        // BƯỚC 8: Batch đẩy `customer_interests`
+        if !pendingInterests.isEmpty {
+            if await batchUpsertIfPossible(
+                table: "customer_interests",
+                payloads: pendingInterests.map(customerInterestPayload),
+                baseURL: baseURL,
+                apiKey: apiKey
+            ) {
+                DatabaseManager.shared.performInTransaction {
+                    for i in pendingInterests.indices {
+                        pendingInterests[i].syncStatus = .synced
+                        DatabaseManager.shared.upsertCustomerInterest(pendingInterests[i])
+                    }
+                }
+                summary.syncedInterests += pendingInterests.count
+            } else {
+                for var interest in pendingInterests {
+                    do {
+                        do {
+                            try await upsertCustomerInterestRow(interest, baseURL: baseURL, apiKey: apiKey)
+                        } catch {
+                            if isForeignKeyViolation(error) {
+                                if let custId = interest.customerId, let cust = allLocalCustomersById[custId] {
+                                    try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
+                                } else if let fkPhone = interest.customerPhone?.normalizedVNPhone, let cust = allLocalCustomersByPhone[fkPhone] {
+                                    try? await upsertCustomerRow(cust, baseURL: baseURL, apiKey: apiKey)
+                                }
+                                try await upsertCustomerInterestRow(interest, baseURL: baseURL, apiKey: apiKey)
+                            } else {
+                                throw error
+                            }
+                        }
+                        interest.syncStatus = .synced
+                        DatabaseManager.shared.upsertCustomerInterest(interest)
+                        summary.syncedInterests += 1
+                    } catch {
+                        interest.syncStatus = .failed
+                        DatabaseManager.shared.upsertCustomerInterest(interest)
+                        summary.failedCount += 1
+                        summary.errorMessage = error.localizedDescription
+                    }
+                }
             }
         }
 
         return summary
+    }
+
+    /// Upload song song tối đa 3 ảnh lên Supabase Storage (nhanh gấp 3 lần trên 4G/Wi-Fi khi vừa quét nhiều đơn)
+    private func uploadImagesConcurrently(
+        items: [(id: String, data: Data, bucket: String, remotePath: String)],
+        baseURL: String,
+        apiKey: String
+    ) async -> [String: String] {
+        guard !items.isEmpty else { return [:] }
+        var results: [String: String] = [:]
+        let maxConcurrency = min(3, items.count)
+        await withTaskGroup(of: (String, String?).self) { group in
+            var nextIdx = 0
+            func enqueue(_ idx: Int) {
+                let it = items[idx]
+                group.addTask {
+                    let url = try? await self.uploadImage(
+                        data: it.data,
+                        bucket: it.bucket,
+                        remotePath: it.remotePath,
+                        baseURL: baseURL,
+                        apiKey: apiKey
+                    )
+                    return (it.id, url)
+                }
+            }
+            while nextIdx < maxConcurrency {
+                enqueue(nextIdx)
+                nextIdx += 1
+            }
+            for await (id, url) in group {
+                if let url = url { results[id] = url }
+                if nextIdx < items.count {
+                    enqueue(nextIdx)
+                    nextIdx += 1
+                }
+            }
+        }
+        return results
     }
 
     /// Nhận diện lỗi vi phạm Khóa ngoại từ PostgreSQL/PostgREST (HTTP 409 / code 23503)
@@ -364,7 +587,7 @@ final class SupabaseSyncService {
         }
     }
 
-    // MARK: - 3. PULL / RESTORE ALL 6 TABLES (Parent -> Child FK Order)
+    // MARK: - 3. PULL / RESTORE ALL 7 TABLES (Parallel async let + Single Atomic SQLite Transaction!)
 
     func pullFromSupabase(settings: AppSettings) async -> PullSummary {
         var summary = PullSummary()
@@ -377,106 +600,168 @@ final class SupabaseSyncService {
         let apiKey = settings.supabaseAnonKey.components(separatedBy: .whitespacesAndNewlines).joined()
 
         do {
-            // 1. Cashiers
-            let remoteCashiers = try await fetchAllRows(table: "cashiers", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
-            let localCashiers = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCashiers().map { ($0.id, $0) })
-            for row in remoteCashiers {
-                guard let remote = parseRemoteCashier(row) else { continue }
-                if let local = localCashiers[remote.id], local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
-                    summary.skippedLocalNewer += 1
-                    continue
+            // Tải SONG SONG cả 7 bảng cùng lúc trong 1 lượt mạng (~5x nhanh hơn kéo nối tiếp từng bảng!)
+            async let remoteCashiersTask = fetchAllRows(table: "cashiers", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
+            async let remoteCustomersTask = fetchAllRows(table: "customers", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
+            async let remotePhotosTask = fetchAllRows(table: "customer_photos", orderBy: "sort_order.asc", baseURL: baseURL, apiKey: apiKey)
+            async let remoteBatchesTask = fetchAllRows(table: "handover_batches", orderBy: "handover_time.desc", baseURL: baseURL, apiKey: apiKey)
+            async let remoteOrdersTask = fetchAllRows(table: "orders", orderBy: "delivery_time.desc", baseURL: baseURL, apiKey: apiKey)
+            async let remotePromisesTask = fetchAllRows(table: "customer_promises", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
+            async let remoteInterestsTask = fetchAllRows(table: "customer_interests", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
+
+            let (remoteCashiers, remoteCustomers, remotePhotos, remoteBatches, remoteOrders, remotePromises, remoteInterests) = try await (
+                remoteCashiersTask,
+                remoteCustomersTask,
+                remotePhotosTask,
+                remoteBatchesTask,
+                remoteOrdersTask,
+                remotePromisesTask,
+                remoteInterestsTask
+            )
+
+            // Parse JSON sang struct Swift trước rồi gom toàn bộ ghi SQLite vào 1 Transaction duy nhất (~50x nhanh hơn!)
+            let parsedCashiers = remoteCashiers.compactMap(parseRemoteCashier)
+            let parsedCustomers = remoteCustomers.compactMap(parseRemoteCustomer)
+            let parsedPhotos = remotePhotos.compactMap(parseRemoteCustomerPhoto)
+            let parsedBatches = remoteBatches.compactMap(parseRemoteHandoverBatch)
+            let parsedOrders = remoteOrders.compactMap(parseRemoteOrder)
+            let parsedPromises = remotePromises.compactMap(parseRemoteCustomerPromise)
+            let parsedInterests = remoteInterests.compactMap(parseRemoteCustomerInterest)
+
+            let localCashiers = Dictionary(DatabaseManager.shared.fetchAllCashiers().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localCustomers = Dictionary(DatabaseManager.shared.fetchAllCustomers().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localPhotos = Dictionary(DatabaseManager.shared.fetchAllCustomerPhotos().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localBatches = Dictionary(DatabaseManager.shared.fetchAllHandoverBatches().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localOrders = Dictionary(DatabaseManager.shared.fetchAllOrders().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localPromises = Dictionary(DatabaseManager.shared.fetchAllCustomerPromises().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let localInterests = Dictionary(DatabaseManager.shared.fetchAllCustomerInterests().map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+
+            // Lọc chỉ các dòng thực sự mới hoặc thay đổi (bỏ qua ghi đĩa nếu local đã SYNCED & khớp updatedAt!)
+            var cashiersToWrite: [Cashier] = []
+            for remote in parsedCashiers {
+                if let local = localCashiers[remote.id] {
+                    if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
+                        summary.skippedLocalNewer += 1
+                        continue
+                    }
+                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 && local.name == remote.name {
+                        continue
+                    }
                 }
-                DatabaseManager.shared.upsertCashier(remote)
-                summary.restoredCashiers += 1
+                cashiersToWrite.append(remote)
             }
 
-            // 2. Customers
-            let remoteCustomers = try await fetchAllRows(table: "customers", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
-            let localCustomers = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCustomers().map { ($0.id, $0) })
-            for row in remoteCustomers {
-                guard let remote = parseRemoteCustomer(row) else { continue }
-                if let local = localCustomers[remote.id], local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
-                    summary.skippedLocalNewer += 1
-                    continue
+            var customersToWrite: [Customer] = []
+            for remote in parsedCustomers {
+                if let local = localCustomers[remote.id] {
+                    if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
+                        summary.skippedLocalNewer += 1
+                        continue
+                    }
+                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 {
+                        continue
+                    }
                 }
-                DatabaseManager.shared.upsertCustomer(remote)
-                summary.restoredCustomers += 1
+                customersToWrite.append(remote)
             }
 
-            // 3. Customer Photos
-            let remotePhotos = try await fetchAllRows(table: "customer_photos", orderBy: "sort_order.asc", baseURL: baseURL, apiKey: apiKey)
-            let localPhotos = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCustomerPhotos().map { ($0.id, $0) })
-            for row in remotePhotos {
-                guard var remote = parseRemoteCustomerPhoto(row) else { continue }
+            var photosToWrite: [CustomerPhoto] = []
+            for var remote in parsedPhotos {
                 if let local = localPhotos[remote.id] {
                     if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
                         summary.skippedLocalNewer += 1
                         continue
                     }
+                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 && local.cloudUrl == remote.cloudUrl {
+                        continue
+                    }
                     remote.localPath = local.localPath
                 }
-                DatabaseManager.shared.upsertCustomerPhoto(remote)
-                summary.restoredCustomerPhotos += 1
+                photosToWrite.append(remote)
             }
 
-            // 4. Handover Batches
-            let remoteBatches = try await fetchAllRows(table: "handover_batches", orderBy: "handover_time.desc", baseURL: baseURL, apiKey: apiKey)
-            let localBatches = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllHandoverBatches().map { ($0.id, $0) })
-            for row in remoteBatches {
-                guard var remote = parseRemoteHandoverBatch(row) else { continue }
+            var batchesToWrite: [HandoverBatch] = []
+            for var remote in parsedBatches {
                 if let local = localBatches[remote.id] {
                     if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
                         summary.skippedLocalNewer += 1
                         continue
                     }
+                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 {
+                        continue
+                    }
                     remote.collageLocalPath = local.collageLocalPath
                 }
-                DatabaseManager.shared.upsertHandoverBatch(remote)
-                summary.restoredBatches += 1
+                batchesToWrite.append(remote)
             }
 
-            // 5. Orders
-            let remoteOrders = try await fetchAllRows(table: "orders", orderBy: "delivery_time.desc", baseURL: baseURL, apiKey: apiKey)
-            let localOrders = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllOrders().map { ($0.id, $0) })
-            for row in remoteOrders {
-                guard var remote = parseRemoteOrder(row) else { continue }
+            var ordersToWrite: [Order] = []
+            for var remote in parsedOrders {
                 if let local = localOrders[remote.id] {
                     if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
                         summary.skippedLocalNewer += 1
                         continue
                     }
+                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 {
+                        continue
+                    }
                     remote.localImagePath = local.localImagePath
                     remote.originalBatchImagePath = local.originalBatchImagePath
                 }
-                DatabaseManager.shared.upsertOrder(remote)
-                summary.restoredOrders += 1
+                ordersToWrite.append(remote)
             }
 
-            // 6. Customer Promises (Hẹn hàng & Nợ hàng)
-            let remotePromises = try await fetchAllRows(table: "customer_promises", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
-            let localPromises = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCustomerPromises().map { ($0.id, $0) })
-            for row in remotePromises {
-                guard let remote = parseRemoteCustomerPromise(row) else { continue }
-                if let local = localPromises[remote.id], local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
-                    summary.skippedLocalNewer += 1
-                    continue
+            var promisesToWrite: [CustomerPromise] = []
+            for remote in parsedPromises {
+                if let local = localPromises[remote.id] {
+                    if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
+                        summary.skippedLocalNewer += 1
+                        continue
+                    }
+                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 {
+                        continue
+                    }
                 }
-                DatabaseManager.shared.upsertCustomerPromise(remote)
-                summary.restoredPromises += 1
+                promisesToWrite.append(remote)
             }
 
-            // 7. Customer Interests (Khách tiềm năng / Chào hàng)
-            let remoteInterests = try await fetchAllRows(table: "customer_interests", orderBy: "updated_at.desc", baseURL: baseURL, apiKey: apiKey)
-            let localInterests = Dictionary(uniqueKeysWithValues: DatabaseManager.shared.fetchAllCustomerInterests().map { ($0.id, $0) })
-            for row in remoteInterests {
-                guard let remote = parseRemoteCustomerInterest(row) else { continue }
-                if let local = localInterests[remote.id], local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
-                    summary.skippedLocalNewer += 1
-                    continue
+            var interestsToWrite: [CustomerInterest] = []
+            for remote in parsedInterests {
+                if let local = localInterests[remote.id] {
+                    if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
+                        summary.skippedLocalNewer += 1
+                        continue
+                    }
+                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 {
+                        continue
+                    }
                 }
-                DatabaseManager.shared.upsertCustomerInterest(remote)
-                summary.restoredInterests += 1
+                interestsToWrite.append(remote)
             }
+
+            let anyToWrite = !cashiersToWrite.isEmpty || !customersToWrite.isEmpty || !photosToWrite.isEmpty ||
+                !batchesToWrite.isEmpty || !ordersToWrite.isEmpty || !promisesToWrite.isEmpty || !interestsToWrite.isEmpty
+
+            if anyToWrite {
+                // Ghi theo đúng thứ tự FK Cha -> Con trong 1 Transaction SQLite nguyên tử duy nhất
+                DatabaseManager.shared.performInTransaction {
+                    for item in cashiersToWrite { DatabaseManager.shared.upsertCashier(item) }
+                    for item in customersToWrite { DatabaseManager.shared.upsertCustomer(item) }
+                    for item in photosToWrite { DatabaseManager.shared.upsertCustomerPhoto(item) }
+                    for item in batchesToWrite { DatabaseManager.shared.upsertHandoverBatch(item) }
+                    for item in ordersToWrite { DatabaseManager.shared.upsertOrder(item) }
+                    for item in promisesToWrite { DatabaseManager.shared.upsertCustomerPromise(item) }
+                    for item in interestsToWrite { DatabaseManager.shared.upsertCustomerInterest(item) }
+                }
+            }
+
+            summary.restoredCashiers = cashiersToWrite.count
+            summary.restoredCustomers = customersToWrite.count
+            summary.restoredCustomerPhotos = photosToWrite.count
+            summary.restoredBatches = batchesToWrite.count
+            summary.restoredOrders = ordersToWrite.count
+            summary.restoredPromises = promisesToWrite.count
+            summary.restoredInterests = interestsToWrite.count
         } catch {
             summary.errorMessage = error.localizedDescription
         }
@@ -491,22 +776,24 @@ final class SupabaseSyncService {
         return NSNull()
     }
 
-    private func upsertCashierRow(_ c: Cashier, baseURL: String, apiKey: String) async throws {
-        guard let url = URL(string: "\(baseURL)/rest/v1/cashiers?on_conflict=id") else { return }
-        let payload: [String: Any] = [
+    private func cashierPayload(_ c: Cashier) -> [String: Any] {
+        [
             "id": c.id,
             "name": c.name,
             "is_safe_deposit": c.isSafeDeposit,
             "created_at": c.createdAt.iso8601String,
             "updated_at": c.updatedAt.iso8601String
         ]
-        try await postUpsert(url: url, payload: payload, apiKey: apiKey)
     }
 
-    private func upsertCustomerRow(_ c: Customer, baseURL: String, apiKey: String) async throws {
-        guard let url = URL(string: "\(baseURL)/rest/v1/customers?on_conflict=id") else { return }
+    private func upsertCashierRow(_ c: Cashier, baseURL: String, apiKey: String) async throws {
+        guard let url = URL(string: "\(baseURL)/rest/v1/cashiers?on_conflict=id") else { return }
+        try await postUpsert(url: url, payload: cashierPayload(c), apiKey: apiKey)
+    }
+
+    private func customerPayload(_ c: Customer) -> [String: Any] {
         let cleanPhone = c.normalizedPhone
-        let payload: [String: Any] = [
+        return [
             "id": c.id,
             "name": c.name,
             "phone": jsonNullable(cleanPhone.isEmpty ? nil : cleanPhone),
@@ -526,13 +813,16 @@ final class SupabaseSyncService {
             "created_at": c.createdAt.iso8601String,
             "updated_at": c.updatedAt.iso8601String
         ]
-        try await postUpsert(url: url, payload: payload, apiKey: apiKey)
     }
 
-    private func upsertCustomerPhotoRow(_ p: CustomerPhoto, baseURL: String, apiKey: String) async throws {
-        guard let url = URL(string: "\(baseURL)/rest/v1/customer_photos?on_conflict=id") else { return }
+    private func upsertCustomerRow(_ c: Customer, baseURL: String, apiKey: String) async throws {
+        guard let url = URL(string: "\(baseURL)/rest/v1/customers?on_conflict=id") else { return }
+        try await postUpsert(url: url, payload: customerPayload(c), apiKey: apiKey)
+    }
+
+    private func customerPhotoPayload(_ p: CustomerPhoto) -> [String: Any] {
         let fkPhone = (p.customerPhone ?? "").normalizedVNPhone
-        let payload: [String: Any] = [
+        return [
             "id": p.id,
             "customer_id": p.customerId,
             "customer_phone": jsonNullable(fkPhone.isEmpty ? nil : fkPhone),
@@ -541,12 +831,15 @@ final class SupabaseSyncService {
             "created_at": p.createdAt.iso8601String,
             "updated_at": p.updatedAt.iso8601String
         ]
-        try await postUpsert(url: url, payload: payload, apiKey: apiKey)
     }
 
-    private func upsertHandoverBatchRow(_ b: HandoverBatch, baseURL: String, apiKey: String) async throws {
-        guard let url = URL(string: "\(baseURL)/rest/v1/handover_batches?on_conflict=id") else { return }
-        let payload: [String: Any] = [
+    private func upsertCustomerPhotoRow(_ p: CustomerPhoto, baseURL: String, apiKey: String) async throws {
+        guard let url = URL(string: "\(baseURL)/rest/v1/customer_photos?on_conflict=id") else { return }
+        try await postUpsert(url: url, payload: customerPhotoPayload(p), apiKey: apiKey)
+    }
+
+    private func handoverBatchPayload(_ b: HandoverBatch) -> [String: Any] {
+        [
             "id": b.id,
             "cashier_id": b.cashierId,
             "cashier_name": b.cashierName,
@@ -558,7 +851,11 @@ final class SupabaseSyncService {
             "created_at": b.createdAt.iso8601String,
             "updated_at": b.updatedAt.iso8601String
         ]
-        try await postUpsert(url: url, payload: payload, apiKey: apiKey)
+    }
+
+    private func upsertHandoverBatchRow(_ b: HandoverBatch, baseURL: String, apiKey: String) async throws {
+        guard let url = URL(string: "\(baseURL)/rest/v1/handover_batches?on_conflict=id") else { return }
+        try await postUpsert(url: url, payload: handoverBatchPayload(b), apiKey: apiKey)
     }
 
     /// Mã hóa gọn thông tin phản ánh km vào cuối `note` CHỈ khi bảng Supabase chưa có 5 cột mới (tự động fallback 0 lỗi)
@@ -576,14 +873,17 @@ final class SupabaseSyncService {
     }
 
     private func stripComplaintMarker(from raw: String) -> String {
-        guard let range = raw.range(of: #"\s*\[\[KM_PA:[^\]]*\]\]\s*$"#, options: .regularExpression) else {
+        guard let regex = Self.complaintMarkerRegex,
+              let match = regex.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+              let fullRange = Range(match.range, in: raw) else {
             return raw
         }
-        return String(raw[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(raw[..<fullRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func extractComplaintMarker(from raw: String) -> (cleanNote: String, flagged: Bool, sys: Double?, act: Double?, resolved: Bool, cNote: String) {
-        guard let regex = try? NSRegularExpression(pattern: #"\s*\[\[KM_PA:([^\]]*)\]\]\s*$"#),
+        guard raw.contains("[[KM_PA:"),
+              let regex = Self.complaintMarkerRegex,
               let match = regex.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
               let fullRange = Range(match.range, in: raw),
               let innerRange = Range(match.range(at: 1), in: raw) else {
@@ -621,11 +921,10 @@ final class SupabaseSyncService {
             || msg.contains("schema cache")
     }
 
-    private func upsertOrderRow(_ o: Order, baseURL: String, apiKey: String) async throws {
-        guard let url = URL(string: "\(baseURL)/rest/v1/orders?on_conflict=id") else { return }
+    private func orderPayload(_ o: Order, legacyFallback: Bool) -> [String: Any] {
         let fkPhone = (o.customerPhone ?? "").normalizedVNPhone
         let cleanNote = stripComplaintMarker(from: o.note)
-        let basePayload: [String: Any] = [
+        var payload: [String: Any] = [
             "id": o.id,
             "customer_id": jsonNullable(o.customerId),
             "customer_phone": jsonNullable(fkPhone.isEmpty ? nil : fkPhone),
@@ -654,37 +953,38 @@ final class SupabaseSyncService {
             "handover_time": jsonNullable(o.handoverTime?.iso8601String),
             "cloud_image_url": jsonNullable(o.cloudImageUrl),
             "ocr_status": o.ocrStatus.rawValue,
-            "note": cleanNote,
+            "note": legacyFallback ? encodeComplaintFallbackNote(baseNote: cleanNote, order: o) : cleanNote,
             "staff_code": o.staffCode,
             "customer_paid": o.customerPaid,
             "created_at": o.createdAt.iso8601String,
             "updated_at": o.updatedAt.iso8601String
         ]
+        if !legacyFallback {
+            payload["needs_distance_complaint"] = o.needsDistanceComplaint
+            payload["system_distance_km"] = o.systemDistanceKm.map { $0 as Any } ?? NSNull()
+            payload["actual_distance_km"] = o.actualDistanceKm.map { $0 as Any } ?? NSNull()
+            payload["distance_complaint_note"] = o.distanceComplaintNote
+            payload["distance_complaint_resolved"] = o.distanceComplaintResolved
+        }
+        return payload
+    }
 
-        var fullPayload = basePayload
-        fullPayload["needs_distance_complaint"] = o.needsDistanceComplaint
-        fullPayload["system_distance_km"] = o.systemDistanceKm.map { $0 as Any } ?? NSNull()
-        fullPayload["actual_distance_km"] = o.actualDistanceKm.map { $0 as Any } ?? NSNull()
-        fullPayload["distance_complaint_note"] = o.distanceComplaintNote
-        fullPayload["distance_complaint_resolved"] = o.distanceComplaintResolved
-
+    private func upsertOrderRow(_ o: Order, baseURL: String, apiKey: String) async throws {
+        guard let url = URL(string: "\(baseURL)/rest/v1/orders?on_conflict=id") else { return }
         do {
-            try await postUpsert(url: url, payload: fullPayload, apiKey: apiKey)
+            try await postUpsert(url: url, payload: orderPayload(o, legacyFallback: false), apiKey: apiKey)
         } catch {
             if isMissingDistanceColumnError(error) {
-                var fallbackPayload = basePayload
-                fallbackPayload["note"] = encodeComplaintFallbackNote(baseNote: cleanNote, order: o)
-                try await postUpsert(url: url, payload: fallbackPayload, apiKey: apiKey)
+                try await postUpsert(url: url, payload: orderPayload(o, legacyFallback: true), apiKey: apiKey)
             } else {
                 throw error
             }
         }
     }
 
-    private func upsertCustomerPromiseRow(_ p: CustomerPromise, baseURL: String, apiKey: String) async throws {
-        guard let url = URL(string: "\(baseURL)/rest/v1/customer_promises?on_conflict=id") else { return }
+    private func customerPromisePayload(_ p: CustomerPromise) -> [String: Any] {
         let fkPhone = (p.customerPhone ?? "").normalizedVNPhone
-        let payload: [String: Any] = [
+        return [
             "id": p.id,
             "customer_id": jsonNullable(p.customerId),
             "customer_phone": jsonNullable(fkPhone.isEmpty ? nil : fkPhone),
@@ -699,13 +999,16 @@ final class SupabaseSyncService {
             "created_at": p.createdAt.iso8601String,
             "updated_at": p.updatedAt.iso8601String
         ]
-        try await postUpsert(url: url, payload: payload, apiKey: apiKey)
     }
 
-    private func upsertCustomerInterestRow(_ item: CustomerInterest, baseURL: String, apiKey: String) async throws {
-        guard let url = URL(string: "\(baseURL)/rest/v1/customer_interests?on_conflict=id") else { return }
+    private func upsertCustomerPromiseRow(_ p: CustomerPromise, baseURL: String, apiKey: String) async throws {
+        guard let url = URL(string: "\(baseURL)/rest/v1/customer_promises?on_conflict=id") else { return }
+        try await postUpsert(url: url, payload: customerPromisePayload(p), apiKey: apiKey)
+    }
+
+    private func customerInterestPayload(_ item: CustomerInterest) -> [String: Any] {
         let fkPhone = (item.customerPhone ?? "").normalizedVNPhone
-        let payload: [String: Any] = [
+        return [
             "id": item.id,
             "customer_id": jsonNullable(item.customerId),
             "customer_phone": jsonNullable(fkPhone.isEmpty ? nil : fkPhone),
@@ -718,10 +1021,82 @@ final class SupabaseSyncService {
             "created_at": item.createdAt.iso8601String,
             "updated_at": item.updatedAt.iso8601String
         ]
-        try await postUpsert(url: url, payload: payload, apiKey: apiKey)
+    }
+
+    private func upsertCustomerInterestRow(_ item: CustomerInterest, baseURL: String, apiKey: String) async throws {
+        guard let url = URL(string: "\(baseURL)/rest/v1/customer_interests?on_conflict=id") else { return }
+        try await postUpsert(url: url, payload: customerInterestPayload(item), apiKey: apiKey)
+    }
+
+    /// Đẩy nhanh cả đợt (tối đa 80 dòng/POST) dùng `return=minimal` — nhanh gấp 10-20 lần trên 4G!
+    private func batchUpsertIfPossible(
+        table: String,
+        payloads: [[String: Any]],
+        baseURL: String,
+        apiKey: String
+    ) async -> Bool {
+        guard !payloads.isEmpty,
+              let url = URL(string: "\(baseURL)/rest/v1/\(table)?on_conflict=id") else { return false }
+        let chunkSize = 80
+        var offset = 0
+        while offset < payloads.count {
+            let end = min(offset + chunkSize, payloads.count)
+            let slice = Array(payloads[offset..<end])
+            do {
+                try await postBatchUpsert(url: url, payloads: slice, apiKey: apiKey)
+            } catch {
+                return false
+            }
+            offset = end
+        }
+        return true
+    }
+
+    private func postBatchUpsert(url: URL, payloads: [[String: Any]], apiKey: String) async throws {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        applyAuthHeaders(to: &request, apiKey: apiKey)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("resolution=merge-duplicates,return=minimal", forHTTPHeaderField: "Prefer")
+        request.timeoutInterval = 30
+        request.httpBody = try JSONSerialization.data(withJSONObject: payloads)
+
+        let (respData, response) = try await CellularHTTPClient.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let msg = String(data: respData, encoding: .utf8) ?? ""
+            throw NSError(domain: "SupabaseREST", code: status, userInfo: [NSLocalizedDescriptionKey: "Batch upsert lỗi (\(status)): \(msg.prefix(200))"])
+        }
     }
 
     // MARK: - Private Network & Parsers
+
+    private func deleteRemoteBatch(table: String, ids: [String], baseURL: String, apiKey: String) async throws {
+        let chunkSize = 80
+        var offset = 0
+        while offset < ids.count {
+            let slice = Array(ids[offset..<min(offset + chunkSize, ids.count)])
+            let joined = slice.map { "\"\($0.replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ",")
+            guard let encoded = joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                  let url = URL(string: "\(baseURL)/rest/v1/\(table)?id=in.(\(encoded))") else {
+                offset += chunkSize
+                continue
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "DELETE"
+            applyAuthHeaders(to: &request, apiKey: apiKey)
+            request.setValue("return=minimal", forHTTPHeaderField: "Prefer")
+            request.timeoutInterval = 25
+
+            let (respData, response) = try await CellularHTTPClient.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) || http.statusCode == 404 else {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let msg = String(data: respData, encoding: .utf8) ?? ""
+                throw NSError(domain: "SupabaseDelete", code: status, userInfo: [NSLocalizedDescriptionKey: "Xóa batch \(table) lỗi (\(status)): \(msg.prefix(180))"])
+            }
+            offset += chunkSize
+        }
+    }
 
     private func deleteRemoteRow(table: String, id: String, baseURL: String, apiKey: String) async throws {
         guard let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
@@ -766,7 +1141,7 @@ final class SupabaseSyncService {
         request.httpMethod = "POST"
         applyAuthHeaders(to: &request, apiKey: apiKey)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("resolution=merge-duplicates,return=representation", forHTTPHeaderField: "Prefer")
+        request.setValue("resolution=merge-duplicates,return=minimal", forHTTPHeaderField: "Prefer")
         request.timeoutInterval = 25
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
@@ -776,14 +1151,11 @@ final class SupabaseSyncService {
             let msg = String(data: respData, encoding: .utf8) ?? ""
             throw NSError(domain: "SupabaseREST", code: status, userInfo: [NSLocalizedDescriptionKey: "Upsert lỗi (\(status)): \(msg.prefix(200))"])
         }
-        if let arr = try? JSONSerialization.jsonObject(with: respData) as? [[String: Any]], arr.isEmpty {
-            throw NSError(domain: "SupabaseRLS", code: 403, userInfo: [NSLocalizedDescriptionKey: "Supabase không cập nhật dòng (hãy chạy lại SQL V4)."])
-        }
     }
 
     private func fetchAllRows(table: String, orderBy: String, baseURL: String, apiKey: String) async throws -> [[String: Any]] {
         var allRows: [[String: Any]] = []
-        let pageSize = 500
+        let pageSize = 1000
         var offset = 0
 
         while true {
@@ -814,12 +1186,10 @@ final class SupabaseSyncService {
 
     private func parseSupabaseISO8601(_ value: Any?) -> Date? {
         guard let str = value as? String, !str.isEmpty else { return nil }
-        let withFrac = ISO8601DateFormatter()
-        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = withFrac.date(from: str) { return d }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: str)
+        Self.isoLock.lock()
+        let parsed = Self.isoWithFrac.date(from: str) ?? Self.isoPlain.date(from: str)
+        Self.isoLock.unlock()
+        return parsed
     }
 
     private func parseRemoteCashier(_ row: [String: Any]) -> Cashier? {

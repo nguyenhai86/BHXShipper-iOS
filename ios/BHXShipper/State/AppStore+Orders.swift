@@ -28,7 +28,7 @@ extension AppStore {
         updated.updatedAt = Date()
         updated.syncStatus = .pending
         DatabaseManager.shared.upsertOrder(updated)
-        reloadAll()
+        applyOrderUpdateInMemory(updated)
         if updated.customerPaid {
             showToast("Đã thu tiền khách")
         } else {
@@ -58,7 +58,7 @@ extension AppStore {
         updated.updatedAt = Date()
         updated.syncStatus = .pending
         DatabaseManager.shared.upsertOrder(updated)
-        reloadAll()
+        applyOrderUpdateInMemory(updated)
         showToast(updated.needsDistanceComplaint ? "Đã tích phản ánh lệch km cuối tháng" : "Đã bỏ tích phản ánh km")
     }
 
@@ -79,20 +79,29 @@ extension AppStore {
         updated.updatedAt = Date()
         updated.syncStatus = .pending
         DatabaseManager.shared.upsertOrder(updated)
-        reloadAll()
+        applyOrderUpdateInMemory(updated)
         showToast("Đã lưu thông tin phản ánh km")
     }
 
     func markDistanceComplaintsResolved(orderIds: [String], resolved: Bool) {
         let idSet = Set(orderIds)
+        var changed: [Order] = []
+        let now = Date()
         for var ord in orders where idSet.contains(ord.id) {
             ord.distanceComplaintResolved = resolved
-            ord.updatedAt = Date()
+            ord.updatedAt = now
             ord.syncStatus = .pending
-            DatabaseManager.shared.upsertOrder(ord)
+            changed.append(ord)
         }
-        reloadAll()
-        showToast(resolved ? "Đã đánh dấu \(idSet.count) đơn đã phản ánh xong" : "Đã mở lại trạng thái chờ phản ánh")
+        if !changed.isEmpty {
+            DatabaseManager.shared.performInTransaction {
+                for ord in changed {
+                    DatabaseManager.shared.upsertOrder(ord)
+                }
+            }
+            applyOrderUpdatesInMemory(changed)
+        }
+        showToast(resolved ? "Đã đánh dấu \(changed.count) đơn đã phản ánh xong" : "Đã mở lại trạng thái chờ phản ánh")
     }
 
     func refreshDebtReminderNotification() {
@@ -110,7 +119,13 @@ extension AppStore {
     func findDuplicateInvoiceOrder(invoiceCode: String, excludingId: String? = nil) -> Order? {
         let norm = invoiceCode.normalizedOVCode
         guard !norm.isEmpty else { return nil }
-        return orders.first { $0.invoiceCode.normalizedOVCode == norm && $0.id != excludingId }
+        if let fastHit = ordersByOVCode[norm], fastHit.id != excludingId {
+            return fastHit
+        }
+        if excludingId != nil {
+            return orders.first { $0.invoiceCode.normalizedOVCode == norm && $0.id != excludingId }
+        }
+        return nil
     }
 
     func saveOrder(_ order: Order) {
@@ -240,7 +255,7 @@ extension AppStore {
         updated.updatedAt = Date()
         updated.syncStatus = .pending
         DatabaseManager.shared.upsertOrder(updated)
-        reloadAll()
+        applyOrderUpdateInMemory(updated)
         showToast("Đã khôi phục đơn → \(restoredStatus.displayName)")
     }
 

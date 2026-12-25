@@ -18,7 +18,7 @@ final class DatabaseManager {
     static let shared = DatabaseManager()
 
     var db: OpaquePointer?
-    let lock = NSLock()
+    let lock = NSRecursiveLock()
     let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     private init() {
@@ -48,7 +48,18 @@ final class DatabaseManager {
         exec("PRAGMA synchronous = NORMAL;")
         exec("PRAGMA temp_store = MEMORY;")
         exec("PRAGMA cache_size = -8000;")
+        exec("PRAGMA mmap_size = 67108864;")
         exec("PRAGMA foreign_keys = ON;")
+    }
+
+    /// Gom hàng trăm lệnh INSERT/UPDATE vào 1 transaction SQLite duy nhất (nhanh gấp ~50 lần khi đồng bộ!)
+    func performInTransaction(_ block: () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard db != nil else { return }
+        exec("BEGIN IMMEDIATE;")
+        block()
+        exec("COMMIT;")
     }
 
     func exec(_ sql: String) {

@@ -111,13 +111,13 @@ extension AppStore {
         updated.updatedAt = Date()
         updated.syncStatus = .pending
         DatabaseManager.shared.upsertCustomerPromise(updated)
-        reloadAll()
+        applyPromiseUpdateInMemory(updated)
         showToast(updated.isCompleted ? "Đã xong: \(updated.itemName)" : "Đã mở lại: \(updated.itemName)")
     }
 
     func deletePromise(_ promise: CustomerPromise) {
         DatabaseManager.shared.deleteCustomerPromise(id: promise.id)
-        reloadAll()
+        removePromiseInMemory(id: promise.id)
         showToast("Đã xóa ghi chú")
     }
 

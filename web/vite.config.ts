@@ -16,5 +16,20 @@ export default defineConfig({
   build: {
     outDir: isSingleFile ? 'dist-standalone' : 'dist',
     emptyOutDir: true,
+    rollupOptions: isSingleFile
+      ? undefined
+      : {
+          output: {
+            manualChunks(id) {
+              if (id.includes('node_modules/react-dom') || id.includes('node_modules/react/')) {
+                return 'vendor-react'
+              }
+              if (id.includes('node_modules/lucide-react')) {
+                return 'vendor-icons'
+              }
+              return undefined
+            },
+          },
+        },
   },
 })

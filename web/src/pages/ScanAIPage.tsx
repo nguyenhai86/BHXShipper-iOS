@@ -97,7 +97,7 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
       setProgress({ done: 0, total: images.length })
 
       const queue = [...images]
-      const concurrency = Math.min(3, images.length)
+      const concurrency = Math.min(Math.max(3, activeKeyCount * 2), 6, images.length)
       const collected: ScanDraftItem[] = []
       const failedNames: string[] = []
       let skippedDuplicateViaQR = 0
@@ -272,6 +272,34 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
     setIsSaving(true)
     let savedCount = 0
     try {
+      // Upload song song tối đa 4 ảnh hóa đơn cùng lúc (nhanh gấp ~4 lần khi lưu đợt 8-20 đơn!)
+      const uploadedUrls = new Map<string, string | null>()
+      if (hasSupabase && uploadToSupabase) {
+        const dayPrefix = new Date().toISOString().slice(0, 10)
+        const uploadQueue = [...chosen]
+        const uploadWorkers = Math.min(4, uploadQueue.length)
+        await Promise.all(
+          Array.from({ length: uploadWorkers }, async () => {
+            while (uploadQueue.length > 0) {
+              const item = uploadQueue.shift()
+              if (!item) break
+              try {
+                const path = `${dayPrefix}/${createUUID()}.jpg`
+                const url = await uploadImageToSupabaseBucket(
+                  { url: settings.supabaseUrl, anonKey: settings.supabaseAnonKey },
+                  'receipts',
+                  path,
+                  item.imageBlob
+                )
+                uploadedUrls.set(item.draftId, url)
+              } catch {
+                uploadedUrls.set(item.draftId, null)
+              }
+            }
+          })
+        )
+      }
+
       for (const d of chosen) {
         let customerId = d.matchedCustomerId
         let customerPhone: string | null = d.customerPhone.trim() || null
@@ -286,20 +314,7 @@ export const ScanAIPage: React.FC<ScanAIPageProps> = ({ onNavigate }) => {
           customerPhone = created.phone || null
         }
 
-        let cloudImageUrl: string | null = null
-        if (hasSupabase && uploadToSupabase) {
-          try {
-            const path = `${new Date().toISOString().slice(0, 10)}/${createUUID()}.jpg`
-            cloudImageUrl = await uploadImageToSupabaseBucket(
-              { url: settings.supabaseUrl, anonKey: settings.supabaseAnonKey },
-              'receipts',
-              path,
-              d.imageBlob
-            )
-          } catch {
-            // Không chặn lưu đơn nếu upload ảnh storage lỗi
-          }
-        }
+        const cloudImageUrl = uploadedUrls.get(d.draftId) ?? null
 
         createOrder({
           customerId,

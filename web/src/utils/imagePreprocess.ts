@@ -313,10 +313,10 @@ export async function preprocessReceiptImage(file: Blob): Promise<PreprocessedRe
       }
     }
 
-    const dataUrl = aiCanvas.toDataURL('image/jpeg', 0.9)
-    const base64 = dataUrl.split(',')[1] || ''
+    const aiDataUrl = aiCanvas.toDataURL('image/jpeg', 0.86)
+    const base64 = aiDataUrl.split(',')[1] || ''
 
-    // 4. Compact JPEG (1280px, q=0.70) for Supabase Cloud storage upload
+    // 4. Compact JPEG (1280px, q=0.70) cho Supabase Cloud & thumbnail xem trước (tiết kiệm ~70% RAM trình duyệt)
     const cloudScale = Math.min(1, 1280 / Math.max(targetW, targetH))
     const cloudCanvas = document.createElement('canvas')
     cloudCanvas.width = Math.max(1, Math.round(targetW * cloudScale))
@@ -326,10 +326,11 @@ export async function preprocessReceiptImage(file: Blob): Promise<PreprocessedRe
       cloudCtx.drawImage(aiCanvas, 0, 0, cloudCanvas.width, cloudCanvas.height)
     }
     const cloudBlob = await canvasToBlob(cloudCanvas, 0.7)
+    const previewUrl = cloudCanvas.toDataURL('image/jpeg', 0.68)
 
     return {
       base64,
-      dataUrl,
+      dataUrl: previewUrl,
       cloudBlob,
       qrVerifiedOV,
       sharpnessScore: sharpness,

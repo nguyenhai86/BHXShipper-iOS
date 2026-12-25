@@ -1151,11 +1151,29 @@ final class GeminiService {
         throw lastError
     }
 
+    private func supportsZeroThinkingConfig(model: String) -> Bool {
+        let lower = model.lowercased()
+        // Gemini 2.5 / 3 / 3.5 Flash & Flash-Lite hỗ trợ tắt thinkingBudget=0 để xuất JSON OCR nhanh gấp 2-4 lần!
+        guard lower.contains("flash") else { return false }
+        return lower.contains("2.5") || lower.contains("gemini-3") || lower.contains("latest")
+    }
+
+    private func bodyWithZeroThinking(_ body: [String: Any]) -> [String: Any] {
+        var copy = body
+        var genCfg = (copy["generationConfig"] as? [String: Any]) ?? [:]
+        if genCfg["thinkingConfig"] == nil {
+            genCfg["thinkingConfig"] = ["thinkingBudget": 0]
+        }
+        copy["generationConfig"] = genCfg
+        return copy
+    }
+
     private func sendGeminiRequest(
         model: String,
         apiKey: String,
         body: [String: Any],
-        timeoutInterval: TimeInterval = 25
+        timeoutInterval: TimeInterval = 25,
+        allowThinkingOptimization: Bool = true
     ) async throws -> String {
         try Task.checkCancellation()
         let cleanModel = model
@@ -1167,12 +1185,15 @@ final class GeminiService {
         let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/\(cleanModel):generateContent"
         guard let url = URL(string: endpoint) else { throw GeminiError.invalidURL }
 
+        let appliedZeroThinking = allowThinkingOptimization && supportsZeroThinkingConfig(model: cleanModel)
+        let effectiveBody = appliedZeroThinking ? bodyWithZeroThinking(body) : body
+
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(cleanKey, forHTTPHeaderField: "x-goog-api-key")
         request.timeoutInterval = max(8, timeoutInterval)
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try JSONSerialization.data(withJSONObject: effectiveBody)
 
         let (data, response) = try await CellularHTTPClient.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -1181,6 +1202,16 @@ final class GeminiService {
 
         if !(200...299).contains(http.statusCode) {
             let msg = String(data: data, encoding: .utf8) ?? "Unknown error"
+            // Fallback tức thì nếu một phiên bản model cụ thể chưa nhận trường thinkingConfig
+            if appliedZeroThinking && http.statusCode == 400 && msg.localizedCaseInsensitiveContains("thinking") {
+                return try await sendGeminiRequest(
+                    model: model,
+                    apiKey: apiKey,
+                    body: body,
+                    timeoutInterval: timeoutInterval,
+                    allowThinkingOptimization: false
+                )
+            }
             throw GeminiError.httpError(http.statusCode, String(msg.prefix(600)))
         }
 

@@ -319,17 +319,54 @@ async function fetchGeminiGenerate(
   }
 }
 
+const keyModelCooldownUntil = new Map<string, number>()
+
+function cooldownSlotKey(model: string, apiKey: string): string {
+  return `${model}|${apiKey.slice(-8)}`
+}
+
+function isSlotCoolingDown(model: string, apiKey: string): boolean {
+  const slot = cooldownSlotKey(model, apiKey)
+  const until = keyModelCooldownUntil.get(slot)
+  if (!until) return false
+  if (until > Date.now()) return true
+  keyModelCooldownUntil.delete(slot)
+  return false
+}
+
+function markSlotCooldown(model: string, apiKey: string, status?: number): void {
+  if (!status || (status !== 429 && status !== 404 && status !== 503)) return
+  const durationMs = status === 404 ? 6 * 3600_000 : status === 429 ? 65_000 : 30_000
+  keyModelCooldownUntil.set(cooldownSlotKey(model, apiKey), Date.now() + durationMs)
+}
+
+function supportsZeroThinkingModel(model: string): boolean {
+  const lower = model.toLowerCase()
+  return lower.includes('flash') && (lower.includes('2.5') || lower.includes('gemini-3') || lower.includes('latest'))
+}
+
 async function callGeminiVisionOnce(
   apiKey: string,
   model: string,
   base64Jpeg: string,
   qrVerifiedOV?: string | null,
-  timeoutMs = 38_000
+  timeoutMs = 34_000,
+  allowThinkingOptimization = true
 ): Promise<GeminiImageAnalysisResult> {
   const qrNote =
     qrVerifiedOV && /^OV\d{15}$/.test(qrVerifiedOV)
       ? `\nMÃ QR CHUẨN TUYỆT ĐỐI 100% ĐÃ GIẢI MÃ TỪ GÓC PHẢI HÓA ĐƠN: "${qrVerifiedOV}" -> BẮT BUỘC dùng đúng mã này cho "invoice_code" của hóa đơn này!`
       : ''
+
+  const appliedZeroThinking = allowThinkingOptimization && supportsZeroThinkingModel(model)
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.05,
+    mediaResolution: 'MEDIA_RESOLUTION_HIGH',
+    responseMimeType: 'application/json',
+  }
+  if (appliedZeroThinking) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 }
+  }
 
   const res = await fetchGeminiGenerate(
     apiKey,
@@ -348,11 +385,7 @@ async function callGeminiVisionOnce(
           ],
         },
       ],
-      generationConfig: {
-        temperature: 0.05,
-        mediaResolution: 'MEDIA_RESOLUTION_HIGH',
-        responseMimeType: 'application/json',
-      },
+      generationConfig,
     },
     timeoutMs
   )
@@ -364,6 +397,9 @@ async function callGeminiVisionOnce(
       msg = errJson?.error?.message || msg
     } catch {
       // ignore
+    }
+    if (appliedZeroThinking && res.status === 400 && msg.toLowerCase().includes('thinking')) {
+      return callGeminiVisionOnce(apiKey, model, base64Jpeg, qrVerifiedOV, timeoutMs, false)
     }
     const err = new Error(msg) as Error & { status?: number }
     err.status = res.status
@@ -414,6 +450,9 @@ export async function analyzeReceiptWithGemini(
   for (const entry of orderedKeys) {
     const modelsToTry = Array.from(new Set([entry.model || 'gemini-3.5-flash-lite', ...FALLBACK_MODELS]))
     for (const model of modelsToTry) {
+      if (isSlotCoolingDown(model, entry.apiKey)) {
+        continue
+      }
       try {
         const result = await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
         return { result, usedKeyName: entry.name || 'Key', usedModel: model }
@@ -421,6 +460,7 @@ export async function analyzeReceiptWithGemini(
         const status = (err as { status?: number })?.status
         const msg = err instanceof Error ? err.message : String(err)
         errors.push(`${entry.name}/${model}: ${msg}`)
+        markSlotCooldown(model, entry.apiKey, status)
         // Nếu key sai/hết hạn mức (401/403/429), chuyển sang key kế tiếp thay vì thử thêm model cùng key
         if (status === 401 || status === 403 || status === 429) {
           break

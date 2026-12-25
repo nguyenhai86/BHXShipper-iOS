@@ -33,6 +33,7 @@ final class AppStore: ObservableObject {
     private(set) var cashiersById: [String: Cashier] = [:]
     private(set) var batchesById: [String: HandoverBatch] = [:]
     private(set) var ordersById: [String: Order] = [:]
+    private(set) var ordersByOVCode: [String: Order] = [:]
     private(set) var ordersByCustomerId: [String: [Order]] = [:]
     private(set) var ordersByPhone: [String: [Order]] = [:]
     private(set) var promisesByOrderId: [String: [CustomerPromise]] = [:]
@@ -74,6 +75,59 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func rebuildOrderIndexes() {
+        var oById: [String: Order] = Dictionary(minimumCapacity: orders.count)
+        var oByOV: [String: Order] = Dictionary(minimumCapacity: orders.count)
+        var oByCust: [String: [Order]] = [:]
+        var oByPhone: [String: [Order]] = [:]
+        for o in orders {
+            oById[o.id] = o
+            let normOV = o.invoiceCode.normalizedOVCode
+            if !normOV.isEmpty && oByOV[normOV] == nil {
+                oByOV[normOV] = o
+            }
+            if let cid = o.customerId, !cid.isEmpty {
+                oByCust[cid, default: []].append(o)
+            }
+            let p1 = o.customerPhone?.normalizedVNPhone ?? ""
+            if !p1.isEmpty {
+                oByPhone[p1, default: []].append(o)
+            }
+            let p2 = o.customerPhoneHint.normalizedVNPhone
+            if !p2.isEmpty && p2 != p1 {
+                oByPhone[p2, default: []].append(o)
+            }
+        }
+        ordersById = oById
+        ordersByOVCode = oByOV
+        ordersByCustomerId = oByCust
+        ordersByPhone = oByPhone
+    }
+
+    private func rebuildPromiseIndexes() {
+        var prByOrd: [String: [CustomerPromise]] = [:]
+        var prByCust: [String: [CustomerPromise]] = [:]
+        var prByPhone: [String: [CustomerPromise]] = [:]
+        let sortedPromises = customerPromises.sorted { a, b in
+            if a.isCompleted != b.isCompleted { return !a.isCompleted }
+            return a.updatedAt > b.updatedAt
+        }
+        for pr in sortedPromises {
+            if let oid = pr.orderId, !oid.isEmpty {
+                prByOrd[oid, default: []].append(pr)
+            }
+            if let cid = pr.customerId, !cid.isEmpty {
+                prByCust[cid, default: []].append(pr)
+            }
+            if let phone = pr.customerPhone?.normalizedVNPhone, !phone.isEmpty {
+                prByPhone[phone, default: []].append(pr)
+            }
+        }
+        promisesByOrderId = prByOrd
+        promisesByCustomerId = prByCust
+        promisesByPhone = prByPhone
+    }
+
     private func rebuildLookupIndexes() {
         var cById: [String: Customer] = Dictionary(minimumCapacity: customers.count)
         var cByPhone: [String: Customer] = Dictionary(minimumCapacity: customers.count)
@@ -103,48 +157,54 @@ final class AppStore: ObservableObject {
         cashiersById = Dictionary(cashiers.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         batchesById = Dictionary(handoverBatches.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
-        var oById: [String: Order] = Dictionary(minimumCapacity: orders.count)
-        var oByCust: [String: [Order]] = [:]
-        var oByPhone: [String: [Order]] = [:]
-        for o in orders {
-            oById[o.id] = o
-            if let cid = o.customerId, !cid.isEmpty {
-                oByCust[cid, default: []].append(o)
-            }
-            let p1 = o.customerPhone?.normalizedVNPhone ?? ""
-            if !p1.isEmpty {
-                oByPhone[p1, default: []].append(o)
-            }
-            let p2 = o.customerPhoneHint.normalizedVNPhone
-            if !p2.isEmpty && p2 != p1 {
-                oByPhone[p2, default: []].append(o)
-            }
-        }
-        ordersById = oById
-        ordersByCustomerId = oByCust
-        ordersByPhone = oByPhone
+        rebuildOrderIndexes()
+        rebuildPromiseIndexes()
+    }
 
-        var prByOrd: [String: [CustomerPromise]] = [:]
-        var prByCust: [String: [CustomerPromise]] = [:]
-        var prByPhone: [String: [CustomerPromise]] = [:]
-        let sortedPromises = customerPromises.sorted { a, b in
-            if a.isCompleted != b.isCompleted { return !a.isCompleted }
-            return a.updatedAt > b.updatedAt
+    /// Cập nhật tức thì 1 đơn ngay trong RAM (< 1ms) thay vì đọc lại cả 7 bảng SQLite trên main thread!
+    func applyOrderUpdateInMemory(_ updated: Order) {
+        if let idx = orders.firstIndex(where: { $0.id == updated.id }) {
+            orders[idx] = updated
+        } else {
+            orders.insert(updated, at: 0)
         }
-        for pr in sortedPromises {
-            if let oid = pr.orderId, !oid.isEmpty {
-                prByOrd[oid, default: []].append(pr)
-            }
-            if let cid = pr.customerId, !cid.isEmpty {
-                prByCust[cid, default: []].append(pr)
-            }
-            if let phone = pr.customerPhone?.normalizedVNPhone, !phone.isEmpty {
-                prByPhone[phone, default: []].append(pr)
+        rebuildOrderIndexes()
+        scheduleDebouncedReminderRefresh()
+        scheduleDebouncedAutoPushIfEligible()
+    }
+
+    /// Cập nhật tức thì nhiều đơn ngay trong RAM (< 1ms)
+    func applyOrderUpdatesInMemory(_ updatedOrders: [Order]) {
+        guard !updatedOrders.isEmpty else { return }
+        let byId = Dictionary(updatedOrders.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        for idx in orders.indices {
+            if let replacement = byId[orders[idx].id] {
+                orders[idx] = replacement
             }
         }
-        promisesByOrderId = prByOrd
-        promisesByCustomerId = prByCust
-        promisesByPhone = prByPhone
+        rebuildOrderIndexes()
+        scheduleDebouncedReminderRefresh()
+        scheduleDebouncedAutoPushIfEligible()
+    }
+
+    /// Cập nhật tức thì 1 lời hẹn/nợ hàng ngay trong RAM (< 1ms)
+    func applyPromiseUpdateInMemory(_ updated: CustomerPromise) {
+        if let idx = customerPromises.firstIndex(where: { $0.id == updated.id }) {
+            customerPromises[idx] = updated
+        } else {
+            customerPromises.insert(updated, at: 0)
+        }
+        rebuildPromiseIndexes()
+        scheduleDebouncedReminderRefresh()
+        scheduleDebouncedAutoPushIfEligible()
+    }
+
+    func removePromiseInMemory(id: String) {
+        customerPromises.removeAll { $0.id == id }
+        pendingDeletionCount = DatabaseManager.shared.fetchPendingDeletions().count
+        rebuildPromiseIndexes()
+        scheduleDebouncedReminderRefresh()
+        scheduleDebouncedAutoPushIfEligible()
     }
 
     func reloadAll() {

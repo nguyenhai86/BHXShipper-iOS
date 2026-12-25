@@ -22,7 +22,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { ShipperStoreProvider, useShipperStore } from './store/useShipperStore'
+import { ShipperStoreProvider, useShipperStore, useShipperToasts } from './store/useShipperStore'
 import type { Customer, VisualVibe } from './domain'
 import { isCustomerOwing, needsCashHandover } from './domain'
 import { DashboardPage } from './pages/DashboardPage'
@@ -56,6 +56,27 @@ const PageLoadingFallback: React.FC = () => (
     <span style={{ color: 'var(--text-secondary)', fontWeight: 700 }}>Đang tải trang...</span>
   </div>
 )
+
+const ToastHost: React.FC = () => {
+  const { toasts, dismissToast } = useShipperToasts()
+  if (toasts.length === 0) return null
+  return (
+    <div className="toast-stack">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast ${t.tone}`}>
+          <span style={{ flex: 1 }}>{t.text}</span>
+          <button
+            onClick={() => dismissToast(t.id)}
+            style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}
+            aria-label="Đóng thông báo"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>
@@ -99,10 +120,8 @@ const AppShell: React.FC = () => {
     db,
     settings,
     activeVibe,
-    toasts,
     isSyncing,
     pendingSyncCount,
-    dismissToast,
     toggleTheme,
     cycleVibe,
     syncTwoWay,
@@ -530,21 +549,6 @@ const AppShell: React.FC = () => {
         }}
       />
 
-      {/* Toast Notifications */}
-      <div className="toast-stack">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.tone}`}>
-            <span style={{ flex: 1 }}>{t.text}</span>
-            <button
-              onClick={() => dismissToast(t.id)}
-              style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}
-              aria-label="Đóng thông báo"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        ))}
-      </div>
     </div>
     </>
   )
@@ -554,6 +558,7 @@ export default function App() {
   return (
     <ShipperStoreProvider>
       <AppShell />
+      <ToastHost />
     </ShipperStoreProvider>
   )
 }
