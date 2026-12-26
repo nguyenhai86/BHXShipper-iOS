@@ -783,6 +783,190 @@ final class GeminiService {
         return (sanitized, qrLocked, dualConsensus, combinedAlert)
     }
 
+    /// Kết quả đọc song song 2 động cơ (Apple Vision Lượt 2 `.accurate` || Gemini AI + ROI + Math Guard) cho 1 hóa đơn
+    struct DualEngineReceiptOutcome {
+        let sourceType: GeminiImageSourceType
+        let result: GeminiImageAnalysisResult?
+        let originalImage: UIImage
+        let preCroppedImage: UIImage?
+        let visionRawText: String
+        let qrVerifiedOV: Bool
+        let dualEngineVerified: Bool
+        let verificationAlert: String?
+        let errorReason: String?
+        let wasCancelled: Bool
+    }
+
+    func shortErrorReason(_ error: Error) -> String {
+        let msg = error.localizedDescription
+        if msg.contains("429") { return "AI hết lượt (429)" }
+        if msg.contains("404") { return "Model 404 — đổi Model trong Cài đặt" }
+        if msg.contains("403") || msg.contains("400") || msg.contains("API_KEY") { return "Lỗi API Key" }
+        if msg.contains("503") || msg.contains("500") { return "Server AI bận" }
+        return "Mạng yếu / AI timeout"
+    }
+
+    /// Động cơ chuẩn 5 cấp (dùng chung cho cả quét ngầm ngay trong Camera lẫn CaptureOrderView):
+    /// Chạy SONG SONG 100%: (Apple Vision Lượt 2 `.accurate` + khử bóng) || (Gemini AI trên ảnh đã cắt nét) -> Đối soát ROI -> Math Guard!
+    func runDualEngineOnCandidate(
+        _ candidate: PreSplitCandidate,
+        settings: AppSettings
+    ) async -> DualEngineReceiptOutcome {
+        var reason = "AI không trả về dữ liệu"
+        do {
+            async let visionPass2Task = LocalBHXOCRService.shared.parseSingleUprightReceiptWithText(
+                candidate.croppedImage,
+                knownQROVCode: candidate.pass1QROVCode
+            )
+            async let geminiTask = self.analyzePreCroppedReceipt(
+                candidate.croppedImage,
+                visionHintText: nil,
+                qrVerifiedOVCode: candidate.pass1QROVCode,
+                preEncodedJPEG: candidate.preEncodedGeminiJPEG,
+                settings: settings
+            )
+
+            let (v2Item, v2RawText, v2QROV) = await visionPass2Task
+            let aiItemOpt = try await geminiTask
+            let effectiveQROV = v2QROV ?? candidate.pass1QROVCode
+            let vItem = v2Item ?? candidate.pass1DraftItem
+
+            if let aiItem = aiItemOpt {
+                let vCollect = vItem.collectAmount ?? 0
+                let aCollect = aiItem.collectAmount ?? 0
+                let moneyConflict = vCollect > 0 && abs(vCollect - aCollect) > 1000
+                let vLast4 = (vItem.customerPhoneLast4 ?? "").filter { $0.isNumber }
+                let aLast4 = (aiItem.customerPhoneLast4 ?? "").filter { $0.isNumber }
+                let last4Conflict = vLast4.count == 4 && aLast4.count == 4 && vLast4 != aLast4
+
+                var roiCheck: ROIVerificationResult? = nil
+                if (moneyConflict || last4Conflict) && !Task.isCancelled {
+                    roiCheck = await self.verifyReceiptMoneyAndFooterROI(
+                        candidate.croppedImage,
+                        visionItem: vItem,
+                        aiItem: aiItem,
+                        settings: settings
+                    )
+                }
+
+                let reconciled = self.reconcileReceiptWithMathGuard(
+                    aiItem: aiItem,
+                    visionItem: vItem,
+                    qrVerifiedOV: effectiveQROV,
+                    roiCheck: roiCheck
+                )
+
+                if reconciled.item.invoiceCode?.isValidBHXInvoiceCode == true {
+                    return DualEngineReceiptOutcome(
+                        sourceType: .receiptPhoto,
+                        result: GeminiImageAnalysisResult(sourceType: .receiptPhoto, items: [reconciled.item]),
+                        originalImage: candidate.originalImage,
+                        preCroppedImage: candidate.croppedImage,
+                        visionRawText: v2RawText,
+                        qrVerifiedOV: reconciled.qrLocked,
+                        dualEngineVerified: reconciled.dualEngineConsensus,
+                        verificationAlert: reconciled.verificationAlert,
+                        errorReason: nil,
+                        wasCancelled: false
+                    )
+                }
+                reason = "AI không đọc được mã OV hợp lệ"
+            }
+        } catch is CancellationError {
+            return DualEngineReceiptOutcome(
+                sourceType: .receiptPhoto,
+                result: nil,
+                originalImage: candidate.originalImage,
+                preCroppedImage: candidate.croppedImage,
+                visionRawText: "",
+                qrVerifiedOV: false,
+                dualEngineVerified: false,
+                verificationAlert: nil,
+                errorReason: nil,
+                wasCancelled: true
+            )
+        } catch {
+            reason = shortErrorReason(error)
+        }
+
+        return DualEngineReceiptOutcome(
+            sourceType: .receiptPhoto,
+            result: nil,
+            originalImage: candidate.originalImage,
+            preCroppedImage: candidate.croppedImage,
+            visionRawText: "",
+            qrVerifiedOV: false,
+            dualEngineVerified: false,
+            verificationAlert: nil,
+            errorReason: reason,
+            wasCancelled: false
+        )
+    }
+
+    /// Đọc ảnh nguyên tấm (khi Pass 1 không cắt được khung riêng) song song Gemini AI + quét QR 3 tầng + kế thừa mã Live Camera OV
+    func runWholeImageReceiptAI(
+        _ image: UIImage,
+        liveHintOV: String?,
+        settings: AppSettings
+    ) async -> DualEngineReceiptOutcome {
+        do {
+            async let aiResTask = self.analyzeImage(image, settings: settings)
+            async let qrOVTask = LocalBHXOCRService.shared.detectOVCodeFromBarcodesMultiPass(image: image)
+            let res = try await aiResTask
+            let qrOV = await qrOVTask
+            let effectiveQR = qrOV ?? (liveHintOV?.isValidBHXInvoiceCode == true ? liveHintOV : nil)
+            var finalItems = res.items
+            var qrLocked = false
+            if res.sourceType == .receiptPhoto && finalItems.count == 1 {
+                let rec = self.reconcileReceiptWithMathGuard(
+                    aiItem: finalItems[0],
+                    visionItem: nil,
+                    qrVerifiedOV: effectiveQR
+                )
+                finalItems = [rec.item]
+                qrLocked = rec.qrLocked
+            }
+            return DualEngineReceiptOutcome(
+                sourceType: res.sourceType,
+                result: GeminiImageAnalysisResult(sourceType: res.sourceType, items: finalItems),
+                originalImage: image,
+                preCroppedImage: nil,
+                visionRawText: "",
+                qrVerifiedOV: qrLocked,
+                dualEngineVerified: false,
+                verificationAlert: nil,
+                errorReason: nil,
+                wasCancelled: false
+            )
+        } catch is CancellationError {
+            return DualEngineReceiptOutcome(
+                sourceType: .receiptPhoto,
+                result: nil,
+                originalImage: image,
+                preCroppedImage: nil,
+                visionRawText: "",
+                qrVerifiedOV: false,
+                dualEngineVerified: false,
+                verificationAlert: nil,
+                errorReason: nil,
+                wasCancelled: true
+            )
+        } catch {
+            return DualEngineReceiptOutcome(
+                sourceType: .receiptPhoto,
+                result: nil,
+                originalImage: image,
+                preCroppedImage: nil,
+                visionRawText: "",
+                qrVerifiedOV: false,
+                dualEngineVerified: false,
+                verificationAlert: nil,
+                errorReason: shortErrorReason(error),
+                wasCancelled: false
+            )
+        }
+    }
+
     /// Bộ tự kiểm toán học & chuẩn hóa sau khi AI/OCR trả về:
     /// - Quy đổi `points_used` nếu AI đọc theo đơn vị điểm (VD 15 -> 15.000đ)
     /// - Chặn `points_used` vô lý (VD bằng đúng Tổng tiền / Tiền thu khách khi khách vẫn trả tiền)

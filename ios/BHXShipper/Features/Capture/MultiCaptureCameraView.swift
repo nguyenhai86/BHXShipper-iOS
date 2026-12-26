@@ -5,17 +5,51 @@ import CoreMotion
 
 enum ReceiptPreScanState: Equatable {
     case idle
-    case scanning
-    case ready(receiptCount: Int)
-    case fallbackToAI
+    case scanningVision
+    case scanningAI
+    case aiDone(receiptCount: Int)
+    case pass1Ready(receiptCount: Int)
+    case failed
 }
 
-/// Dữ liệu 1 ảnh chụp từ Camera truyền sang CaptureOrderView (giữ nguyên mã OV Live từ Camera ISP + kết quả Vision Lượt 1 đã quét ngầm sẵn!)
+/// Kết quả từng tờ hóa đơn đã chạy xong song song Vision Lượt 2 + Gemini AI ngay lúc đang mở Camera
+struct PreScannedReceiptEntry {
+    let candidate: PreSplitCandidate?
+    let outcome: GeminiService.DualEngineReceiptOutcome?
+    let isPreBlockedDuplicate: Bool
+}
+
+enum CameraPreScanResult {
+    /// Đã hoàn tất 100% cả Vision 2 lượt + Gemini AI + ROI + Math Guard ngay trong lúc đang chụp!
+    case aiCompleted(entries: [PreScannedReceiptEntry], pass1Split: VisionFastSplitOutput)
+    /// Mới xong Apple Vision Lượt 1 (VD ảnh App BHX 0 token AI, chưa nhập Key, hoặc máy quá nóng)
+    case pass1Only(VisionFastSplitOutput)
+}
+
+/// Dữ liệu 1 ảnh chụp từ Camera truyền sang CaptureOrderView:
+/// - Giữ nguyên mã OV Live từ Camera ISP (0ms)
+/// - Giữ nguyên kết quả AI đã đọc xong sẵn (`preScanResult`)
+/// - Bàn giao nguyên Task đang chạy dở trên mạng 4G/5G (`inFlightPreScanTask`) để KHÔNG hủy/gọi lại khi bấm Xong!
 struct CameraCapturedPayload {
     let id: UUID
     let image: UIImage
     let liveDetectedOV: String?
-    let preSplitOutput: VisionFastSplitOutput?
+    let preScanResult: CameraPreScanResult?
+    let inFlightPreScanTask: Task<CameraPreScanResult?, Never>?
+
+    init(
+        id: UUID = UUID(),
+        image: UIImage,
+        liveDetectedOV: String? = nil,
+        preScanResult: CameraPreScanResult? = nil,
+        inFlightPreScanTask: Task<CameraPreScanResult?, Never>? = nil
+    ) {
+        self.id = id
+        self.image = image
+        self.liveDetectedOV = liveDetectedOV
+        self.preScanResult = preScanResult
+        self.inFlightPreScanTask = inFlightPreScanTask
+    }
 }
 
 struct CapturedPhotoItem: Identifiable {
@@ -24,7 +58,7 @@ struct CapturedPhotoItem: Identifiable {
     let isBlurry: Bool
     let detectedOV: String?
     var preScanState: ReceiptPreScanState = .idle
-    var preSplitOutput: VisionFastSplitOutput? = nil
+    var preScanResult: CameraPreScanResult? = nil
 }
 
 enum CameraLightMode {
@@ -51,11 +85,66 @@ enum CameraLightMode {
     }
 }
 
+/// Cổng giới hạn số luồng đồng thời an toàn cho Swift Concurrency (chống ngốn RAM & nóng máy khi vừa mở Camera vừa chạy AI!)
+private actor CameraConcurrencyGate {
+    private var available: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) {
+        self.available = max(1, limit)
+    }
+
+    func acquire() async {
+        if available > 0 {
+            available -= 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            available += 1
+        }
+    }
+}
+
+/// Chống gửi trùng Gemini nếu người dùng lỡ chụp 2 lần cùng 1 hóa đơn trong 1 đợt mở Camera
+private actor CameraBatchOVClaimer {
+    private var claimedByItem: [UUID: Set<String>] = [:]
+
+    func claimIfNew(ov: String, for itemID: UUID) -> Bool {
+        let normalized = ov.normalizedOVCode
+        guard normalized.isValidBHXInvoiceCode else { return true }
+        for (otherID, ovs) in claimedByItem where otherID != itemID {
+            if ovs.contains(normalized) {
+                return false
+            }
+        }
+        claimedByItem[itemID, default: []].insert(normalized)
+        return true
+    }
+
+    func release(itemID: UUID) {
+        claimedByItem.removeValue(forKey: itemID)
+    }
+
+    func releaseAll() {
+        claimedByItem.removeAll()
+    }
+}
+
 /// Bộ điều khiển Camera AVFoundation tối ưu phần cứng iPhone (1–10 ảnh/đợt):
 /// - Cụm đa ống kính tự động Macro (`.builtInTripleCamera` / `.builtInDualWideCamera`) ở tiêu cự 1× chuẩn — dí sát hóa đơn/QR nhỏ vẫn nét căng!
 /// - Zero Shutter Lag + Responsive Capture (`.balanced`, iOS 17+): chụp liên tiếp siêu mượt mà vẫn giữ nguyên khử nhiễu cho chữ in nhiệt!
 /// - Hardware ImageIO giải mã + xoay + hạ cỡ trong 1 lượt duy nhất (~25ms, giảm ~70% RAM đỉnh).
-/// - Quét ngầm Zero-Wait (chỉ Vision Lượt 1 + cắt nền trên Neural Engine, 1 luồng tuần tự chống nóng/OOM, 0 gọi Gemini trước khi bấm Xong).
+/// - TRUE ZERO-WAIT LIVE AI: Vừa chụp xong tờ #1 là chạy ngầm NGAY Apple Vision Lượt 1 → Lượt 2 `.accurate` || Gemini AI + ROI + Math Guard!
+///   Bấm Xong sẽ bàn giao nguyên kết quả đã xong + cả request đang bay trên mạng 4G/5G sang CaptureOrderView (0 giây chờ lại)!
 /// - Tự động chụp thông minh bằng cảm biến con quay hồi chuyển CoreMotion (tùy chọn bật/tắt, mặc định Tắt).
 final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureMetadataOutputObjectsDelegate {
     let session = AVCaptureSession()
@@ -69,15 +158,18 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
     let maxPhotos: Int
     let enableReceiptPreScan: Bool
     private let existingOVCodes: Set<String>
+    private let appSettings: AppSettings
     private var lastHapticOV: String = ""
     private var qrClearWorkItem: DispatchWorkItem?
     private let liveOVLock = NSLock()
     private var pendingLiveOVByUniqueID: [Int64: String] = [:]
 
-    // Zero-Wait Background Pre-Scan (chỉ chạy trên Neural Engine, 1 ảnh/lượt, tự hủy nếu xóa ảnh hoặc đóng camera)
-    private var preScanPendingIDs: [UUID] = []
-    private var activePreScanItemID: UUID? = nil
-    private var activePreScanTask: Task<Void, Never>? = nil
+    // True Zero-Wait Live AI Engine (Vision Pass 1 tuần tự 1 luồng chống OOM; Vision Pass 2 || Gemini tối đa 2 luồng song song ngay trong Camera!)
+    private let visionPass1Gate = CameraConcurrencyGate(limit: 1)
+    private let liveAIGate = CameraConcurrencyGate(limit: 2)
+    private let batchOVClaimer = CameraBatchOVClaimer()
+    private var inFlightPreScanTasks: [UUID: Task<CameraPreScanResult?, Never>] = [:]
+    private var handedOffToCaller = false
 
     // CoreMotion Gyroscope Auto-Capture (tùy chọn bật/tắt)
     private let motionManager = CMMotionManager()
@@ -114,38 +206,57 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
         capturedItems.map { $0.image }
     }
 
-    var capturedPayloads: [CameraCapturedPayload] {
-        capturedItems.map { item in
-            CameraCapturedPayload(
+    /// Đóng gói ảnh + kết quả AI đã xong + cả Task đang chạy dở để bàn giao thẳng sang CaptureOrderView KHÔNG hủy mất request đang bay!
+    func snapshotPayloadsForHandoff() -> [CameraCapturedPayload] {
+        handedOffToCaller = true
+        return capturedItems.map { item in
+            let finished = item.preScanResult
+            let activeTask = (finished == nil) ? inFlightPreScanTasks[item.id] : nil
+            return CameraCapturedPayload(
                 id: item.id,
                 image: item.image,
                 liveDetectedOV: item.detectedOV,
-                preSplitOutput: item.preSplitOutput
+                preScanResult: finished,
+                inFlightPreScanTask: activeTask
             )
         }
     }
 
-    var preScannedReadyCount: Int {
+    var aiCompletedCount: Int {
         capturedItems.filter {
-            if case .ready = $0.preScanState { return true }
-            return false
+            switch $0.preScanState {
+            case .aiDone, .pass1Ready: return true
+            default: return false
+            }
+        }.count
+    }
+
+    var aiScanningCount: Int {
+        capturedItems.filter {
+            $0.preScanState == .scanningVision || $0.preScanState == .scanningAI
         }.count
     }
 
     init(
         maxPhotos: Int = 10,
         existingOVCodes: Set<String> = [],
-        enableReceiptPreScan: Bool = false
+        enableReceiptPreScan: Bool = false,
+        settings: AppSettings = AppSettings.load()
     ) {
         self.maxPhotos = maxPhotos
         self.existingOVCodes = existingOVCodes
         self.enableReceiptPreScan = enableReceiptPreScan
+        self.appSettings = settings
         super.init()
     }
 
     deinit {
-        activePreScanTask?.cancel()
         motionManager.stopDeviceMotionUpdates()
+        if !handedOffToCaller {
+            for task in inFlightPreScanTasks.values {
+                task.cancel()
+            }
+        }
     }
 
     func start() {
@@ -170,9 +281,11 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
         }
     }
 
-    func stop() {
+    func stop(cancelPreScans: Bool = true) {
         stopMotionMonitoring()
-        cancelAllPreScans()
+        if cancelPreScans && !handedOffToCaller {
+            cancelAllPreScans()
+        }
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
             self.applyTorch(enabled: false)
@@ -479,82 +592,199 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
         if let ov = removed.detectedOV, ov == lastAutoCapturedOV {
             lastAutoCapturedOV = ""
         }
-        preScanPendingIDs.removeAll { $0 == removed.id }
-        if activePreScanItemID == removed.id {
-            activePreScanTask?.cancel()
-            activePreScanTask = nil
-            activePreScanItemID = nil
-            kickPreScanWorkerIfNeeded()
+        inFlightPreScanTasks.removeValue(forKey: removed.id)?.cancel()
+        let claimer = batchOVClaimer
+        Task {
+            await claimer.release(itemID: removed.id)
         }
         if !capturedItems.contains(where: { $0.isBlurry }) {
             blurWarningText = nil
         }
     }
 
-    // MARK: - Zero-Wait Background Pre-Scan (Vision Lượt 1 + cắt nền trên Neural Engine trong lúc chụp ảnh tiếp theo)
+    // MARK: - True Zero-Wait Live AI Engine (Vision Lượt 1 -> Song song Vision Lượt 2 || Gemini AI NGAY TRONG CAMERA!)
 
-    private func enqueuePreScan(for itemID: UUID) {
+    private func startLiveAIPreScan(for item: CapturedPhotoItem) {
         guard enableReceiptPreScan else { return }
-        guard !preScanPendingIDs.contains(itemID), activePreScanItemID != itemID else { return }
-        preScanPendingIDs.append(itemID)
-        kickPreScanWorkerIfNeeded()
-    }
-
-    private func kickPreScanWorkerIfNeeded() {
-        guard enableReceiptPreScan, activePreScanTask == nil else { return }
-        // Bảo vệ nhiệt độ máy: nếu iPhone đang quá nóng (.critical), tạm dừng quét ngầm trong Camera!
         guard ProcessInfo.processInfo.thermalState != .critical else { return }
 
-        while !preScanPendingIDs.isEmpty {
-            let nextID = preScanPendingIDs.removeFirst()
-            guard let idx = capturedItems.firstIndex(where: { $0.id == nextID }) else {
-                continue
-            }
-            // Bỏ qua nếu đã có kết quả hoặc ảnh đang gắn cờ mờ (để người dùng chọn xóa không tốn CPU)
-            if capturedItems[idx].preSplitOutput != nil || capturedItems[idx].isBlurry {
-                continue
-            }
+        let itemID = item.id
+        let targetImage = item.image
+        let targetLiveOV = item.detectedOV
+        let settings = self.appSettings
+        let existingOVs = self.existingOVCodes
+        let pass1Gate = self.visionPass1Gate
+        let aiGate = self.liveAIGate
+        let ovClaimer = self.batchOVClaimer
 
-            let targetImage = capturedItems[idx].image
-            let targetLiveOV = capturedItems[idx].detectedOV
-            capturedItems[idx].preScanState = .scanning
-            activePreScanItemID = nextID
+        if let idx = capturedItems.firstIndex(where: { $0.id == itemID }) {
+            capturedItems[idx].preScanState = .scanningVision
+        }
 
-            activePreScanTask = Task(priority: .utility) { [weak self] in
-                let output = await LocalBHXOCRService.shared.preSplitStage1Fast(
-                    targetImage,
-                    liveHintOV: targetLiveOV,
-                    preEncodeGeminiJPEG: true
-                )
-                guard !Task.isCancelled else { return }
+        let task = Task<CameraPreScanResult?, Never>(priority: .userInitiated) { [weak self] in
+            // 1. Vision Lượt 1 + cắt nền + nén sẵn JPEG (~150KB), chạy tuần tự qua pass1Gate(1) để nhẹ RAM khi Camera đang chạy!
+            await pass1Gate.acquire()
+            if Task.isCancelled {
+                await pass1Gate.release()
+                return nil
+            }
+            let splitOutput = await LocalBHXOCRService.shared.preSplitStage1Fast(
+                targetImage,
+                liveHintOV: targetLiveOV,
+                preEncodeGeminiJPEG: true
+            )
+            await pass1Gate.release()
+            if Task.isCancelled { return nil }
+
+            // Ảnh App BHX đã đọc xong 100% ở Pass 1 (0 token Gemini!) hoặc chưa cấu hình Gemini Key hoặc máy quá nóng
+            switch splitOutput {
+            case .parsedAppScreenshot(let appRes, _):
+                let result = CameraPreScanResult.pass1Only(splitOutput)
                 await MainActor.run { [weak self] in
-                    guard let self = self else { return }
-                    if let curIdx = self.capturedItems.firstIndex(where: { $0.id == nextID }) {
-                        self.capturedItems[curIdx].preSplitOutput = output
-                        switch output {
-                        case .croppedCandidates(let cands):
-                            self.capturedItems[curIdx].preScanState = .ready(receiptCount: cands.count)
-                        case .parsedAppScreenshot(let res, _):
-                            self.capturedItems[curIdx].preScanState = .ready(receiptCount: res.items.count)
-                        case .passOriginalReceiptToAI:
-                            self.capturedItems[curIdx].preScanState = .fallbackToAI
+                    self?.finishItemPreScan(itemID: itemID, result: result, state: .pass1Ready(receiptCount: appRes.items.count))
+                }
+                return result
+
+            case .croppedCandidates(let candidates):
+                guard settings.isGeminiConfigured,
+                      ProcessInfo.processInfo.thermalState != .critical else {
+                    let result = CameraPreScanResult.pass1Only(splitOutput)
+                    await MainActor.run { [weak self] in
+                        self?.finishItemPreScan(itemID: itemID, result: result, state: .pass1Ready(receiptCount: candidates.count))
+                    }
+                    return result
+                }
+
+                await MainActor.run { [weak self] in
+                    if let idx = self?.capturedItems.firstIndex(where: { $0.id == itemID }) {
+                        self?.capturedItems[idx].preScanState = .scanningAI
+                    }
+                }
+
+                // 2. Bắn NGAY song song (Vision Lượt 2 `.accurate` || Gemini AI + ROI + Math Guard) ngay trong lúc bạn đang chụp tờ tiếp theo!
+                var entries: [PreScannedReceiptEntry] = []
+                entries.reserveCapacity(candidates.count)
+
+                for cand in candidates {
+                    if Task.isCancelled { return nil }
+
+                    let preCheckOV = (cand.pass1QROVCode ?? cand.pass1DraftItem.invoiceCode)?.normalizedOVCode
+                    if let ov = preCheckOV, ov.isValidBHXInvoiceCode {
+                        // Chặn đơn trùng (đã có trong App) -> 0 tốn API Gemini!
+                        if existingOVs.contains(ov) {
+                            entries.append(PreScannedReceiptEntry(
+                                candidate: cand,
+                                outcome: nil,
+                                isPreBlockedDuplicate: true
+                            ))
+                            continue
+                        }
+                        // Chặn chụp nhầm 2 lần cùng 1 hóa đơn trong cùng 1 đợt mở Camera!
+                        let claimed = await ovClaimer.claimIfNew(ov: ov, for: itemID)
+                        if !claimed {
+                            entries.append(PreScannedReceiptEntry(
+                                candidate: cand,
+                                outcome: nil,
+                                isPreBlockedDuplicate: true
+                            ))
+                            continue
                         }
                     }
-                    self.activePreScanTask = nil
-                    self.activePreScanItemID = nil
-                    self.kickPreScanWorkerIfNeeded()
+
+                    await aiGate.acquire()
+                    if Task.isCancelled {
+                        await aiGate.release()
+                        return nil
+                    }
+                    let outcome = await GeminiService.shared.runDualEngineOnCandidate(cand, settings: settings)
+                    await aiGate.release()
+                    if Task.isCancelled || outcome.wasCancelled { return nil }
+
+                    entries.append(PreScannedReceiptEntry(
+                        candidate: cand,
+                        outcome: outcome,
+                        isPreBlockedDuplicate: false
+                    ))
                 }
+
+                if Task.isCancelled { return nil }
+                let result = CameraPreScanResult.aiCompleted(entries: entries, pass1Split: splitOutput)
+                let anyFailed = entries.contains { !$0.isPreBlockedDuplicate && $0.outcome?.result == nil }
+                let doneCount = entries.filter { $0.isPreBlockedDuplicate || $0.outcome?.result != nil }.count
+                let finalState: ReceiptPreScanState = anyFailed && doneCount == 0
+                    ? .failed
+                    : .aiDone(receiptCount: max(1, doneCount))
+
+                await MainActor.run { [weak self] in
+                    self?.finishItemPreScan(itemID: itemID, result: result, state: finalState)
+                }
+                return result
+
+            case .passOriginalReceiptToAI(let wholeImg):
+                guard settings.isGeminiConfigured,
+                      ProcessInfo.processInfo.thermalState != .critical else {
+                    let result = CameraPreScanResult.pass1Only(splitOutput)
+                    await MainActor.run { [weak self] in
+                        self?.finishItemPreScan(itemID: itemID, result: result, state: .pass1Ready(receiptCount: 1))
+                    }
+                    return result
+                }
+
+                await MainActor.run { [weak self] in
+                    if let idx = self?.capturedItems.firstIndex(where: { $0.id == itemID }) {
+                        self?.capturedItems[idx].preScanState = .scanningAI
+                    }
+                }
+
+                await aiGate.acquire()
+                if Task.isCancelled {
+                    await aiGate.release()
+                    return nil
+                }
+                let outcome = await GeminiService.shared.runWholeImageReceiptAI(
+                    wholeImg,
+                    liveHintOV: targetLiveOV,
+                    settings: settings
+                )
+                await aiGate.release()
+                if Task.isCancelled || outcome.wasCancelled { return nil }
+
+                let entry = PreScannedReceiptEntry(candidate: nil, outcome: outcome, isPreBlockedDuplicate: false)
+                let result = CameraPreScanResult.aiCompleted(entries: [entry], pass1Split: splitOutput)
+                let finalState: ReceiptPreScanState = (outcome.result != nil)
+                    ? .aiDone(receiptCount: max(1, outcome.result?.items.count ?? 1))
+                    : .failed
+
+                await MainActor.run { [weak self] in
+                    self?.finishItemPreScan(itemID: itemID, result: result, state: finalState)
+                }
+                return result
             }
-            return
         }
+
+        inFlightPreScanTasks[itemID] = task
+    }
+
+    @MainActor
+    private func finishItemPreScan(itemID: UUID, result: CameraPreScanResult, state: ReceiptPreScanState) {
+        if let idx = capturedItems.firstIndex(where: { $0.id == itemID }) {
+            capturedItems[idx].preScanResult = result
+            capturedItems[idx].preScanState = state
+        }
+        inFlightPreScanTasks.removeValue(forKey: itemID)
     }
 
     private func cancelAllPreScans() {
         DispatchQueue.main.async { [weak self] in
-            self?.activePreScanTask?.cancel()
-            self?.activePreScanTask = nil
-            self?.activePreScanItemID = nil
-            self?.preScanPendingIDs.removeAll()
+            guard let self = self else { return }
+            for task in self.inFlightPreScanTasks.values {
+                task.cancel()
+            }
+            self.inFlightPreScanTasks.removeAll()
+            let claimer = self.batchOVClaimer
+            Task {
+                await claimer.releaseAll()
+            }
         }
     }
 
@@ -666,8 +896,8 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
                         self.blurWarningText = "Ảnh #\(idx) hơi mờ/rung tay — chạm X đỏ chụp lại để AI đọc chính xác hơn"
                         UINotificationFeedbackGenerator().notificationOccurred(.warning)
                     } else if self.enableReceiptPreScan {
-                        // Bắt đầu quét ngầm Vision Lượt 1 + cắt nền ngay lập tức trong lúc bạn kê chụp tờ tiếp theo!
-                        self.enqueuePreScan(for: item.id)
+                        // TRUE ZERO-WAIT: Chụp xong là chạy NGAY cả Vision 2 lượt + Gemini AI trong nền!
+                        self.startLiveAIPreScan(for: item)
                     }
                 }
                 self.isCapturing = false
@@ -723,7 +953,7 @@ private struct CameraPreviewRepresentable: UIViewRepresentable {
     }
 }
 
-/// Camera chụp nhiều ảnh liên tiếp (1–10 ảnh/đợt): Macro đa ống kính, Zero Shutter Lag, Live QR OV, Zero-Wait Pre-Scan & Tự chụp CoreMotion
+/// Camera chụp nhiều ảnh liên tiếp (1–10 ảnh/đợt): Macro đa ống kính, Zero Shutter Lag, Live QR OV, True Zero-Wait Live AI & Tự chụp CoreMotion
 struct MultiCaptureCameraView: View {
     let maxPhotos: Int
     let hintText: String
@@ -735,6 +965,7 @@ struct MultiCaptureCameraView: View {
 
     @State private var focusRingPoint: CGPoint? = nil
     @State private var previewImage: UIImage? = nil
+    @State private var didCompleteWithDone: Bool = false
 
     /// Khởi tạo tương thích cũ (chụp ảnh nhà khách / chụp thường không cần pre-scan hóa đơn)
     init(
@@ -756,12 +987,13 @@ struct MultiCaptureCameraView: View {
         )
     }
 
-    /// Khởi tạo Zero-Wait cho quét hóa đơn BHX: quét ngầm Vision Lượt 1 ngay lúc đang chụp + giữ nguyên mã OV Live từ Camera ISP!
+    /// Khởi tạo True Zero-Wait cho quét hóa đơn BHX: vừa chụp xong là gọi luôn Vision 2 lượt + Gemini AI ngay trong Camera!
     init(
         maxPhotos: Int = 10,
         existingOVCodes: Set<String> = [],
-        hintText: String = "Chạm lấy nét • Giơ QR để bắt trùng • Quét ngầm sẵn khi chụp",
+        hintText: String = "Chạm lấy nét • Vừa chụp là AI đọc ngầm ngay",
         enableReceiptPreScan: Bool,
+        settings: AppSettings = AppSettings.load(),
         onDonePayloads: @escaping ([CameraCapturedPayload]) -> Void
     ) {
         self.maxPhotos = maxPhotos
@@ -772,7 +1004,8 @@ struct MultiCaptureCameraView: View {
             wrappedValue: MultiCameraController(
                 maxPhotos: maxPhotos,
                 existingOVCodes: existingOVCodes,
-                enableReceiptPreScan: enableReceiptPreScan
+                enableReceiptPreScan: enableReceiptPreScan,
+                settings: settings
             )
         )
     }
@@ -791,7 +1024,7 @@ struct MultiCaptureCameraView: View {
             controller.start()
         }
         .onDisappear {
-            controller.stop()
+            controller.stop(cancelPreScans: !didCompleteWithDone)
         }
         .sheet(isPresented: Binding(
             get: { previewImage != nil },
@@ -808,7 +1041,8 @@ struct MultiCaptureCameraView: View {
             // Top controls bar
             HStack(spacing: 8) {
                 Button {
-                    controller.stop()
+                    didCompleteWithDone = false
+                    controller.stop(cancelPreScans: true)
                     dismiss()
                 } label: {
                     Image(systemName: "xmark")
@@ -826,17 +1060,29 @@ struct MultiCaptureCameraView: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundColor(.white)
 
-                    if controller.enableReceiptPreScan && controller.preScannedReadyCount > 0 {
+                    if controller.enableReceiptPreScan && controller.aiCompletedCount > 0 {
                         HStack(spacing: 2) {
                             Image(systemName: "bolt.fill")
                                 .font(.system(size: 9.5, weight: .bold))
-                            Text("Sẵn \(controller.preScannedReadyCount)")
+                            Text("AI \(controller.aiCompletedCount)")
                                 .font(.system(size: 11, weight: .bold).monospacedDigit())
                         }
                         .foregroundColor(.black)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Color.green)
+                        .clipShape(Capsule())
+                    } else if controller.enableReceiptPreScan && controller.aiScanningCount > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text("AI...")
+                                .font(.system(size: 10.5, weight: .bold))
+                        }
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.cyan)
                         .clipShape(Capsule())
                     } else if controller.isAutoMacroAvailable {
                         Text("Macro")
@@ -1024,10 +1270,8 @@ struct MultiCaptureCameraView: View {
                                                 .overlay(
                                                     RoundedRectangle(cornerRadius: 9)
                                                         .stroke(
-                                                            item.isBlurry
-                                                                ? Color.orange
-                                                                : (isPreScanReady(item.preScanState) ? Color.green.opacity(0.9) : Color.white.opacity(0.45)),
-                                                            lineWidth: (item.isBlurry || isPreScanReady(item.preScanState)) ? 2 : 1
+                                                            thumbnailBorderColor(for: item),
+                                                            lineWidth: thumbnailBorderWidth(for: item)
                                                         )
                                                 )
 
@@ -1035,23 +1279,23 @@ struct MultiCaptureCameraView: View {
                                                 Text("\(idx + 1)")
                                                 if item.isBlurry {
                                                     Text("Mờ")
-                                                } else if case .ready = item.preScanState {
+                                                } else if case .aiDone = item.preScanState {
+                                                    Text("AI✓")
+                                                } else if item.preScanState == .scanningAI {
+                                                    Text("AI")
+                                                } else if case .pass1Ready = item.preScanState {
                                                     Image(systemName: "checkmark")
                                                         .font(.system(size: 8, weight: .black))
-                                                } else if item.preScanState == .scanning {
+                                                } else if item.preScanState == .scanningVision {
                                                     Image(systemName: "sparkle")
                                                         .font(.system(size: 8, weight: .bold))
                                                 }
                                             }
-                                            .font(.system(size: 9.5, weight: .bold))
+                                            .font(.system(size: 9, weight: .bold))
                                             .foregroundColor(.white)
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1.5)
-                                            .background(
-                                                item.isBlurry
-                                                    ? Color.orange.opacity(0.9)
-                                                    : (isPreScanReady(item.preScanState) ? Color.green.opacity(0.88) : Color.black.opacity(0.65))
-                                            )
+                                            .background(thumbnailBadgeColor(for: item))
                                             .clipShape(Capsule())
                                             .padding(3)
                                         }
@@ -1126,11 +1370,12 @@ struct MultiCaptureCameraView: View {
 
                 Spacer()
 
-                // Done button
+                // Done button — đóng Camera NGAY nhưng giữ nguyên các request Gemini đang bay trên mạng để bàn giao sang CaptureOrderView!
                 Button {
-                    let payloads = controller.capturedPayloads
+                    didCompleteWithDone = true
+                    let payloads = controller.snapshotPayloadsForHandoff()
                     let images = controller.capturedImages
-                    controller.stop()
+                    controller.stop(cancelPreScans: false)
                     dismiss()
                     if !payloads.isEmpty {
                         if let onDonePayloads {
@@ -1162,9 +1407,33 @@ struct MultiCaptureCameraView: View {
         }
     }
 
-    private func isPreScanReady(_ state: ReceiptPreScanState) -> Bool {
-        if case .ready = state { return true }
-        return false
+    private func thumbnailBorderColor(for item: CapturedPhotoItem) -> Color {
+        if item.isBlurry { return .orange }
+        switch item.preScanState {
+        case .aiDone: return .green
+        case .scanningAI: return .cyan
+        case .pass1Ready: return .mint
+        case .failed: return .orange.opacity(0.8)
+        default: return .white.opacity(0.45)
+        }
+    }
+
+    private func thumbnailBorderWidth(for item: CapturedPhotoItem) -> CGFloat {
+        if item.isBlurry { return 2 }
+        switch item.preScanState {
+        case .aiDone, .scanningAI, .pass1Ready: return 2
+        default: return 1
+        }
+    }
+
+    private func thumbnailBadgeColor(for item: CapturedPhotoItem) -> Color {
+        if item.isBlurry { return .orange.opacity(0.92) }
+        switch item.preScanState {
+        case .aiDone: return .green.opacity(0.92)
+        case .scanningAI: return .cyan.opacity(0.88)
+        case .pass1Ready: return .teal.opacity(0.88)
+        default: return .black.opacity(0.65)
+        }
     }
 
     private var permissionDeniedView: some View {
