@@ -45,7 +45,7 @@ enum VisionPreSplitOutput {
 final class LocalBHXOCRService {
     static let shared = LocalBHXOCRService()
 
-    private let ciContext = CIContext(options: [.cacheIntermediates: false])
+    private var ciContext: CIContext { ImageStorageService.shared.ciContext }
     private let visionQueue = DispatchQueue(label: "com.bhxshipper.vision.ocr", qos: .userInitiated, attributes: .concurrent)
     private let regexLock = NSLock()
     private var regexCache: [String: NSRegularExpression] = [:]
@@ -73,14 +73,32 @@ final class LocalBHXOCRService {
         let box: CGRect // Vision coordinates (0...1, bottom-left origin)
     }
 
+    private func buildLayoutObservations(obsLines: [RecognizedLine], qrCodes: [DetectedQRCode]) -> [ReceiptLayoutObservation] {
+        var out: [ReceiptLayoutObservation] = []
+        out.reserveCapacity(obsLines.count + qrCodes.count)
+        for line in obsLines {
+            out.append(ReceiptLayoutObservation(box: line.box, text: line.text, isQR: false))
+        }
+        for qr in qrCodes {
+            out.append(ReceiptLayoutObservation(box: qr.box, text: qr.payload, isQR: true))
+        }
+        return out
+    }
+
     // MARK: - 1A. Fast Pass 1 Pre-Splitter (Streaming Pipeline: .fast -> auto-escalate .accurate, Pass 2 chạy song song Gemini!)
 
-    func preSplitStage1Fast(_ image: UIImage) async -> VisionFastSplitOutput {
+    func preSplitStage1Fast(_ image: UIImage, liveHintOV: String? = nil) async -> VisionFastSplitOutput {
         await Task.detached(priority: .userInitiated) { () -> VisionFastSplitOutput in
             let normalized = ImageStorageService.shared.normalizeOrientation(image)
             guard let cgImage = normalized.cgImage else {
                 return .passOriginalReceiptToAI(normalized)
             }
+
+            let sanitizedLiveOV: String? = {
+                guard let raw = liveHintOV else { return nil }
+                let norm = raw.normalizedOVCode
+                return norm.isValidBHXInvoiceCode ? norm : nil
+            }()
 
             // Lượt 1 siêu tốc: .fast tìm khung/góc xoay + VNDetectBarcodesRequest full-res giải mã QR cùng lúc!
             async let fastObsTask = self.recognizeLinesWithBoxes(cgImage: cgImage, accurate: false)
@@ -115,7 +133,7 @@ final class LocalBHXOCRService {
 
             var parsedItems = self.parseMultiPaperReceipts(obsLines, qrCodes: qrCodes, allowQRAnchoredDrafts: true)
             var validItems = parsedItems.filter {
-                $0.invoiceCode?.isValidBHXInvoiceCode == true || (hasPaperQR && $0.boundingBox != nil)
+                $0.invoiceCode?.isValidBHXInvoiceCode == true || ((hasPaperQR || sanitizedLiveOV != nil) && $0.boundingBox != nil)
             }
 
             // Cơ chế an toàn: nếu Lượt 1 `.fast` chưa bắt được khung hợp lệ (bill mờ/tối/nhăn) -> tự nâng Lượt 1 lên CoreImage + `.accurate`!
@@ -126,7 +144,7 @@ final class LocalBHXOCRService {
                     obsLines = accurateObs
                     parsedItems = self.parseMultiPaperReceipts(obsLines, qrCodes: qrCodes, allowQRAnchoredDrafts: true)
                     validItems = parsedItems.filter {
-                        $0.invoiceCode?.isValidBHXInvoiceCode == true || (hasPaperQR && $0.boundingBox != nil)
+                        $0.invoiceCode?.isValidBHXInvoiceCode == true || ((hasPaperQR || sanitizedLiveOV != nil) && $0.boundingBox != nil)
                     }
                 }
             }
@@ -140,6 +158,7 @@ final class LocalBHXOCRService {
                 guard let ov = self.extractSanitizedOVCode(from: qr.payload), ov.isValidBHXInvoiceCode else { return nil }
                 return (ov, qr.box)
             }
+            let layoutObservations = self.buildLayoutObservations(obsLines: obsLines, qrCodes: qrCodes)
 
             var candidates: [PreSplitCandidate] = []
             candidates.reserveCapacity(validItems.count)
@@ -150,11 +169,12 @@ final class LocalBHXOCRService {
                         from: normalized,
                         boundingBox: item.boundingBox,
                         rotationDegrees: item.rotationDegrees ?? 0,
-                        siblingBoxes: allBoxes
+                        siblingBoxes: allBoxes,
+                        precomputedObservations: layoutObservations
                     )
                 }
 
-                // Khớp mã QR chuẩn 100% từ Lượt 1 cho đúng tờ hóa đơn này (giúp Lượt 2 bỏ qua quét QR 3 tầng trùng lặp!)
+                // Khớp mã QR chuẩn 100% từ Lượt 1 (hoặc kế thừa ngay mã OV Live từ Camera ISP ở 0ms!) cho đúng tờ hóa đơn này
                 let matchedQROV: String? = {
                     if let bbox = item.boundingBox, bbox.count == 4 {
                         let yMin = bbox[0], xMin = bbox[1], yMax = bbox[2], xMax = bbox[3]
@@ -172,6 +192,9 @@ final class LocalBHXOCRService {
                     }
                     if validItems.count == 1, sanitizedQRs.count == 1 {
                         return sanitizedQRs[0].ov
+                    }
+                    if validItems.count == 1, let liveOV = sanitizedLiveOV {
+                        return liveOV
                     }
                     return nil
                 }()
@@ -241,6 +264,7 @@ final class LocalBHXOCRService {
             }
 
             let allBoxes = validItems.compactMap { $0.boundingBox }.filter { $0.count == 4 }
+            let layoutObservations = self.buildLayoutObservations(obsLines: obsLines, qrCodes: qrCodes)
             let maxCropConcurrency = 2
 
             let units: [PreCroppedReceiptUnit] = await withTaskGroup(of: (Int, PreCroppedReceiptUnit).self) { group in
@@ -253,7 +277,8 @@ final class LocalBHXOCRService {
                                 from: normalized,
                                 boundingBox: item.boundingBox,
                                 rotationDegrees: item.rotationDegrees ?? 0,
-                                siblingBoxes: allBoxes
+                                siblingBoxes: allBoxes,
+                                precomputedObservations: layoutObservations
                             )
                         }
                         let (refinedOffline, rawVisionText, qrOV) = await self.parseSingleUprightReceiptWithText(cropped)
@@ -582,6 +607,7 @@ final class LocalBHXOCRService {
                     let request = VNRecognizeTextRequest()
                     request.recognitionLevel = accurate ? .accurate : .fast
                     request.usesLanguageCorrection = true
+                    request.automaticallyDetectsLanguage = false
                     request.recognitionLanguages = ["vi-VN", "en-US"]
                     request.customWords = self.bhxCustomWords
 
