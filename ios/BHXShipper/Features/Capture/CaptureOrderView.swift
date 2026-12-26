@@ -679,10 +679,11 @@ struct CaptureOrderView: View {
                 : min(totalImages > 4 ? 4 : 5, max(2, keyCount * 2))
 
             var stallWatchTask: Task<Void, Never>? = nil
+            @MainActor
             func resetStallWatch() {
                 stallWatchTask?.cancel()
                 showQuickRetryWhileAnalyzing = false
-                stallWatchTask = Task {
+                stallWatchTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 12_000_000_000)
                     if !Task.isCancelled && self.isAnalyzing {
                         self.showQuickRetryWhileAnalyzing = true
@@ -702,6 +703,7 @@ struct CaptureOrderView: View {
             var missingKeyReported = false
 
             await withTaskGroup(of: PipelineEvent.self) { group in
+                @MainActor
                 func updateProgressStatus() {
                     if totalAIEnqueued > 0 {
                         batchTotalImages = max(totalAIEnqueued, totalImages)
@@ -722,6 +724,7 @@ struct CaptureOrderView: View {
                     }
                 }
 
+                @MainActor
                 func consumeSplitOutput(imageIdx: Int, split: VisionFastSplitOutput, liveHintOV: String?) {
                     switch split {
                     case .croppedCandidates(let candidates):
@@ -778,6 +781,7 @@ struct CaptureOrderView: View {
                     }
                 }
 
+                @MainActor
                 func fillVisionSplits() {
                     while !Task.isCancelled && activeSplits < maxVisionSplitConcurrency && !remainingSplitIndices.isEmpty {
                         let idx = remainingSplitIndices.removeFirst()
@@ -793,6 +797,7 @@ struct CaptureOrderView: View {
                     }
                 }
 
+                @MainActor
                 func fillAIWorkers() {
                     var burstOffset = 0
                     while !Task.isCancelled && activeAI < maxAIConcurrency && !pendingAIJobs.isEmpty {
