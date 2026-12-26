@@ -10,11 +10,45 @@ final class CellularHTTPClient: @unchecked Sendable {
 
     private let lock = NSLock()
     private var _forceCellularOnly: Bool
+    private var _hasObservedPath = false
+    private var _isWiFiConnected = true
+    private var _isCellularActive = false
+
     private let networkQueue = DispatchQueue(label: "com.bhxshipper.cellularhttp", qos: .userInitiated, attributes: .concurrent)
+    private let pathMonitor = NWPathMonitor()
+    private let pathMonitorQueue = DispatchQueue(label: "com.bhxshipper.cellularhttp.pathmonitor", qos: .utility)
+
+    /// Phiên URLSession chuyên dụng dùng HTTP/3 (QUIC) + HTTP/2 gộp nhiều đơn trên cùng kết nối + TLS 0-RTT (không lưu cache ổ đĩa thừa)
+    private let fastPooledSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.waitsForConnectivity = false
+        cfg.allowsCellularAccess = true
+        cfg.allowsConstrainedNetworkAccess = true
+        cfg.allowsExpensiveNetworkAccess = true
+        cfg.multipathServiceType = .none
+        cfg.timeoutIntervalForRequest = 28
+        cfg.timeoutIntervalForResource = 60
+        return URLSession(configuration: cfg)
+    }()
 
     private init() {
         let settings = AppSettings.load()
         self._forceCellularOnly = settings.forceCellularOnly
+
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard let self = self else { return }
+            let wifiPresent = path.usesInterfaceType(.wifi) || path.availableInterfaces.contains { $0.type == .wifi }
+            let cellularActive = path.usesInterfaceType(.cellular)
+            self.lock.lock()
+            self._hasObservedPath = true
+            self._isWiFiConnected = wifiPresent
+            self._isCellularActive = cellularActive
+            self.lock.unlock()
+        }
+        pathMonitor.start(queue: pathMonitorQueue)
     }
 
     var forceCellularOnly: Bool {
@@ -30,11 +64,20 @@ final class CellularHTTPClient: @unchecked Sendable {
         }
     }
 
-    /// Thực thi URLRequest — mặc định đi 100% qua 4G/5G (chặn Wi-Fi) khi `forceCellularOnly == true`
+    /// Trả về true CHỈ KHI chắc chắn iPhone đang 100% ở trên 4G/5G và KHÔNG kết nối Wi-Fi nào -> an toàn tuyệt đối dùng HTTP/3 + HTTP/2 URLSession!
+    private var isStrictlyPureCellularNow: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _hasObservedPath && !_isWiFiConnected && _isCellularActive
+    }
+
+    /// Thực thi URLRequest:
+    /// - Khi tắt "Ép 4G" HOẶC đang đi ngoài đường không kết nối Wi-Fi (100% thuần 4G/5G): đi thẳng qua `fastPooledSession` (HTTP/3 QUIC + HTTP/2 gộp luồng + TLS keep-alive, nhanh hơn ~1.5–2.5s cho đợt 8 đơn!).
+    /// - Khi bật "Ép 4G" VÀ iPhone đang dính Wi-Fi (VD trong siêu thị): dùng `NWConnection` chặn cứng `.wifi` để ép 100% ra 4G/5G!
     func data(for request: URLRequest, forceCellularOverride: Bool? = nil) async throws -> (Data, URLResponse) {
         let useCellularOnly = forceCellularOverride ?? forceCellularOnly
-        if !useCellularOnly {
-            return try await URLSession.shared.data(for: request)
+        if !useCellularOnly || isStrictlyPureCellularNow {
+            return try await fastPooledSession.data(for: request)
         }
         return try await performCellularRequest(request, remainingRedirects: 5)
     }

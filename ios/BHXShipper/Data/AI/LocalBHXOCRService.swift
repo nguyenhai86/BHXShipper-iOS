@@ -9,6 +9,21 @@ struct PreSplitCandidate {
     let originalImage: UIImage
     let pass1DraftItem: GeminiExtractedItem
     let pass1QROVCode: String?
+    let preEncodedGeminiJPEG: Data?
+
+    init(
+        croppedImage: UIImage,
+        originalImage: UIImage,
+        pass1DraftItem: GeminiExtractedItem,
+        pass1QROVCode: String?,
+        preEncodedGeminiJPEG: Data? = nil
+    ) {
+        self.croppedImage = croppedImage
+        self.originalImage = originalImage
+        self.pass1DraftItem = pass1DraftItem
+        self.pass1QROVCode = pass1QROVCode
+        self.preEncodedGeminiJPEG = preEncodedGeminiJPEG
+    }
 }
 
 enum VisionFastSplitOutput {
@@ -87,7 +102,11 @@ final class LocalBHXOCRService {
 
     // MARK: - 1A. Fast Pass 1 Pre-Splitter (Streaming Pipeline: .fast -> auto-escalate .accurate, Pass 2 chạy song song Gemini!)
 
-    func preSplitStage1Fast(_ image: UIImage, liveHintOV: String? = nil) async -> VisionFastSplitOutput {
+    func preSplitStage1Fast(
+        _ image: UIImage,
+        liveHintOV: String? = nil,
+        preEncodeGeminiJPEG: Bool = false
+    ) async -> VisionFastSplitOutput {
         await Task.detached(priority: .userInitiated) { () -> VisionFastSplitOutput in
             let normalized = ImageStorageService.shared.normalizeOrientation(image)
             guard let cgImage = normalized.cgImage else {
@@ -199,11 +218,17 @@ final class LocalBHXOCRService {
                     return nil
                 }()
 
+                // Zero-Wait: Nếu đang quét ngầm trong Camera, khử bóng + nén sẵn luôn bản JPEG (~150KB) để khi bấm Xong bắn thẳng lên Gemini ở 0ms!
+                let preJPEG: Data? = (preEncodeGeminiJPEG && !Task.isCancelled)
+                    ? ImageStorageService.shared.prepareCompactJPEGForSingleReceipt(cropped)
+                    : nil
+
                 candidates.append(PreSplitCandidate(
                     croppedImage: cropped,
                     originalImage: normalized,
                     pass1DraftItem: item,
-                    pass1QROVCode: matchedQROV
+                    pass1QROVCode: matchedQROV,
+                    preEncodedGeminiJPEG: preJPEG
                 ))
             }
 

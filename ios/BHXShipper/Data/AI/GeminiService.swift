@@ -443,11 +443,17 @@ final class GeminiService {
         _ croppedImage: UIImage,
         visionHintText: String? = nil,
         qrVerifiedOVCode: String? = nil,
+        preEncodedJPEG: Data? = nil,
         settings: AppSettings
     ) async throws -> GeminiExtractedItem? {
         let keys = settings.geminiApiKeys
         guard !keys.isEmpty else { throw GeminiError.missingApiKey }
-        guard let jpegData = ImageStorageService.shared.prepareCompactJPEGForSingleReceipt(croppedImage) else {
+        let jpegData: Data
+        if let ready = preEncodedJPEG, !ready.isEmpty {
+            jpegData = ready
+        } else if let encoded = ImageStorageService.shared.prepareCompactJPEGForSingleReceipt(croppedImage) {
+            jpegData = encoded
+        } else {
             throw GeminiError.invalidImage
         }
 

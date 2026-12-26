@@ -523,7 +523,8 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
             activePreScanTask = Task(priority: .utility) { [weak self] in
                 let output = await LocalBHXOCRService.shared.preSplitStage1Fast(
                     targetImage,
-                    liveHintOV: targetLiveOV
+                    liveHintOV: targetLiveOV,
+                    preEncodeGeminiJPEG: true
                 )
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in

@@ -22,6 +22,7 @@ struct CaptureOrderView: View {
     @State private var isAnalyzing = false
     @State private var showQuickRetryWhileAnalyzing = false
     @State private var analysisTask: Task<Void, Never>? = nil
+    @State private var pendingBackupTask: Task<Void, Never>? = nil
     @State private var analysisError: String? = nil
     @State private var partialAIErrorMessage: String? = nil
     @State private var detectedSourceType: GeminiImageSourceType = .receiptPhoto
@@ -458,6 +459,8 @@ struct CaptureOrderView: View {
 
                 Button {
                     let result = store.commitReviewDrafts(drafts, originalImage: originalImage)
+                    pendingBackupTask?.cancel()
+                    pendingBackupTask = nil
                     ImageStorageService.shared.clearPendingCaptureBatch()
                     refreshPendingCaptureSummary()
                     var parts: [String] = []
@@ -507,6 +510,8 @@ struct CaptureOrderView: View {
     private func resetCapture() {
         analysisTask?.cancel()
         analysisTask = nil
+        pendingBackupTask?.cancel()
+        pendingBackupTask = nil
         capturedImage = nil
         pickedImages = []
         pickedPayloads = []
@@ -573,13 +578,16 @@ struct CaptureOrderView: View {
         handlePickedCameraPayloads(payloads)
     }
 
-    /// Nhận trọn gói ảnh từ Camera Zero-Wait (giữ nguyên mã OV Live từ Camera ISP + kết quả Vision Lượt 1 đã quét ngầm sẵn!)
+    /// Nhận trọn gói ảnh từ Camera Zero-Wait (giữ nguyên mã OV Live từ Camera ISP + kết quả Vision Lượt 1 & JPEG đã nén sẵn!)
     private func handlePickedCameraPayloads(_ payloads: [CameraCapturedPayload]) {
         guard !payloads.isEmpty else { return }
         let images = payloads.map { $0.image }
 
-        // Lưu đệm xuống ổ đĩa ở nền để không đơ giao diện khi chọn 8–10 ảnh
-        Task.detached(priority: .utility) {
+        // Dời lưu đệm đĩa trễ 1.2s (sau khi loạt request Gemini đầu tiên đã bay ra mạng 4G) để 0% tranh giành Metal GPU ở giây đầu tiên!
+        pendingBackupTask?.cancel()
+        pendingBackupTask = Task.detached(priority: .background) {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
             ImageStorageService.shared.savePendingCaptureBatch(images)
             await MainActor.run {
                 self.refreshPendingCaptureSummary()
@@ -843,6 +851,7 @@ struct CaptureOrderView: View {
                                         candidate.croppedImage,
                                         visionHintText: nil,
                                         qrVerifiedOVCode: candidate.pass1QROVCode,
+                                        preEncodedJPEG: candidate.preEncodedGeminiJPEG,
                                         settings: settings
                                     )
 
@@ -1189,6 +1198,8 @@ struct CaptureOrderView: View {
             )
             store.saveOrder(order)
         }
+        pendingBackupTask?.cancel()
+        pendingBackupTask = nil
         ImageStorageService.shared.clearPendingCaptureBatch()
         refreshPendingCaptureSummary()
         store.showToast(targets.count > 1 ? "Đã lưu \(targets.count) ảnh (chờ quét AI sau)" : "Đã lưu ảnh hóa đơn (chờ quét AI sau)")
