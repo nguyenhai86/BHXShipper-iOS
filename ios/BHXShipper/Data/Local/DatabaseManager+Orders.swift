@@ -154,10 +154,24 @@ extension DatabaseManager {
             if rc != SQLITE_DONE {
                 let err = String(cString: sqlite3_errmsg(db))
                 print("[DB] upsertOrder FAILED (rc=\(rc)): \(err)")
+                AppErrorLogger.shared.log(
+                    level: .error,
+                    category: .database,
+                    source: "DatabaseManager.upsertOrder",
+                    message: "Lưu đơn hàng thất bại (rc=\(rc)): \(err)",
+                    detail: "orderId=\(order.id), ov=\(order.invoiceCode)"
+                )
             }
         } else {
             let err = String(cString: sqlite3_errmsg(db))
             print("[DB] upsertOrder PREPARE FAILED: \(err)")
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .database,
+                source: "DatabaseManager.upsertOrder",
+                message: "Chuẩn bị SQL lưu đơn hàng thất bại: \(err)",
+                detail: "orderId=\(order.id)"
+            )
         }
         sqlite3_finalize(stmt)
     }

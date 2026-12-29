@@ -76,10 +76,35 @@ final class CellularHTTPClient: @unchecked Sendable {
     /// - Khi bật "Ép 4G" VÀ iPhone đang dính Wi-Fi (VD trong siêu thị): dùng `NWConnection` chặn cứng `.wifi` để ép 100% ra 4G/5G!
     func data(for request: URLRequest, forceCellularOverride: Bool? = nil) async throws -> (Data, URLResponse) {
         let useCellularOnly = forceCellularOverride ?? forceCellularOnly
-        if !useCellularOnly || isStrictlyPureCellularNow {
-            return try await fastPooledSession.data(for: request)
+        let pureCellular = isStrictlyPureCellularNow
+        let routeMode = (!useCellularOnly || pureCellular) ? "fastPooledSession(HTTP2/3)" : "cellularNWConnection(4G/5G)"
+        let startedAt = Date()
+        do {
+            if !useCellularOnly || pureCellular {
+                return try await fastPooledSession.data(for: request)
+            }
+            return try await performCellularRequest(request, remainingRedirects: 5)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+            let host = request.url?.host ?? "unknown"
+            let path = request.url?.path ?? ""
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .network,
+                source: "CellularHTTPClient",
+                message: "Lỗi kết nối mạng tới \(host): \(error.localizedDescription)",
+                detail: "\(request.httpMethod ?? "GET") \(host)\(path)",
+                durationMs: ms,
+                metadata: [
+                    "route": routeMode,
+                    "forceCellular": useCellularOnly ? "true" : "false",
+                    "pureCellular": pureCellular ? "true" : "false"
+                ]
+            )
+            throw error
         }
-        return try await performCellularRequest(request, remainingRedirects: 5)
     }
 
     /// Tiện ích tải GET đơn giản theo URL (cho tải ảnh Cloud / ảnh nhà khách)

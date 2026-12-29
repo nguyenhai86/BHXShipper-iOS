@@ -1,14 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Copy,
   Database,
   Download,
   Eye,
   EyeOff,
+  FileText,
   KeyRound,
   Link2,
   Loader2,
@@ -28,7 +32,16 @@ import {
 import { useShipperStore } from '../store/useShipperStore'
 import type { GeminiAPIKeyEntry, VisualVibe, ZaloQuickTemplate, ZaloTemplateCategory } from '../domain'
 import { GEMINI_MODEL_OPTIONS, SAFE_DEPOSIT_CASHIER_ID, ZALO_FORMULA_TOKENS } from '../domain'
-import { testGeminiKey } from '../services/geminiService'
+import { isOpenAIEntry, resolveEffectiveModel, testGeminiKey } from '../services/geminiService'
+import {
+  buildWebDiagnosticReport,
+  clearErrorLogs,
+  downloadWebDiagnosticReport,
+  getErrorLogs,
+  subscribeErrorLogs,
+  type WebLogCategory,
+  type WebLogEntry,
+} from '../services/errorLogger'
 import { createUUID, samplePreviewZaloBody, shortDateTimeVN, zaloCategoryMeta } from '../utils/format'
 import { SUPABASE_SCHEMA_SQL } from '../utils/supabaseSchema'
 import { buildMagicSetupLink, encodeShortTransferCode } from '../utils/configTransfer'
@@ -79,17 +92,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
   } = useShipperStore()
 
   const zaloSectionRef = useRef<HTMLDivElement | null>(null)
+  const logsSectionRef = useRef<HTMLDivElement | null>(null)
   const [showSupaKey, setShowSupaKey] = useState(false)
   const [testingSupa, setTestingSupa] = useState(false)
   const [supaStatus, setSupaStatus] = useState<{ ok: boolean; message: string } | null>(null)
   const [transferCodeInput, setTransferCodeInput] = useState('')
   const [importingTransfer, setImportingTransfer] = useState(false)
 
-  // Gemini Key Form
+  // AI Key Form (Gemini & ChatGPT)
   const [kName, setKName] = useState('')
   const [kKey, setKKey] = useState('')
   const [kModel, setKModel] = useState(GEMINI_MODEL_OPTIONS[0].id)
   const [testingKeyId, setTestingKeyId] = useState<string | null>(null)
+
+  // App-wide Diagnostic Logs state
+  const [errorLogs, setErrorLogs] = useState<WebLogEntry[]>(() => getErrorLogs())
+  const [logLevelFilter, setLogLevelFilter] = useState<'ALL' | 'ERROR' | 'WARN'>('ALL')
+  const [logCatFilter, setLogCatFilter] = useState<'ALL' | WebLogCategory>('ALL')
+  const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({})
 
   // Zalo Template Editor State
   const [editingTpl, setEditingTpl] = useState<ZaloQuickTemplate | null>(null)
@@ -97,6 +117,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
 
   // Cashier Form
   const [newCashier, setNewCashier] = useState('')
+
+  useEffect(() => {
+    const unsub = subscribeErrorLogs(() => {
+      setErrorLogs(getErrorLogs())
+    })
+    return unsub
+  }, [])
 
   useEffect(() => {
     if (focusSection === 'zalo' && zaloSectionRef.current) {
@@ -166,22 +193,75 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
     )
   }
 
+  const handleKeyInputChange = (val: string) => {
+    setKKey(val)
+    const cleaned = val.replace(/[\s"'`]+/g, '')
+    if (cleaned.toLowerCase().startsWith('sk-')) {
+      if (kModel.toLowerCase().includes('gemini')) {
+        setKModel('gpt-4o-mini')
+      }
+      if (!kName.trim()) {
+        setKName('ChatGPT')
+      }
+    } else if (cleaned.startsWith('AIza')) {
+      if (/^(gpt-|o4-|o3-)/i.test(kModel)) {
+        setKModel('gemini-3.5-flash-lite')
+      }
+    }
+  }
+
   const handleAddGeminiKey = () => {
-    if (!kKey.trim()) {
-      notify('Vui lòng dán Gemini API Key.', 'warning')
+    const cleaned = kKey.replace(/[\s"'`]+/g, '')
+    if (!cleaned) {
+      notify('Vui lòng dán API Key (Gemini AIza... hoặc ChatGPT sk-...).', 'warning')
       return
     }
+    const isOAI = isOpenAIEntry(cleaned, kModel)
+    const effectiveModel = resolveEffectiveModel({ apiKey: cleaned, model: kModel })
     const entry: GeminiAPIKeyEntry = {
       id: createUUID(),
-      name: kName.trim() || `Key #${settings.geminiKeyEntries.length + 1}`,
-      apiKey: kKey.replace(/[\s"'`]+/g, ''),
-      model: kModel,
+      name: kName.trim() || (isOAI ? 'ChatGPT' : `Key #${settings.geminiKeyEntries.length + 1}`),
+      apiKey: cleaned,
+      model: effectiveModel,
       isEnabled: true,
     }
     saveGeminiKey(entry)
     setKName('')
     setKKey('')
-    notify(`Đã thêm ${entry.name}!`, 'success')
+    notify(`Đã thêm ${entry.name} (${effectiveModel})!`, 'success')
+  }
+
+  const errorOnlyCount = errorLogs.filter((l) => l.level === 'ERROR').length
+  const warnOnlyCount = errorLogs.filter((l) => l.level === 'WARN').length
+  const filteredErrorLogs = errorLogs.filter((l) => {
+    if (logLevelFilter === 'ERROR' && l.level !== 'ERROR') return false
+    if (logLevelFilter === 'WARN' && l.level !== 'WARN') return false
+    if (logCatFilter !== 'ALL' && l.category !== logCatFilter) return false
+    return true
+  })
+
+  const handleCopyDiagnosticLogs = async () => {
+    const report = buildWebDiagnosticReport({
+      settings,
+      ordersCount: db.orders.length,
+      customersCount: db.customers.length,
+      kvAvailable,
+    })
+    const ok = await copyTextReliable(report)
+    notify(
+      ok ? 'Đã copy toàn bộ Nhật ký lỗi (đã tự che sạch API Key)!' : 'Không thể tự copy Nhật ký lỗi.',
+      ok ? 'success' : 'warning'
+    )
+  }
+
+  const handleDownloadDiagnosticLogs = () => {
+    downloadWebDiagnosticReport({
+      settings,
+      ordersCount: db.orders.length,
+      customersCount: db.customers.length,
+      kvAvailable,
+    })
+    notify('Đã tải file Nhật ký lỗi (.txt)!', 'success')
   }
 
   const handleTestKey = async (entry: GeminiAPIKeyEntry) => {
@@ -249,7 +329,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
           <div>
             <div className="banner-kicker">Bảng điều khiển hệ thống &amp; giao diện</div>
             <h2 className="banner-title">Đồng bộ Cloud, API Key &amp; Giao diện Ảo Ma</h2>
-            <div className="banner-sub">Tùy biến hiệu ứng Cực Quang Hologram, cấu hình Cloudflare KV, Supabase, Gemini &amp; Mẫu Zalo</div>
+            <div className="banner-sub">Tùy biến hiệu ứng Cực Quang Hologram, cấu hình Cloudflare KV, Supabase, Gemini/ChatGPT &amp; Nhật ký lỗi</div>
           </div>
         </div>
         <div className="banner-metrics">
@@ -260,11 +340,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             </span>
           </div>
           <div className="banner-metric-chip">
-            <span className="banner-metric-label">Gemini Keys</span>
+            <span className="banner-metric-label">AI Keys</span>
             <span className="banner-metric-val" style={{ color: '#67e8f9' }}>
               {settings.geminiKeyEntries.filter((k) => k.isEnabled).length} bật
             </span>
           </div>
+          <button
+            type="button"
+            className="banner-metric-chip"
+            style={{ cursor: 'pointer', border: 'none', textAlign: 'left' }}
+            onClick={() => logsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          >
+            <span className="banner-metric-label">Log lỗi</span>
+            <span className="banner-metric-val" style={{ color: errorOnlyCount > 0 ? '#fca5a5' : '#6ee7b7' }}>
+              {errorOnlyCount > 0 ? `${errorOnlyCount} lỗi` : 'Sạch'}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -577,15 +668,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
         )}
       </div>
 
-      {/* 2. MULTI GEMINI API KEYS */}
+      {/* 2. MULTI AI API KEYS (GEMINI & CHATGPT) */}
       <div className="card col-stack" style={{ gap: 14 }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
           <div>
             <h3 className="card-title">
-              <KeyRound size={17} color="var(--brand)" /> 2. Multi Gemini API Key (Quét AI hóa đơn)
+              <KeyRound size={17} color="var(--brand)" /> 2. Multi AI API Key — Gemini &amp; ChatGPT (Quét AI hóa đơn)
             </h3>
             <div className="card-subtitle">
-              Thêm nhiều Key miễn phí để hệ thống tự xoay vòng, quét 10–20 hóa đơn liên tục không bị giới hạn tốc độ
+              Hỗ trợ cả Google Gemini (<code>AIza...</code>) và OpenAI ChatGPT (<code>sk-...</code>). Xoay vòng đều 100%, nếu 1 Key gặp bất kỳ lỗi nào sẽ tự động chuyển sang Key khác cứu đơn!
             </div>
           </div>
         </div>
@@ -594,19 +685,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
           className="col-stack"
           style={{ padding: 12, borderRadius: 12, background: 'var(--bg)', border: '1px solid var(--border)', gap: 10 }}
         >
-          <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr 220px auto', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr 240px auto', gap: 8 }}>
             <input
               className="input"
-              placeholder="Tên gợi nhớ (Key 1)"
+              placeholder="Tên (VD: Gmail 1, ChatGPT)"
               value={kName}
               onChange={(e) => setKName(e.target.value)}
             />
             <input
               type="password"
               className="input mono"
-              placeholder="Dán Gemini API Key (AQ.Ab8... hoặc AIzaSy...)"
+              placeholder="Dán API Key (Gemini AIza... hoặc ChatGPT sk-...)"
               value={kKey}
-              onChange={(e) => setKKey(e.target.value)}
+              onChange={(e) => handleKeyInputChange(e.target.value)}
             />
             <select className="select" value={kModel} onChange={(e) => setKModel(e.target.value)}>
               {GEMINI_MODEL_OPTIONS.map((m) => (
@@ -622,49 +713,57 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
         </div>
 
         {settings.geminiKeyEntries.length === 0 ? (
-          <div className="field-hint">Chưa có Gemini API Key nào. Bạn lấy miễn phí tại Google AI Studio (aistudio.google.com).</div>
+          <div className="field-hint">
+            Chưa có AI API Key nào. Bạn có thể thêm Key Gemini miễn phí (<code>AIza...</code>) hoặc Key ChatGPT OpenAI (<code>sk-...</code>).
+          </div>
         ) : (
           <div className="col-stack" style={{ gap: 8 }}>
-            {settings.geminiKeyEntries.map((entry) => (
-              <div
-                key={entry.id}
-                className="row-stack"
-                style={{
-                  justifyContent: 'space-between',
-                  padding: '10px 12px',
-                  borderRadius: 10,
-                  border: '1px solid var(--border)',
-                  background: 'var(--bg)',
-                }}
-              >
-                <div className="row-stack">
-                  <input
-                    type="checkbox"
-                    checked={entry.isEnabled}
-                    onChange={() => toggleGeminiKey(entry.id)}
-                  />
-                  <div>
-                    <strong>{entry.name}</strong>{' '}
-                    <span className="badge neutral mono">{entry.model}</span>
-                    <div className="mono field-hint">
-                      {entry.apiKey.slice(0, 8)}••••••••{entry.apiKey.slice(-4)}
+            {settings.geminiKeyEntries.map((entry) => {
+              const isOAI = isOpenAIEntry(entry.apiKey, entry.model)
+              return (
+                <div
+                  key={entry.id}
+                  className="row-stack"
+                  style={{
+                    justifyContent: 'space-between',
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: '1px solid var(--border)',
+                    background: 'var(--bg)',
+                  }}
+                >
+                  <div className="row-stack">
+                    <input
+                      type="checkbox"
+                      checked={entry.isEnabled}
+                      onChange={() => toggleGeminiKey(entry.id)}
+                    />
+                    <div>
+                      <span className={`badge ${isOAI ? 'emerald' : 'blue'}`} style={{ marginRight: 6 }}>
+                        {isOAI ? 'ChatGPT' : 'Gemini'}
+                      </span>
+                      <strong>{entry.name}</strong>{' '}
+                      <span className="badge neutral mono">{resolveEffectiveModel(entry)}</span>
+                      <div className="mono field-hint">
+                        {entry.apiKey.slice(0, 8)}••••••••{entry.apiKey.slice(-4)}
+                      </div>
                     </div>
                   </div>
+                  <div className="row-stack">
+                    <button
+                      className="btn btn-sm"
+                      disabled={testingKeyId === entry.id}
+                      onClick={() => void handleTestKey(entry)}
+                    >
+                      {testingKeyId === entry.id ? <Loader2 size={13} className="spin" /> : 'Test Key'}
+                    </button>
+                    <button className="btn btn-sm btn-danger" onClick={() => deleteGeminiKey(entry.id)}>
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
                 </div>
-                <div className="row-stack">
-                  <button
-                    className="btn btn-sm"
-                    disabled={testingKeyId === entry.id}
-                    onClick={() => void handleTestKey(entry)}
-                  >
-                    {testingKeyId === entry.id ? <Loader2 size={13} className="spin" /> : 'Test Key'}
-                  </button>
-                  <button className="btn btn-sm btn-danger" onClick={() => deleteGeminiKey(entry.id)}>
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>
@@ -992,6 +1091,198 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             ))}
           </div>
         </div>
+      </div>
+
+      {/* 6. APP-WIDE DIAGNOSTIC ERROR LOGS & EXPORT */}
+      <div ref={logsSectionRef} className="card col-stack" style={{ gap: 14 }}>
+        <div className="card-header" style={{ marginBottom: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+            <span className="icon-badge amber">
+              <FileText size={17} />
+            </span>
+            <div>
+              <h3 className="card-title">
+                6. Nhật ký lỗi hệ thống (Toàn phần mềm — Xuất Log kiểm tra)
+              </h3>
+              <div className="card-subtitle">
+                Tự động ghi lại MỌI lỗi trong phần mềm (AI Gemini/ChatGPT, Mạng, Đồng bộ Cloud/KV, Backup/JSON, Lỗi giao diện &amp; Crash). Mọi API Key đều được TỰ ĐỘNG CHE AN TOÀN khi lưu &amp; xuất.
+              </div>
+            </div>
+          </div>
+          <div className="row-stack">
+            <span className={`badge ${errorOnlyCount > 0 ? 'red' : 'emerald'}`}>
+              {errorOnlyCount} lỗi · {warnOnlyCount} cảnh báo · {errorLogs.length} tổng
+            </span>
+          </div>
+        </div>
+
+        <div className="row-stack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <div className="row-stack" style={{ gap: 6, flexWrap: 'wrap' }}>
+            {(['ALL', 'ERROR', 'WARN'] as const).map((lv) => (
+              <button
+                key={lv}
+                type="button"
+                className={`btn btn-sm ${logLevelFilter === lv ? 'btn-primary' : ''}`}
+                onClick={() => setLogLevelFilter(lv)}
+              >
+                {lv === 'ALL'
+                  ? `Tất cả (${errorLogs.length})`
+                  : lv === 'ERROR'
+                    ? `Chỉ Lỗi (${errorOnlyCount})`
+                    : `Cảnh báo (${warnOnlyCount})`}
+              </button>
+            ))}
+
+            <select
+              className="select"
+              style={{ width: 155, padding: '6px 10px', fontSize: 12.5 }}
+              value={logCatFilter}
+              onChange={(e) => setLogCatFilter(e.target.value as 'ALL' | WebLogCategory)}
+            >
+              <option value="ALL">Mọi phân hệ</option>
+              <option value="AI">AI (Gemini / ChatGPT)</option>
+              <option value="SYNC">Đồng bộ Cloud / KV</option>
+              <option value="NETWORK">Mạng</option>
+              <option value="BACKUP">Sao lưu / Nhập xuất</option>
+              <option value="UI">Giao diện / Nghiệp vụ</option>
+              <option value="SYSTEM">Hệ thống / Crash</option>
+            </select>
+          </div>
+
+          <div className="row-stack" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => void handleCopyDiagnosticLogs()}>
+              <Copy size={13} /> Copy toàn bộ Log
+            </button>
+            <button type="button" className="btn btn-sm" onClick={handleDownloadDiagnosticLogs}>
+              <Download size={13} /> Xuất file .txt
+            </button>
+            {errorLogs.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => {
+                  if (window.confirm('Xóa sạch toàn bộ nhật ký lỗi trên trình duyệt này?')) {
+                    clearErrorLogs()
+                    notify('Đã xóa sạch nhật ký lỗi.', 'info')
+                  }
+                }}
+              >
+                <Trash2 size={13} /> Xóa Log
+              </button>
+            )}
+          </div>
+        </div>
+
+        {filteredErrorLogs.length === 0 ? (
+          <div
+            style={{
+              padding: '20px 14px',
+              borderRadius: 12,
+              border: '1px dashed var(--border)',
+              background: 'var(--bg)',
+              textAlign: 'center',
+              color: 'var(--muted)',
+              fontSize: 13,
+            }}
+          >
+            Không có lỗi nào trong mục đang lọc. Khi có lỗi bất kỳ trong app, hệ thống sẽ tự ghi chi tiết tại đây để bạn copy hoặc xuất file gửi kiểm tra!
+          </div>
+        ) : (
+          <div className="col-stack" style={{ gap: 8, maxHeight: 420, overflowY: 'auto', paddingRight: 4 }}>
+            {filteredErrorLogs.slice(0, 80).map((entry) => {
+              const isOpen = Boolean(expandedLogIds[entry.id])
+              return (
+                <div
+                  key={entry.id}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: `1px solid ${entry.level === 'ERROR' ? 'var(--red-border)' : 'var(--border)'}`,
+                    background: 'var(--bg)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setExpandedLogIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))}
+                    style={{
+                      width: '100%',
+                      background: 'transparent',
+                      border: 'none',
+                      padding: 0,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      color: 'inherit',
+                    }}
+                  >
+                    <div className="row-stack" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                      <div className="row-stack" style={{ gap: 6, flexWrap: 'wrap' }}>
+                        <span className={`badge ${entry.level === 'ERROR' ? 'red' : entry.level === 'WARN' ? 'amber' : 'blue'}`}>
+                          {entry.level === 'ERROR' && <AlertTriangle size={11} style={{ marginRight: 3 }} />}
+                          {entry.level}
+                        </span>
+                        <span className="badge neutral mono">{entry.category}</span>
+                        {entry.httpStatus ? <span className="badge red mono">HTTP {entry.httpStatus}</span> : null}
+                        {typeof entry.durationMs === 'number' ? (
+                          <span className="field-hint mono">{entry.durationMs}ms</span>
+                        ) : null}
+                      </div>
+                      <div className="row-stack" style={{ gap: 6 }}>
+                        <span className="field-hint mono" style={{ fontSize: 11.5 }}>
+                          {shortDateTimeVN(entry.timestamp)}
+                        </span>
+                        {isOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                      </div>
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: 13.5, lineHeight: 1.4 }}>{entry.message}</div>
+                    <div className="field-hint mono" style={{ fontSize: 11.5, marginTop: 2 }}>
+                      {entry.source}
+                    </div>
+                  </button>
+
+                  {isOpen && (
+                    <div className="col-stack" style={{ gap: 6, marginTop: 8 }}>
+                      {entry.metadata && Object.keys(entry.metadata).length > 0 && (
+                        <div
+                          className="mono"
+                          style={{
+                            fontSize: 11.5,
+                            padding: '6px 8px',
+                            borderRadius: 8,
+                            background: 'var(--surface-2)',
+                            color: 'var(--muted)',
+                            wordBreak: 'break-word',
+                          }}
+                        >
+                          {Object.entries(entry.metadata)
+                            .map(([k, v]) => `${k}=${v}`)
+                            .join('  •  ')}
+                        </div>
+                      )}
+                      {entry.detail && (
+                        <pre
+                          className="mono"
+                          style={{
+                            margin: 0,
+                            fontSize: 11.5,
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            background: 'var(--surface-2)',
+                            whiteSpace: 'pre-wrap',
+                            wordBreak: 'break-word',
+                            maxHeight: 180,
+                            overflowY: 'auto',
+                          }}
+                        >
+                          {entry.detail}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
       </div>
     </div>
   )

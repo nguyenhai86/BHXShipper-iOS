@@ -196,6 +196,13 @@ final class PhoneContactsSyncService: @unchecked Sendable {
                 return true
             } catch {
                 print("[PhoneContacts] Update failed: \(error)")
+                AppErrorLogger.shared.log(
+                    level: .warn,
+                    category: .integration,
+                    source: "PhoneContactsSyncService.update",
+                    message: "Cập nhật danh bạ iPhone thất bại",
+                    detail: error.localizedDescription
+                )
                 return false
             }
         } else {
@@ -225,6 +232,13 @@ final class PhoneContactsSyncService: @unchecked Sendable {
                 return true
             } catch {
                 print("[PhoneContacts] Add failed: \(error)")
+                AppErrorLogger.shared.log(
+                    level: .warn,
+                    category: .integration,
+                    source: "PhoneContactsSyncService.add",
+                    message: "Thêm khách hàng vào danh bạ iPhone thất bại",
+                    detail: error.localizedDescription
+                )
                 return false
             }
         }

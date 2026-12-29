@@ -117,6 +117,13 @@ final class ImageStorageService {
                 return relPath
             } catch {
                 print("[ImageStorage] Failed to save image: \(error)")
+                AppErrorLogger.shared.log(
+                    level: .error,
+                    category: .storage,
+                    source: "ImageStorageService.saveImage",
+                    message: "Không thể lưu ảnh vào bộ nhớ máy (\(folder.rawValue))",
+                    detail: error.localizedDescription
+                )
                 return nil
             }
         }

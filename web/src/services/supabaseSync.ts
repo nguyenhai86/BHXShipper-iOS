@@ -10,6 +10,7 @@ import type {
   ShipperDatabase,
 } from '../domain'
 import { SAFE_DEPOSIT_CASHIER_ID, SAFE_DEPOSIT_CASHIER_NAME } from '../domain'
+import { logAppError } from './errorLogger'
 
 export interface SupabaseConfig {
   url: string
@@ -203,10 +204,18 @@ export async function testSupabaseConnection(cfg: SupabaseConfig): Promise<{ ok:
         : `Kết nối Supabase thành công (${base})! Đã nhận diện bảng BHX Shipper V4/V6.`,
     }
   } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    logAppError({
+      level: 'ERROR',
+      category: 'SYNC',
+      source: 'supabaseSync.testSupabaseConnection',
+      message: `Không thể kết nối tới Supabase (${base})`,
+      detail,
+    })
     return {
       ok: false,
       normalizedUrl: base,
-      message: `Không thể kết nối tới ${base}: ${err instanceof Error ? err.message : String(err)}`,
+      message: `Không thể kết nối tới ${base}: ${detail}`,
     }
   }
 }

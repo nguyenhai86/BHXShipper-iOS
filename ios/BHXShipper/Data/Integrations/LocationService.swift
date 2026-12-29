@@ -210,6 +210,13 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
                 }
             } catch {
                 print("[LocationService] Redirect resolve failed: \(error.localizedDescription)")
+                AppErrorLogger.shared.log(
+                    level: .warn,
+                    category: .integration,
+                    source: "LocationService.resolveCoordinates",
+                    message: "Không mở rộng được link rút gọn bản đồ",
+                    detail: error.localizedDescription
+                )
             }
         }
         return nil

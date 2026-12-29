@@ -7,18 +7,31 @@ enum GeminiModelOption: String, CaseIterable, Identifiable {
     case flash25 = "gemini-2.5-flash"
     case flashLite25 = "gemini-2.5-flash-lite"
     case gemini4Carbon = "gemini-4-carbon"
+    case gpt4oMini = "gpt-4o-mini"
+    case gpt41Mini = "gpt-4.1-mini"
+    case gpt4o = "gpt-4o"
+    case gpt41 = "gpt-4.1"
     case custom = "custom"
 
     var id: String { rawValue }
 
+    var isOpenAI: Bool {
+        let lower = rawValue.lowercased()
+        return lower.hasPrefix("gpt-") || lower.hasPrefix("o4-") || lower.hasPrefix("o3-") || lower.hasPrefix("chatgpt-")
+    }
+
     var displayName: String {
         switch self {
-        case .flashLite35: return "Gemini 3.5 Flash-Lite (Khuyên dùng - Miễn phí)"
-        case .flash38: return "Gemini 3.8 Flash"
-        case .flash36: return "Gemini 3.6 Flash"
+        case .flashLite35: return "Gemini 3.5 Flash-Lite (Khuyên dùng - 15 RPM)"
+        case .flash38: return "Gemini 3.8 Flash (5 RPM / 20 ngày)"
+        case .flash36: return "Gemini 3.6 Flash (5 RPM / 20 ngày)"
         case .flash25: return "Gemini 2.5 Flash"
         case .flashLite25: return "Gemini 2.5 Flash-Lite (Key cũ)"
         case .gemini4Carbon: return "Gemini 4 Carbon (Trả phí)"
+        case .gpt4oMini: return "ChatGPT 4o-mini (OpenAI - Nhanh & Rẻ)"
+        case .gpt41Mini: return "ChatGPT 4.1-mini (OpenAI - Chữ số nét)"
+        case .gpt4o: return "ChatGPT 4o (OpenAI - Chính xác cao)"
+        case .gpt41: return "ChatGPT 4.1 (OpenAI - Chính xác cao)"
         case .custom: return "Tự nhập tên model..."
         }
     }
@@ -31,12 +44,16 @@ enum GeminiModelOption: String, CaseIterable, Identifiable {
         case .flash25: return "2.5 Flash"
         case .flashLite25: return "2.5 Flash-Lite"
         case .gemini4Carbon: return "4 Carbon"
+        case .gpt4oMini: return "GPT-4o mini"
+        case .gpt41Mini: return "GPT-4.1 mini"
+        case .gpt4o: return "GPT-4o"
+        case .gpt41: return "GPT-4.1"
         case .custom: return "Tự nhập"
         }
     }
 }
 
-/// Cấu hình riêng cho TỪNG Gemini API Key (Tên gợi nhớ + API Key + Loại Model riêng + Bật/Tắt)
+/// Cấu hình riêng cho TỪNG AI API Key (Hỗ trợ cả Google Gemini `AIza...` và OpenAI ChatGPT `sk-...`)
 struct GeminiAPIKeyEntry: Identifiable, Codable, Equatable {
     var id: String = UUID().uuidString
     var name: String = ""
@@ -49,25 +66,48 @@ struct GeminiAPIKeyEntry: Identifiable, Codable, Equatable {
         apiKey.components(separatedBy: .whitespacesAndNewlines).joined()
     }
 
-    var effectiveModel: String {
+    /// Tự nhận diện API Key ChatGPT/OpenAI (bắt đầu bằng `sk-` hoặc model `gpt-...` / `o4-...`)
+    var isOpenAI: Bool {
+        let keyLower = cleanedKey.lowercased()
+        if keyLower.hasPrefix("sk-") { return true }
+        let modLower = rawSelectedModel.lowercased()
+        return modLower.hasPrefix("gpt-") || modLower.hasPrefix("o4-") || modLower.hasPrefix("o3-") || modLower.hasPrefix("chatgpt-")
+    }
+
+    var providerLabel: String {
+        isOpenAI ? "ChatGPT" : "Gemini"
+    }
+
+    private var rawSelectedModel: String {
         if model == GeminiModelOption.custom.rawValue {
-            let trimmed = customModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? GeminiModelOption.flashLite35.rawValue : trimmed
+            return customModel.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return model
+        return model.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var effectiveModel: String {
+        let chosen = rawSelectedModel
+        if isOpenAI {
+            let lower = chosen.lowercased()
+            if lower.isEmpty || lower.contains("gemini") {
+                return GeminiModelOption.gpt4oMini.rawValue
+            }
+            return chosen
+        }
+        return chosen.isEmpty ? GeminiModelOption.flashLite35.rawValue : chosen
     }
 
     var displayName: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         let suffix = cleanedKey.count >= 4 ? String(cleanedKey.suffix(4)) : cleanedKey
-        return suffix.isEmpty ? "Key chưa đặt tên" : "Key •••\(suffix)"
+        return suffix.isEmpty ? "Key chưa đặt tên" : "\(providerLabel) •••\(suffix)"
     }
 
     var maskedKeyPreview: String {
         let k = cleanedKey
         guard k.count > 10 else { return k.isEmpty ? "Chưa nhập key" : k }
-        return "\(k.prefix(6))••••\(k.suffix(4))"
+        return "\(k.prefix(7))••••\(k.suffix(4))"
     }
 
     var isValid: Bool {
@@ -288,20 +328,40 @@ struct AppSettings: Codable, Equatable {
         return geminiModel
     }
 
-    /// Chuỗi model dự phòng tự động thử tiếp khi tất cả model chính của các Key đều dính 429 hoặc 404
+    /// Chuỗi model Gemini dự phòng (ưu tiên dòng Flash-Lite 15 RPM / 500 ngày lên trước để không bị nghẽn 5 RPM)
     var fallbackModelChain: [String] {
         var list: [String] = []
-        for entry in activeGeminiKeyEntries {
+        let highQuotaFirst = [
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash-lite"
+        ]
+        for m in highQuotaFirst where !list.contains(m) {
+            list.append(m)
+        }
+        for entry in activeGeminiKeyEntries where !entry.isOpenAI {
             let m = entry.effectiveModel
             if !list.contains(m) { list.append(m) }
         }
         let backups = [
-            "gemini-3.5-flash-lite",
             "gemini-3-flash-preview",
             "gemini-3.8-flash",
             "gemini-3.6-flash",
             "gemini-2.5-flash"
         ]
+        for m in backups where !list.contains(m) {
+            list.append(m)
+        }
+        return list
+    }
+
+    /// Chuỗi model OpenAI/ChatGPT dự phòng cho các key `sk-...`
+    var openAIFallbackModelChain: [String] {
+        var list: [String] = []
+        for entry in activeGeminiKeyEntries where entry.isOpenAI {
+            let m = entry.effectiveModel
+            if !list.contains(m) { list.append(m) }
+        }
+        let backups = ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"]
         for m in backups where !list.contains(m) {
             list.append(m)
         }

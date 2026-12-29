@@ -1,9 +1,36 @@
 import type { GeminiAPIKeyEntry, GeminiExtractedItem, GeminiImageAnalysisResult } from '../domain'
+import { logAppError } from './errorLogger'
 
-const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-2.5-flash']
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-2.5-flash',
+]
+const OPENAI_FALLBACK_MODELS = ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o']
+
 let geminiProxyDisabled = false
+let openAIProxyDisabled = false
 
 let roundRobinCursor = 0
+
+export function isOpenAIEntry(apiKey: string, model?: string): boolean {
+  const cleanKey = (apiKey || '').trim().toLowerCase()
+  if (cleanKey.startsWith('sk-')) return true
+  const cleanModel = (model || '').trim().toLowerCase()
+  return /^(gpt-|o4-|o3-|chatgpt-)/.test(cleanModel)
+}
+
+export function resolveEffectiveModel(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'model'>): string {
+  const raw = (entry.model || '').trim()
+  if (isOpenAIEntry(entry.apiKey, raw)) {
+    if (!raw || raw.toLowerCase().includes('gemini')) return 'gpt-4o-mini'
+    return raw
+  }
+  return raw || 'gemini-3.5-flash-lite'
+}
 
 export interface MoneyCheckResult {
   isMatched: boolean
@@ -335,9 +362,137 @@ function isSlotCoolingDown(model: string, apiKey: string): boolean {
 }
 
 function markSlotCooldown(model: string, apiKey: string, status?: number): void {
-  if (!status || (status !== 429 && status !== 404 && status !== 503)) return
-  const durationMs = status === 404 ? 6 * 3600_000 : status === 429 ? 65_000 : 30_000
+  let durationMs = 10_000
+  if (status === 404) durationMs = 6 * 3600_000
+  else if (status === 401 || status === 403) durationMs = 300_000
+  else if (status === 429) durationMs = 65_000
+  else if (status === 500 || status === 502 || status === 503 || status === 504) durationMs = 20_000
   keyModelCooldownUntil.set(cooldownSlotKey(model, apiKey), Date.now() + durationMs)
+}
+
+async function fetchOpenAIChat(
+  apiKey: string,
+  payload: unknown,
+  timeoutMs = 38_000
+): Promise<Response> {
+  const cleanKey = apiKey.replace(/[\s"'`]+/g, '')
+  const body = JSON.stringify(payload)
+
+  if (canUseGeminiServerProxy() && !openAIProxyDisabled) {
+    const proxyController = new AbortController()
+    const proxyTimer = window.setTimeout(() => proxyController.abort(), timeoutMs)
+    try {
+      const proxyRes = await fetch('/api/openai-proxy', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cleanKey}`,
+        },
+        signal: proxyController.signal,
+        body,
+      })
+      window.clearTimeout(proxyTimer)
+      if (proxyRes.headers.has('X-Proxy-Mode')) {
+        return proxyRes
+      }
+      openAIProxyDisabled = true
+    } catch {
+      window.clearTimeout(proxyTimer)
+    }
+  }
+
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cleanKey}`,
+      },
+      signal: controller.signal,
+      body,
+    })
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+async function callOpenAIVisionOnce(
+  apiKey: string,
+  model: string,
+  base64Jpeg: string,
+  qrVerifiedOV?: string | null,
+  timeoutMs = 36_000
+): Promise<GeminiImageAnalysisResult> {
+  const qrNote =
+    qrVerifiedOV && /^OV\d{15}$/.test(qrVerifiedOV)
+      ? `\nMÃ QR CHUẨN TUYỆT ĐỐI 100% ĐÃ GIẢI MÃ TỪ GÓC PHẢI HÓA ĐƠN: "${qrVerifiedOV}" -> BẮT BUỘC dùng đúng mã này cho "invoice_code" của hóa đơn này!`
+      : ''
+
+  const isReasoning = /^(o3-|o4-)/i.test(model)
+  const payload: Record<string, unknown> = {
+    model,
+    response_format: { type: 'json_object' },
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: BHX_RECEIPT_PROMPT + qrNote },
+          {
+            type: 'image_url',
+            image_url: {
+              url: `data:image/jpeg;base64,${base64Jpeg}`,
+              detail: 'high',
+            },
+          },
+        ],
+      },
+    ],
+  }
+  if (!isReasoning) {
+    payload.temperature = 0.05
+  }
+
+  const res = await fetchOpenAIChat(apiKey, payload, timeoutMs)
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`
+    try {
+      const errJson = await res.json()
+      msg = errJson?.error?.message || msg
+    } catch {
+      // ignore
+    }
+    const err = new Error(msg) as Error & { status?: number }
+    err.status = res.status
+    throw err
+  }
+
+  const data = await res.json()
+  const rawContent = data?.choices?.[0]?.message?.content
+  const candidateText: string =
+    typeof rawContent === 'string'
+      ? rawContent
+      : Array.isArray(rawContent)
+        ? rawContent.map((b: { text?: string }) => b?.text || '').join('\n')
+        : ''
+
+  if (!candidateText.trim()) {
+    throw new Error('ChatGPT trả về nội dung rỗng.')
+  }
+
+  const parsed = JSON.parse(extractJsonText(candidateText)) as {
+    source_type?: string
+    items?: Record<string, unknown>[]
+  }
+
+  const rawItems = Array.isArray(parsed.items) ? parsed.items : []
+  const lockQrForSingle = rawItems.length === 1 ? qrVerifiedOV : null
+  const items = rawItems.map((it) => sanitizeExtractedItem(it, lockQrForSingle))
+  return {
+    source_type: parsed.source_type === 'app_screenshot' ? 'app_screenshot' : 'receipt_photo',
+    items,
+  }
 }
 
 function supportsZeroThinkingModel(model: string): boolean {
@@ -438,38 +593,121 @@ export async function analyzeReceiptWithGemini(
 ): Promise<{ result: GeminiImageAnalysisResult; usedKeyName: string; usedModel: string }> {
   const activeKeys = keyEntries.filter((k) => k.isEnabled && k.apiKey.trim().length > 0)
   if (activeKeys.length === 0) {
-    throw new Error('Chưa có Gemini API Key nào được bật. Vui lòng vào Cài đặt để thêm API Key.')
+    throw new Error('Chưa có AI API Key (Gemini hoặc ChatGPT) nào được bật. Vui lòng vào Cài đặt để thêm Key.')
   }
 
-  // Round-robin điểm bắt đầu để chia tải giữa các key khi quét hàng loạt
+  // Fix #2: Round-robin chia đều 100% qua TẤT CẢ Key đang bật (cả Gemini Flash-Lite 15 RPM lẫn ChatGPT)
   const startIdx = roundRobinCursor % activeKeys.length
   roundRobinCursor = (roundRobinCursor + 1) % 100_000
   const orderedKeys = [...activeKeys.slice(startIdx), ...activeKeys.slice(0, startIdx)]
 
   const errors: string[] = []
+  const triedSlots = new Set<string>()
+  let attempts = 0
+
+  // Lượt 1: Chạy ĐÚNG model người dùng cấu hình trên từng Key (Fix #1: MỌI lỗi đều tự chuyển Key khác)
   for (const entry of orderedKeys) {
-    const modelsToTry = Array.from(new Set([entry.model || 'gemini-3.5-flash-lite', ...FALLBACK_MODELS]))
-    for (const model of modelsToTry) {
-      if (isSlotCoolingDown(model, entry.apiKey)) {
-        continue
-      }
+    const model = resolveEffectiveModel(entry)
+    const provider = isOpenAIEntry(entry.apiKey, model) ? 'ChatGPT' : 'Gemini'
+    const slot = cooldownSlotKey(model, entry.apiKey)
+    triedSlots.add(slot)
+    if (isSlotCoolingDown(model, entry.apiKey)) {
+      continue
+    }
+
+    attempts += 1
+    const startedAt = Date.now()
+    try {
+      const result =
+        provider === 'ChatGPT'
+          ? await callOpenAIVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
+          : await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
+      return { result, usedKeyName: entry.name || provider, usedModel: model }
+    } catch (err) {
+      const status = (err as { status?: number })?.status
+      const msg = err instanceof Error ? err.message : String(err)
+      errors.push(`${entry.name || provider}/${model}: ${msg}`)
+      markSlotCooldown(model, entry.apiKey, status)
+      logAppError({
+        level: 'WARN',
+        category: 'AI',
+        source: `AI.Failover(${provider})`,
+        message: `Key ${entry.name || provider} [${model}] lỗi -> tự chuyển Key khác`,
+        detail: msg,
+        httpStatus: status,
+        durationMs: Date.now() - startedAt,
+        metadata: {
+          provider,
+          keyName: entry.name || provider,
+          keyTail: `•••${entry.apiKey.trim().slice(-4)}`,
+          model,
+          pass: '1',
+          attempt: String(attempts),
+        },
+      })
+    }
+  }
+
+  // Lượt 2: Xoay vòng model dự phòng theo đúng hãng (ưu tiên Gemini Flash-Lite 15 RPM lên đầu; riêng OpenAI dùng chuỗi GPT)
+  const maxDepth = Math.max(GEMINI_FALLBACK_MODELS.length, OPENAI_FALLBACK_MODELS.length)
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    for (const entry of orderedKeys) {
+      const isOAI = isOpenAIEntry(entry.apiKey, entry.model)
+      const provider = isOAI ? 'ChatGPT' : 'Gemini'
+      const backups = isOAI ? OPENAI_FALLBACK_MODELS : GEMINI_FALLBACK_MODELS
+      if (depth >= backups.length) continue
+      const model = backups[depth]
+      const slot = cooldownSlotKey(model, entry.apiKey)
+      if (triedSlots.has(slot)) continue
+      triedSlots.add(slot)
+      if (isSlotCoolingDown(model, entry.apiKey)) continue
+
+      attempts += 1
+      const startedAt = Date.now()
       try {
-        const result = await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
-        return { result, usedKeyName: entry.name || 'Key', usedModel: model }
+        const result = isOAI
+          ? await callOpenAIVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
+          : await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
+        return { result, usedKeyName: entry.name || provider, usedModel: model }
       } catch (err) {
         const status = (err as { status?: number })?.status
         const msg = err instanceof Error ? err.message : String(err)
-        errors.push(`${entry.name}/${model}: ${msg}`)
+        errors.push(`${entry.name || provider}/${model}: ${msg}`)
         markSlotCooldown(model, entry.apiKey, status)
-        // Nếu key sai/hết hạn mức (401/403/429), chuyển sang key kế tiếp thay vì thử thêm model cùng key
-        if (status === 401 || status === 403 || status === 429) {
-          break
-        }
+        logAppError({
+          level: 'WARN',
+          category: 'AI',
+          source: `AI.Backup(${provider})`,
+          message: `Dự phòng ${entry.name || provider} [${model}] lỗi -> thử tiếp`,
+          detail: msg,
+          httpStatus: status,
+          durationMs: Date.now() - startedAt,
+          metadata: {
+            provider,
+            keyName: entry.name || provider,
+            keyTail: `•••${entry.apiKey.trim().slice(-4)}`,
+            model,
+            pass: '2',
+            attempt: String(attempts),
+          },
+        })
       }
     }
   }
 
-  throw new Error(`Tất cả Gemini Key đều thất bại: ${errors[0] || 'Lỗi không xác định'}`)
+  const finalMessage = `Toàn bộ ${activeKeys.length} AI Key đều thất bại: ${errors[0] || 'Lỗi không xác định'}`
+  logAppError({
+    level: 'ERROR',
+    category: 'AI',
+    source: 'geminiService.analyzeReceiptWithGemini',
+    message: finalMessage,
+    detail: errors.slice(0, 6).join('\n'),
+    metadata: {
+      activeKeys: String(activeKeys.length),
+      attempts: String(attempts),
+    },
+  })
+  throw new Error(finalMessage)
 }
 
 export async function testGeminiKey(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'model'>): Promise<{
@@ -477,10 +715,42 @@ export async function testGeminiKey(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'm
   message: string
 }> {
   const key = entry.apiKey.trim()
-  const model = (entry.model || 'gemini-3.5-flash-lite').trim()
+  const model = resolveEffectiveModel(entry)
+  const isOAI = isOpenAIEntry(key, model)
   if (!key) return { ok: false, message: 'Chưa nhập API Key.' }
 
+  const startedAt = Date.now()
   try {
+    if (isOAI) {
+      const isReasoning = /^(o3-|o4-)/i.test(model)
+      const payload: Record<string, unknown> = {
+        model,
+        messages: [{ role: 'user', content: 'Trả lời đúng 1 chữ: OK' }],
+      }
+      if (isReasoning) {
+        payload.max_completion_tokens = 32
+      } else {
+        payload.max_tokens = 32
+      }
+      const res = await fetchOpenAIChat(key, payload, 20_000)
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => null)
+        const msg = errJson?.error?.message || `HTTP ${res.status}`
+        logAppError({
+          level: 'ERROR',
+          category: 'AI',
+          source: 'geminiService.testGeminiKey(ChatGPT)',
+          message: `Test ChatGPT Key thất bại (${model})`,
+          detail: msg,
+          httpStatus: res.status,
+          durationMs: Date.now() - startedAt,
+          metadata: { provider: 'ChatGPT', model, keyTail: `•••${key.slice(-4)}` },
+        })
+        return { ok: false, message: msg }
+      }
+      return { ok: true, message: `ChatGPT Key hợp lệ! Model ${model} phản hồi tốt.` }
+    }
+
     const res = await fetchGeminiGenerate(
       key,
       model,
@@ -492,10 +762,31 @@ export async function testGeminiKey(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'm
     )
     if (!res.ok) {
       const errJson = await res.json().catch(() => null)
-      return { ok: false, message: errJson?.error?.message || `HTTP ${res.status}` }
+      const msg = errJson?.error?.message || `HTTP ${res.status}`
+      logAppError({
+        level: 'ERROR',
+        category: 'AI',
+        source: 'geminiService.testGeminiKey(Gemini)',
+        message: `Test Gemini Key thất bại (${model})`,
+        detail: msg,
+        httpStatus: res.status,
+        durationMs: Date.now() - startedAt,
+        metadata: { provider: 'Gemini', model, keyTail: `•••${key.slice(-4)}` },
+      })
+      return { ok: false, message: msg }
     }
-    return { ok: true, message: `API Key hợp lệ! Model ${model} phản hồi tốt.` }
+    return { ok: true, message: `Gemini Key hợp lệ! Model ${model} phản hồi tốt.` }
   } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+    const msg = err instanceof Error ? err.message : String(err)
+    logAppError({
+      level: 'ERROR',
+      category: 'AI',
+      source: `geminiService.testGeminiKey(${isOAI ? 'ChatGPT' : 'Gemini'})`,
+      message: `Lỗi mạng khi test Key (${model})`,
+      detail: msg,
+      durationMs: Date.now() - startedAt,
+      metadata: { provider: isOAI ? 'ChatGPT' : 'Gemini', model, keyTail: `•••${key.slice(-4)}` },
+    })
+    return { ok: false, message: msg }
   }
 }

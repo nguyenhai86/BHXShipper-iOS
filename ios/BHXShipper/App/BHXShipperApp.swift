@@ -6,6 +6,8 @@ struct BHXShipperApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // Ghi nhật ký lỗi toàn hệ thống (bao gồm cả Crash / UncaughtException)
+        AppErrorLogger.shared.installGlobalExceptionHandler()
         // Đăng ký BGProcessingTask để đồng bộ Cloud chạy ngầm vào ban khuya
         BackgroundSyncManager.shared.registerBackgroundTasks()
         // Đăng ký delegate thông báo nhắc thu tiền khách chưa trả

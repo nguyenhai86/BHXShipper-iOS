@@ -208,17 +208,17 @@ enum GeminiError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingApiKey:
-            return "Chưa nhập Gemini API Key trong Cài đặt."
+            return "Chưa nhập AI API Key (Gemini hoặc ChatGPT) trong Cài đặt."
         case .invalidImage:
             return "Không thể xử lý dữ liệu ảnh để gửi AI."
         case .invalidURL:
-            return "Đường dẫn Gemini API không hợp lệ."
+            return "Đường dẫn AI API không hợp lệ."
         case .httpError(let code, let msg):
-            return "Lỗi Gemini API (\(code)): \(msg)"
+            return "Lỗi AI API (\(code)): \(msg)"
         case .emptyResponse:
-            return "Gemini không trả về kết quả."
+            return "AI không trả về kết quả."
         case .decodingFailed(let detail):
-            return "Không đọc được JSON từ Gemini: \(detail)"
+            return "Không đọc được JSON từ AI: \(detail)"
         }
     }
 }
@@ -799,15 +799,20 @@ final class GeminiService {
 
     func shortErrorReason(_ error: Error) -> String {
         let msg = error.localizedDescription
+        let lower = msg.lowercased()
+        if lower.contains("insufficient_quota") || lower.contains("billing") {
+            return "API hết hạn mức / chưa nạp credit"
+        }
         if msg.contains("429") { return "AI hết lượt (429)" }
         if msg.contains("404") { return "Model 404 — đổi Model trong Cài đặt" }
+        if msg.contains("401") { return "Lỗi API Key (401)" }
         if msg.contains("403") || msg.contains("400") || msg.contains("API_KEY") { return "Lỗi API Key" }
-        if msg.contains("503") || msg.contains("500") { return "Server AI bận" }
+        if msg.contains("503") || msg.contains("500") || msg.contains("502") || msg.contains("504") { return "Server AI bận" }
         return "Mạng yếu / AI timeout"
     }
 
     /// Động cơ chuẩn 5 cấp (dùng chung cho cả quét ngầm ngay trong Camera lẫn CaptureOrderView):
-    /// Chạy SONG SONG 100%: (Apple Vision Lượt 2 `.accurate` + khử bóng) || (Gemini AI trên ảnh đã cắt nét) -> Đối soát ROI -> Math Guard!
+    /// Chạy SONG SONG 100%: (Apple Vision Lượt 2 `.accurate` + khử bóng) || (Gemini/ChatGPT AI trên ảnh đã cắt nét) -> Đối soát ROI -> Math Guard!
     func runDualEngineOnCandidate(
         _ candidate: PreSplitCandidate,
         settings: AppSettings
@@ -871,6 +876,13 @@ final class GeminiService {
                     )
                 }
                 reason = "AI không đọc được mã OV hợp lệ"
+                AppErrorLogger.shared.log(
+                    level: .warn,
+                    category: .ai,
+                    source: "GeminiService.runDualEngineOnCandidate",
+                    message: reason,
+                    detail: "aiOV=\(aiItem.invoiceCode ?? "nil"), qrOV=\(effectiveQROV ?? "nil"), visionOV=\(vItem.invoiceCode ?? "nil")"
+                )
             }
         } catch is CancellationError {
             return DualEngineReceiptOutcome(
@@ -887,6 +899,18 @@ final class GeminiService {
             )
         } catch {
             reason = shortErrorReason(error)
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .ai,
+                source: "GeminiService.runDualEngineOnCandidate",
+                message: "Quét hóa đơn thất bại sau mọi lượt failover: \(reason)",
+                detail: error.localizedDescription,
+                httpStatus: extractHTTPStatus(from: error),
+                metadata: [
+                    "qrOV": candidate.pass1QROVCode ?? "none",
+                    "activeKeys": "\(settings.activeGeminiKeyEntries.count)"
+                ]
+            )
         }
 
         return DualEngineReceiptOutcome(
@@ -903,7 +927,7 @@ final class GeminiService {
         )
     }
 
-    /// Đọc ảnh nguyên tấm (khi Pass 1 không cắt được khung riêng) song song Gemini AI + quét QR 3 tầng + kế thừa mã Live Camera OV
+    /// Đọc ảnh nguyên tấm (khi Pass 1 không cắt được khung riêng) song song AI + quét QR 3 tầng + kế thừa mã Live Camera OV
     func runWholeImageReceiptAI(
         _ image: UIImage,
         liveHintOV: String?,
@@ -952,6 +976,19 @@ final class GeminiService {
                 wasCancelled: true
             )
         } catch {
+            let reason = shortErrorReason(error)
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .ai,
+                source: "GeminiService.runWholeImageReceiptAI",
+                message: "Quét ảnh nguyên tấm thất bại sau mọi lượt failover: \(reason)",
+                detail: error.localizedDescription,
+                httpStatus: extractHTTPStatus(from: error),
+                metadata: [
+                    "liveHintOV": liveHintOV ?? "none",
+                    "activeKeys": "\(settings.activeGeminiKeyEntries.count)"
+                ]
+            )
             return DualEngineReceiptOutcome(
                 sourceType: .receiptPhoto,
                 result: nil,
@@ -961,7 +998,7 @@ final class GeminiService {
                 qrVerifiedOV: false,
                 dualEngineVerified: false,
                 verificationAlert: nil,
-                errorReason: shortErrorReason(error),
+                errorReason: reason,
                 wasCancelled: false
             )
         }
@@ -1100,6 +1137,14 @@ final class GeminiService {
                 return parsed
             }
         } catch {
+            AppErrorLogger.shared.log(
+                level: .warn,
+                category: .ai,
+                source: "GeminiService.classifyCustomerNoteAI",
+                message: "Phân loại ghi chú AI lỗi -> tự dùng offline",
+                detail: error.localizedDescription,
+                httpStatus: extractHTTPStatus(from: error)
+            )
             print("[GeminiService] Note classify fallback to offline: \(error.localizedDescription)")
         }
         return offline
@@ -1113,6 +1158,41 @@ final class GeminiService {
             .map { $0.components(separatedBy: .whitespacesAndNewlines).joined() }
             .first(where: { !$0.isEmpty }) ?? ""
         guard !firstKey.isEmpty else { throw GeminiError.missingApiKey }
+
+        if firstKey.lowercased().hasPrefix("sk-") {
+            guard let url = URL(string: "https://api.openai.com/v1/models") else {
+                throw GeminiError.invalidURL
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.setValue("Bearer \(firstKey)", forHTTPHeaderField: "Authorization")
+            request.timeoutInterval = 20
+            let (data, response) = try await CellularHTTPClient.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let msg = String(data: data, encoding: .utf8) ?? ""
+                AppErrorLogger.shared.log(
+                    level: .error,
+                    category: .ai,
+                    source: "GeminiService.fetchAvailableModels(OpenAI)",
+                    message: "Lỗi tải danh sách model OpenAI (HTTP \(status))",
+                    detail: String(msg.prefix(500)),
+                    httpStatus: status
+                )
+                throw GeminiError.httpError(status, String(msg.prefix(500)))
+            }
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let models = json["data"] as? [[String: Any]] else {
+                return ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o", "gpt-4.1"]
+            }
+            let visionModels = models.compactMap { $0["id"] as? String }.filter { id in
+                let lower = id.lowercased()
+                return (lower.hasPrefix("gpt-4o") || lower.hasPrefix("gpt-4.1") || lower.hasPrefix("gpt-5"))
+                    && !lower.contains("audio") && !lower.contains("realtime") && !lower.contains("transcribe") && !lower.contains("tts")
+            }.sorted()
+            return visionModels.isEmpty ? ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o", "gpt-4.1"] : visionModels
+        }
+
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models") else {
             throw GeminiError.invalidURL
         }
@@ -1124,6 +1204,14 @@ final class GeminiService {
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let msg = String(data: data, encoding: .utf8) ?? ""
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .ai,
+                source: "GeminiService.fetchAvailableModels(Gemini)",
+                message: "Lỗi tải danh sách model Gemini (HTTP \(status))",
+                detail: String(msg.prefix(500)),
+                httpStatus: status
+            )
             throw GeminiError.httpError(status, String(msg.prefix(500)))
         }
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1145,37 +1233,67 @@ final class GeminiService {
 
         let body: [String: Any] = [
             "contents": [["parts": [["text": "Trả lời ngắn gọn 2 từ: OK BHX"]]]],
-            "generationConfig": ["maxOutputTokens": 256]
+            "generationConfig": ["maxOutputTokens": 64]
         ]
         do {
             let (reply, usedModel, keyLabel) = try await sendGeminiRequestWithFallbackInfo(settings: settings, body: body)
             return .success("Kết nối thành công [\(keyLabel) • \(usedModel)]: \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
         } catch {
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .ai,
+                source: "GeminiService.testConnection",
+                message: "Kiểm tra kết nối AI thất bại",
+                detail: error.localizedDescription,
+                httpStatus: extractHTTPStatus(from: error)
+            )
             return .failure(error)
         }
     }
 
-    /// Kiểm tra riêng 1 API Key & đúng Model đã chọn cho Key đó
+    /// Kiểm tra riêng 1 API Key (Gemini hoặc ChatGPT) & đúng Model đã chọn cho Key đó
     func testKeyEntry(_ entry: GeminiAPIKeyEntry) async -> Result<String, Error> {
         let cleanKey = entry.cleanedKey
         guard !cleanKey.isEmpty else { return .failure(GeminiError.missingApiKey) }
 
         let body: [String: Any] = [
             "contents": [["parts": [["text": "Trả lời ngắn gọn 2 từ: OK BHX"]]]],
-            "generationConfig": ["maxOutputTokens": 256]
+            "generationConfig": ["maxOutputTokens": 64]
         ]
+        let startedAt = Date()
         do {
-            let reply = try await sendGeminiRequest(model: entry.effectiveModel, apiKey: cleanKey, body: body)
-            return .success("OK (\(entry.effectiveModel)): \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
+            let reply = try await sendProviderRequest(
+                entry: entry,
+                model: entry.effectiveModel,
+                apiKey: cleanKey,
+                body: body,
+                timeoutInterval: 20
+            )
+            return .success("OK [\(entry.providerLabel) • \(entry.effectiveModel)]: \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
         } catch {
+            let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .ai,
+                source: "GeminiService.testKeyEntry",
+                message: "Kiểm tra Key \(entry.displayName) thất bại",
+                detail: error.localizedDescription,
+                httpStatus: extractHTTPStatus(from: error),
+                durationMs: ms,
+                metadata: [
+                    "provider": entry.providerLabel,
+                    "model": entry.effectiveModel,
+                    "keyTail": "•••\(cleanKey.suffix(4))"
+                ]
+            )
             return .failure(error)
         }
     }
 
-    // MARK: - Multi-Key Round-Robin Load Balancer & 429/404 Cooldown Pool
+    // MARK: - Multi-Key Round-Robin Load Balancer & Full Failover Cooldown Pool
 
-    /// Bộ điều phối đa luồng an toàn: chia tải đều qua 2-4 API Key (mỗi Key có Model riêng)
-    /// và ghi nhớ tạm (cooldown) các cặp (key, model) vừa dính 429/404 để không mất thời gian thử lại!
+    /// Bộ điều phối đa luồng an toàn: chia tải đều qua TẤT CẢ API Key (cả Gemini lẫn ChatGPT)
+    /// và ghi nhớ tạm (cooldown) các cặp (key, model) vừa dính lỗi để tự động chuyển sang Key khỏe ngay lập tức!
     private actor KeyModelPool {
         private var roundRobinCursor: Int = 0
         private var cooldownUntil: [String: Date] = [:]
@@ -1196,22 +1314,73 @@ final class GeminiService {
             return false
         }
 
-        func markCooldown(model: String, key: String, statusCode: Int) {
+        func markCooldown(model: String, key: String, statusCode: Int?) {
             let slot = "\(model)|\(key.suffix(8))"
-            // 429 thường là giới hạn RPM/phút -> né 65s để hồi lượt thay vì khóa cứng 10 phút; 404 né 6 giờ; 503 né 30s
             let duration: TimeInterval
-            if statusCode == 404 {
-                duration = 6 * 3600
-            } else if statusCode == 429 {
-                duration = 65
-            } else {
-                duration = 30
+            switch statusCode {
+            case 404:
+                duration = 6 * 3600 // Model không tồn tại -> né 6 giờ
+            case 401, 403:
+                duration = 300 // Key sai/hết hạn/chưa bật quyền -> né 5 phút
+            case 429:
+                duration = 65 // Vượt RPM/phút -> né 65s hồi lượt
+            case 500, 502, 503, 504:
+                duration = 20 // Server AI quá tải tạm thời -> né 20s
+            default:
+                duration = 10 // Timeout mạng / 400 / JSON rỗng -> né nhẹ 10s để Key khác cứu ngay
             }
             cooldownUntil[slot] = Date().addingTimeInterval(duration)
         }
     }
 
     private let keyModelPool = KeyModelPool()
+
+    private func extractHTTPStatus(from error: Error) -> Int? {
+        if case let GeminiError.httpError(code, _) = error {
+            return code
+        }
+        return nil
+    }
+
+    private func isJSONResponseExpected(in body: [String: Any]) -> Bool {
+        guard let genCfg = body["generationConfig"] as? [String: Any],
+              let mime = genCfg["responseMimeType"] as? String else {
+            return false
+        }
+        return mime.lowercased().contains("json")
+    }
+
+    private func validateReplyIfNeeded(_ reply: String, body: [String: Any]) throws {
+        guard isJSONResponseExpected(in: body) else { return }
+        let cleaned = extractJSONObject(from: reply)
+        guard let data = cleaned.data(using: .utf8),
+              (try? JSONSerialization.jsonObject(with: data)) != nil else {
+            throw GeminiError.decodingFailed("JSON trả về không hợp lệ (\(cleaned.prefix(120)))")
+        }
+    }
+
+    private func sendProviderRequest(
+        entry: GeminiAPIKeyEntry,
+        model: String,
+        apiKey: String,
+        body: [String: Any],
+        timeoutInterval: TimeInterval = 25
+    ) async throws -> String {
+        if entry.isOpenAI || apiKey.lowercased().hasPrefix("sk-") || model.lowercased().hasPrefix("gpt-") || model.lowercased().hasPrefix("o4-") || model.lowercased().hasPrefix("o3-") {
+            return try await sendOpenAIRequest(
+                model: model,
+                apiKey: apiKey,
+                geminiBody: body,
+                timeoutInterval: timeoutInterval
+            )
+        }
+        return try await sendGeminiRequest(
+            model: model,
+            apiKey: apiKey,
+            body: body,
+            timeoutInterval: timeoutInterval
+        )
+    }
 
     private func sendGeminiRequestWithFallback(
         settings: AppSettings,
@@ -1226,6 +1395,11 @@ final class GeminiService {
         return text
     }
 
+    /// Động cơ Failover 100% + Xoay vòng đều tuyệt đối (Fix #1 & Fix #2):
+    /// - Fix #1: MỌI lỗi trên 1 Key (400, 401, 403, 404, 429, 500/502/503/504, timeout mạng, JSON hỏng/rỗng)
+    ///   đều được ghi vào Nhật ký lỗi + cooldown + TỰ ĐỘNG chuyển ngay sang các Key còn lại (cả Gemini lẫn ChatGPT)!
+    /// - Fix #2: KHÔNG đẩy bản `-lite` (15 RPM / 500 RPD) xuống sau bản Flash thường (5 RPM / 20 RPD).
+    ///   Chia đều round-robin 1→2→3→4→5 theo đúng cấu hình Key của người dùng.
     private func sendGeminiRequestWithFallbackInfo(
         settings: AppSettings,
         body: [String: Any],
@@ -1235,30 +1409,22 @@ final class GeminiService {
         let entries = settings.activeGeminiKeyEntries
         guard !entries.isEmpty else { throw GeminiError.missingApiKey }
 
-        // Giới hạn tổng thời gian cho 1 hóa đơn (tối đa 45s qua mọi lượt fallback) để tuyệt đối không treo mãi ở 0/N!
-        let jobDeadline = Date().addingTimeInterval(45)
+        // Tổng thời gian tối đa cho 1 hóa đơn qua tất cả các lượt xoay vòng Key/Model (tránh treo vô hạn)
+        let jobDeadline = Date().addingTimeInterval(50)
 
-        // Chia đều lượt khởi điểm qua tất cả API Key để các luồng song song không dồn vào cùng 1 key!
+        // Chia đều tuyệt đối lượt khởi điểm qua tất cả các Key đang bật (KHÔNG dồn tải vào 1 nhóm model)
         let startIdx = await keyModelPool.nextStartIndex(keyCount: entries.count)
-        let baseRotated = (0..<entries.count).map { entries[(startIdx + $0) % entries.count] }
-        // Khi đọc hóa đơn cần độ chính xác tiền/chữ số cao: ưu tiên các Key đang cấu hình bản Flash chuẩn trước bản -lite (vẫn giữ round-robin đều!)
-        let rotatedEntries: [GeminiAPIKeyEntry]
-        if preferHighAccuracy {
-            let fullTier = baseRotated.filter { !$0.effectiveModel.lowercased().contains("lite") }
-            let liteTier = baseRotated.filter { $0.effectiveModel.lowercased().contains("lite") }
-            rotatedEntries = fullTier + liteTier
-        } else {
-            rotatedEntries = baseRotated
-        }
+        let rotatedEntries = (0..<entries.count).map { entries[(startIdx + $0) % entries.count] }
 
         var lastError: Error = GeminiError.httpError(429, "Tất cả API Key & Model đang tạm hết hạn mức.")
         var triedSlots = Set<String>()
+        var attemptsCount = 0
 
-        // Lượt 1: Ưu tiên chạy ĐÚNG Model mà người dùng đã gán cho từng Key!
+        // Lượt 1: Chạy đúng Model mà người dùng cấu hình trên từng Key (xoay đều qua 100% các Key)
         for entry in rotatedEntries {
             try Task.checkCancellation()
             let remaining = jobDeadline.timeIntervalSinceNow
-            if remaining < 6 { break }
+            if remaining < 5 { break }
 
             let model = entry.effectiveModel
             let key = entry.cleanedKey
@@ -1268,45 +1434,62 @@ final class GeminiService {
             if await keyModelPool.isCoolingDown(model: model, key: key) {
                 continue
             }
+
+            attemptsCount += 1
+            let startedAt = Date()
             do {
-                let reply = try await sendGeminiRequest(
+                let reply = try await sendProviderRequest(
+                    entry: entry,
                     model: model,
                     apiKey: key,
                     body: body,
                     timeoutInterval: min(22, remaining)
                 )
+                try validateReplyIfNeeded(reply, body: body)
                 return (reply, model, entry.displayName)
-            } catch let err as GeminiError {
-                lastError = err
-                switch err {
-                case .httpError(let code, _) where code == 429 || code == 404 || code == 503:
-                    await keyModelPool.markCooldown(model: model, key: key, statusCode: code)
-                    continue
-                default:
-                    throw err
-                }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 lastError = error
-                throw error
+                let statusCode = extractHTTPStatus(from: error)
+                let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+                await keyModelPool.markCooldown(model: model, key: key, statusCode: statusCode)
+                AppErrorLogger.shared.log(
+                    level: .warn,
+                    category: .ai,
+                    source: "AI.Failover(\(entry.providerLabel))",
+                    message: "Key \(entry.displayName) [\(model)] lỗi -> tự chuyển Key khác",
+                    detail: error.localizedDescription,
+                    httpStatus: statusCode,
+                    durationMs: ms,
+                    metadata: [
+                        "provider": entry.providerLabel,
+                        "keyName": entry.displayName,
+                        "keyTail": "•••\(key.suffix(4))",
+                        "model": model,
+                        "pass": "1",
+                        "attempt": "\(attemptsCount)"
+                    ]
+                )
+                continue
             }
         }
 
-        // Lượt 2: Nếu tất cả Model chính của các Key đều hết lượt -> tự xoay sang các Model dự phòng trên từng Key!
-        let rawBackups = settings.fallbackModelChain
-        let backupModels: [String]
-        if preferHighAccuracy {
-            let fullBackups = rawBackups.filter { !$0.lowercased().contains("lite") }
-            let liteBackups = rawBackups.filter { $0.lowercased().contains("lite") }
-            backupModels = fullBackups + liteBackups
-        } else {
-            backupModels = rawBackups
-        }
-        outerBackup: for model in backupModels {
+        // Lượt 2: Nếu tất cả Model chính của các Key đều lỗi/hết lượt -> xoay vòng Model dự phòng tương ứng từng hãng!
+        // Ưu tiên Gemini Flash-Lite (15 RPM / 500 RPD) trước 5-RPM models, và dùng chuỗi GPT riêng cho key OpenAI.
+        let geminiBackups = settings.fallbackModelChain
+        let openAIBackups = settings.openAIFallbackModelChain
+        let maxBackupDepth = max(geminiBackups.count, openAIBackups.count)
+
+        outerBackup: for depth in 0..<maxBackupDepth {
             for entry in rotatedEntries {
                 try Task.checkCancellation()
                 let remaining = jobDeadline.timeIntervalSinceNow
-                if remaining < 6 { break outerBackup }
+                if remaining < 5 { break outerBackup }
 
+                let providerBackups = entry.isOpenAI ? openAIBackups : geminiBackups
+                guard depth < providerBackups.count else { continue }
+                let model = providerBackups[depth]
                 let key = entry.cleanedKey
                 let slot = "\(model)|\(key.suffix(8))"
                 if triedSlots.contains(slot) { continue }
@@ -1315,31 +1498,190 @@ final class GeminiService {
                 if await keyModelPool.isCoolingDown(model: model, key: key) {
                     continue
                 }
+
+                attemptsCount += 1
+                let startedAt = Date()
                 do {
-                    let reply = try await sendGeminiRequest(
+                    let reply = try await sendProviderRequest(
+                        entry: entry,
                         model: model,
                         apiKey: key,
                         body: body,
                         timeoutInterval: min(20, remaining)
                     )
+                    try validateReplyIfNeeded(reply, body: body)
                     return (reply, model, entry.displayName)
-                } catch let err as GeminiError {
-                    lastError = err
-                    switch err {
-                    case .httpError(let code, _) where code == 429 || code == 404 || code == 503:
-                        await keyModelPool.markCooldown(model: model, key: key, statusCode: code)
-                        continue
-                    default:
-                        throw err
-                    }
+                } catch is CancellationError {
+                    throw CancellationError()
                 } catch {
                     lastError = error
-                    throw error
+                    let statusCode = extractHTTPStatus(from: error)
+                    let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+                    await keyModelPool.markCooldown(model: model, key: key, statusCode: statusCode)
+                    AppErrorLogger.shared.log(
+                        level: .warn,
+                        category: .ai,
+                        source: "AI.Backup(\(entry.providerLabel))",
+                        message: "Dự phòng \(entry.displayName) [\(model)] lỗi -> thử tiếp",
+                        detail: error.localizedDescription,
+                        httpStatus: statusCode,
+                        durationMs: ms,
+                        metadata: [
+                            "provider": entry.providerLabel,
+                            "keyName": entry.displayName,
+                            "keyTail": "•••\(key.suffix(4))",
+                            "model": model,
+                            "pass": "2",
+                            "attempt": "\(attemptsCount)"
+                        ]
+                    )
+                    continue
                 }
             }
         }
+
+        AppErrorLogger.shared.log(
+            level: .error,
+            category: .ai,
+            source: "GeminiService.sendGeminiRequestWithFallbackInfo",
+            message: "Toàn bộ \(entries.count) API Key đều thất bại (đã thử \(attemptsCount) lượt)",
+            detail: lastError.localizedDescription,
+            httpStatus: extractHTTPStatus(from: lastError),
+            metadata: [
+                "activeKeys": "\(entries.count)",
+                "attempts": "\(attemptsCount)"
+            ]
+        )
         throw lastError
     }
+
+    // MARK: - OpenAI / ChatGPT Vision Transport
+
+    private func sendOpenAIRequest(
+        model: String,
+        apiKey: String,
+        geminiBody: [String: Any],
+        timeoutInterval: TimeInterval = 25
+    ) async throws -> String {
+        try Task.checkCancellation()
+        let cleanModel = model.components(separatedBy: .whitespacesAndNewlines).joined()
+        let effectiveModel = cleanModel.isEmpty ? "gpt-4o-mini" : cleanModel
+        let cleanKey = apiKey.components(separatedBy: .whitespacesAndNewlines).joined()
+        guard !cleanKey.isEmpty else { throw GeminiError.missingApiKey }
+
+        guard let url = URL(string: "https://api.openai.com/v1/chat/completions") else {
+            throw GeminiError.invalidURL
+        }
+
+        // Chuyển đổi tự động payload Gemini (text + inline_data JPEG) sang chuẩn OpenAI Chat Completions Vision
+        var promptTexts: [String] = []
+        var imageDataURIs: [String] = []
+        if let contents = geminiBody["contents"] as? [[String: Any]] {
+            for content in contents {
+                if let parts = content["parts"] as? [[String: Any]] {
+                    for part in parts {
+                        if let t = part["text"] as? String, !t.isEmpty {
+                            promptTexts.append(t)
+                        }
+                        if let inline = part["inline_data"] as? [String: Any],
+                           let b64 = inline["data"] as? String, !b64.isEmpty {
+                            let mime = (inline["mime_type"] as? String) ?? "image/jpeg"
+                            imageDataURIs.append("data:\(mime);base64,\(b64)")
+                        }
+                    }
+                }
+            }
+        }
+
+        let expectJSON = isJSONResponseExpected(in: geminiBody)
+        var combinedPrompt = promptTexts.joined(separator: "\n")
+        if expectJSON && !combinedPrompt.localizedCaseInsensitiveContains("json") {
+            combinedPrompt += "\nTrả về JSON hợp lệ."
+        }
+
+        var messageContent: Any
+        if imageDataURIs.isEmpty {
+            messageContent = combinedPrompt
+        } else {
+            var blocks: [[String: Any]] = [
+                ["type": "text", "text": combinedPrompt]
+            ]
+            for uri in imageDataURIs {
+                blocks.append([
+                    "type": "image_url",
+                    "image_url": [
+                        "url": uri,
+                        "detail": "high"
+                    ]
+                ])
+            }
+            messageContent = blocks
+        }
+
+        var payload: [String: Any] = [
+            "model": effectiveModel,
+            "messages": [
+                [
+                    "role": "user",
+                    "content": messageContent
+                ]
+            ]
+        ]
+
+        let isReasoningModel = effectiveModel.lowercased().hasPrefix("o3-") || effectiveModel.lowercased().hasPrefix("o4-")
+        if let genCfg = geminiBody["generationConfig"] as? [String: Any] {
+            if !isReasoningModel, let temp = genCfg["temperature"] as? Double {
+                payload["temperature"] = temp
+            }
+            if let maxTok = genCfg["maxOutputTokens"] as? Int, maxTok > 0 {
+                if isReasoningModel {
+                    payload["max_completion_tokens"] = maxTok
+                } else {
+                    payload["max_tokens"] = maxTok
+                }
+            }
+        }
+        if expectJSON {
+            payload["response_format"] = ["type": "json_object"]
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = max(8, timeoutInterval)
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await CellularHTTPClient.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw GeminiError.emptyResponse
+        }
+
+        if !(200...299).contains(http.statusCode) {
+            let msg = String(data: data, encoding: .utf8) ?? "Unknown OpenAI error"
+            throw GeminiError.httpError(http.statusCode, String(msg.prefix(600)))
+        }
+
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let first = choices.first,
+              let message = first["message"] as? [String: Any] else {
+            throw GeminiError.emptyResponse
+        }
+
+        if let text = message["content"] as? String, let nonEmpty = text.nilIfEmpty {
+            return nonEmpty
+        }
+        if let contentBlocks = message["content"] as? [[String: Any]] {
+            let joined = contentBlocks.compactMap { $0["text"] as? String }.joined()
+            if let nonEmpty = joined.nilIfEmpty {
+                return nonEmpty
+            }
+        }
+        throw GeminiError.emptyResponse
+    }
+
+    // MARK: - Google Gemini Transport
 
     private func supportsZeroThinkingConfig(model: String) -> Bool {
         let lower = model.lowercased()

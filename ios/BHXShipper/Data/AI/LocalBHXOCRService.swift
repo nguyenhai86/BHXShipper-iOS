@@ -425,6 +425,13 @@ final class LocalBHXOCRService {
                     do {
                         try handler.perform([request])
                     } catch {
+                        AppErrorLogger.shared.log(
+                            level: .warn,
+                            category: .ocr,
+                            source: "LocalBHXOCRService.detectAllQRCodes",
+                            message: "Apple Vision quét mã QR lỗi",
+                            detail: error.localizedDescription
+                        )
                         return []
                     }
                     guard let results = request.results else { return [] }
@@ -640,6 +647,13 @@ final class LocalBHXOCRService {
                     do {
                         try handler.perform([request])
                     } catch {
+                        AppErrorLogger.shared.log(
+                            level: .warn,
+                            category: .ocr,
+                            source: "LocalBHXOCRService.recognizeTextLines",
+                            message: "Apple Vision nhận dạng chữ lỗi",
+                            detail: error.localizedDescription
+                        )
                         return []
                     }
                     guard let observations = request.results else { return [] }

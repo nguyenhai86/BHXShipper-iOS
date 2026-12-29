@@ -93,6 +93,13 @@ extension DatabaseManager {
             if rc != SQLITE_DONE {
                 let err = String(cString: sqlite3_errmsg(db))
                 print("[DB] upsertCustomerPromise FAILED (rc=\(rc)): \(err)")
+                AppErrorLogger.shared.log(
+                    level: .error,
+                    category: .database,
+                    source: "DatabaseManager.upsertCustomerPromise",
+                    message: "Lưu lịch hẹn khách thất bại (rc=\(rc)): \(err)",
+                    detail: "id=\(promise.id)"
+                )
             }
         }
         sqlite3_finalize(stmt)
@@ -202,6 +209,13 @@ extension DatabaseManager {
             if rc != SQLITE_DONE {
                 let err = String(cString: sqlite3_errmsg(db))
                 print("[DB] upsertCustomerInterest FAILED (rc=\(rc)): \(err)")
+                AppErrorLogger.shared.log(
+                    level: .error,
+                    category: .database,
+                    source: "DatabaseManager.upsertCustomerInterest",
+                    message: "Lưu khách tiềm năng thất bại (rc=\(rc)): \(err)",
+                    detail: "id=\(interest.id)"
+                )
             }
         }
         sqlite3_finalize(stmt)

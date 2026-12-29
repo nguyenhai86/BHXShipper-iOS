@@ -25,6 +25,7 @@ import {
   needsCashHandover,
 } from '../domain'
 import { createUUID, makeProductKey, normalizedVNPhone, phoneLast4, toLocalDateKey, vietnameseNormalized } from '../utils/format'
+import { logAppError } from '../services/errorLogger'
 import {
   cleanSupabaseKey,
   mergeAdditiveByUpdatedAt,
@@ -313,6 +314,24 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [])
 
   const notify = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
+    if (tone === 'error') {
+      const lower = text.toLowerCase()
+      const category = lower.includes('supabase') || lower.includes('cloud') || lower.includes('đồng bộ') || lower.includes('kv')
+        ? 'SYNC'
+        : lower.includes('gemini') || lower.includes('chatgpt') || lower.includes('ai ') || lower.includes('api key')
+          ? 'AI'
+          : lower.includes('json') || lower.includes('backup') || lower.includes('sao lưu')
+            ? 'BACKUP'
+            : lower.includes('mạng') || lower.includes('fetch') || lower.includes('timeout')
+              ? 'NETWORK'
+              : 'UI'
+      logAppError({
+        level: 'ERROR',
+        category,
+        source: 'AppStore.notify',
+        message: text,
+      })
+    }
     const id = createUUID()
     setToasts((prev) => [...prev.slice(-3), { id, tone, text }])
     window.setTimeout(() => {

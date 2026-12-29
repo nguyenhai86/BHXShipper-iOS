@@ -4,13 +4,18 @@ export const SAFE_DEPOSIT_CASHIER_ID = 'cashier_safe_deposit'
 export const SAFE_DEPOSIT_CASHIER_NAME = 'Đưa két'
 
 export const GEMINI_MODEL_OPTIONS = [
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Khuyên dùng - Miễn phí)' },
-  { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview (Chính xác cao)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Khuyên dùng - 15 RPM / 500 ngày)' },
+  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Key cũ)' },
+  { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview (5 RPM / 20 ngày)' },
   { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Latest (Tự động)' },
   { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Key cũ)' },
   { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
-  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash' },
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (5 RPM / 20 ngày)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (5 RPM / 20 ngày)' },
+  { id: 'gpt-4o-mini', label: 'ChatGPT 4o-mini (OpenAI - Nhanh & Rẻ)' },
+  { id: 'gpt-4.1-mini', label: 'ChatGPT 4.1-mini (OpenAI - Chữ số nét)' },
+  { id: 'gpt-4o', label: 'ChatGPT 4o (OpenAI - Chính xác cao)' },
+  { id: 'gpt-4.1', label: 'ChatGPT 4.1 (OpenAI - Chính xác cao)' },
 ]
 
 export const DEFAULT_CUSTOMER_TAGS = [

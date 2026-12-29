@@ -1,6 +1,7 @@
 import type { GeminiAPIKeyEntry, WebAppSettings, ZaloQuickTemplate } from '../domain'
 import { DEFAULT_ZALO_TEMPLATES } from '../domain'
 import { cleanSupabaseKey, normalizeSupabaseUrl } from './supabaseSync'
+import { logAppError } from './errorLogger'
 
 export interface CloudConfigResponse {
   available: boolean
@@ -136,11 +137,28 @@ export async function saveCloudflareConfig(
       message?: string
     }
     if (!res.ok || !json.ok) {
-      return { ok: false, message: json.message || `HTTP ${res.status}` }
+      const msg = json.message || `HTTP ${res.status}`
+      logAppError({
+        level: 'ERROR',
+        category: 'SYNC',
+        source: 'cloudConfig.saveCloudflareConfig',
+        message: 'Lưu cấu hình lên Cloudflare KV thất bại',
+        detail: msg,
+        httpStatus: res.status,
+      })
+      return { ok: false, message: msg }
     }
     return { ok: true, updatedAt: json.updatedAt }
   } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+    const msg = err instanceof Error ? err.message : String(err)
+    logAppError({
+      level: 'ERROR',
+      category: 'NETWORK',
+      source: 'cloudConfig.saveCloudflareConfig',
+      message: 'Lỗi mạng khi lưu Cloudflare KV',
+      detail: msg,
+    })
+    return { ok: false, message: msg }
   }
 }
 
@@ -149,10 +167,27 @@ export async function clearCloudflareConfig(): Promise<{ ok: boolean; message?: 
     const res = await fetch('/api/cloud-config', { method: 'DELETE' })
     const json = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string }
     if (!res.ok || !json.ok) {
-      return { ok: false, message: json.message || `HTTP ${res.status}` }
+      const msg = json.message || `HTTP ${res.status}`
+      logAppError({
+        level: 'ERROR',
+        category: 'SYNC',
+        source: 'cloudConfig.clearCloudflareConfig',
+        message: 'Xóa bản lưu Cloudflare KV thất bại',
+        detail: msg,
+        httpStatus: res.status,
+      })
+      return { ok: false, message: msg }
     }
     return { ok: true }
   } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+    const msg = err instanceof Error ? err.message : String(err)
+    logAppError({
+      level: 'ERROR',
+      category: 'NETWORK',
+      source: 'cloudConfig.clearCloudflareConfig',
+      message: 'Lỗi mạng khi xóa Cloudflare KV',
+      detail: msg,
+    })
+    return { ok: false, message: msg }
   }
 }

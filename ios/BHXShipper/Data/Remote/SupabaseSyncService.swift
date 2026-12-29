@@ -508,6 +508,19 @@ final class SupabaseSyncService {
             }
         }
 
+        if summary.failedCount > 0 {
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .sync,
+                source: "SupabaseSyncService.syncAllPending",
+                message: "Đồng bộ lên Cloud có \(summary.failedCount) mục lỗi",
+                detail: summary.errorMessage,
+                metadata: [
+                    "synced": "\(summary.totalSynced)",
+                    "failed": "\(summary.failedCount)"
+                ]
+            )
+        }
         return summary
     }
 
@@ -583,6 +596,13 @@ final class SupabaseSyncService {
                 throw NSError(domain: "Supabase", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode): \(body.prefix(200))"])
             }
         } catch {
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .sync,
+                source: "SupabaseSyncService.testConnection",
+                message: "Kiểm tra kết nối Supabase thất bại",
+                detail: error.localizedDescription
+            )
             return .failure(error)
         }
     }
@@ -778,6 +798,13 @@ final class SupabaseSyncService {
             summary.restoredInterests = interestsToWrite.count
         } catch {
             summary.errorMessage = error.localizedDescription
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .sync,
+                source: "SupabaseSyncService.pullFromSupabase",
+                message: "Tải dữ liệu từ Cloud thất bại",
+                detail: error.localizedDescription
+            )
         }
 
         return summary
@@ -853,6 +880,13 @@ final class SupabaseSyncService {
 
             return (ordersToWrite.count, parsedOrders.count, oldestDate, hasMore, nil)
         } catch {
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .sync,
+                source: "SupabaseSyncService.pullOlderOrders",
+                message: "Tải thêm đơn cũ từ Cloud thất bại",
+                detail: error.localizedDescription
+            )
             return (0, 0, nil, true, error.localizedDescription)
         }
     }
@@ -892,6 +926,13 @@ final class SupabaseSyncService {
             }
             return (toWrite.count, nil)
         } catch {
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .sync,
+                source: "SupabaseSyncService.pullDistanceComplaintOrders",
+                message: "Tải danh sách phản ánh lệch km thất bại",
+                detail: error.localizedDescription
+            )
             return (0, error.localizedDescription)
         }
     }
@@ -946,6 +987,13 @@ final class SupabaseSyncService {
             }
             return (toWrite.count, nil)
         } catch {
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .sync,
+                source: "SupabaseSyncService.pullCustomerPhotos",
+                message: "Tải ảnh nhà khách từ Cloud thất bại",
+                detail: error.localizedDescription
+            )
             return (0, error.localizedDescription)
         }
     }

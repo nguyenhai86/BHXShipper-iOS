@@ -19,6 +19,8 @@ struct SettingsView: View {
     @State private var isSyncingPhoneContacts = false
     @State private var isCapturingStoreGPS = false
     @State private var storeMapsLinkInput = ""
+    @State private var logErrorCount: Int = AppErrorLogger.shared.errorCount()
+    @State private var logTotalCount: Int = AppErrorLogger.shared.allEntries().count
 
     private var reminderTimeBinding: Binding<Date> {
         Binding(
@@ -112,7 +114,7 @@ struct SettingsView: View {
                          : draftSettings.visualVibe.subtitle)
                 }
 
-                // 1. Mạng 4G & AI Đọc Hóa Đơn (bắt buộc dùng Gemini AI cho hóa đơn giấy in nhiệt)
+                // 1. Mạng 4G & AI Đọc Hóa Đơn (Hỗ trợ cả Google Gemini & OpenAI ChatGPT xoay vòng tự động)
                 Section {
                     Toggle(isOn: $draftSettings.forceCellularOnly) {
                         Label("Chỉ dùng 4G/5G (chặn Wi-Fi)", systemImage: "antenna.radiowaves.left.and.right")
@@ -125,7 +127,7 @@ struct SettingsView: View {
                         GeminiKeysSettingsView(draftSettings: $draftSettings, onSave: saveSettings)
                     } label: {
                         HStack {
-                            Label("Gemini API Key", systemImage: "key.fill")
+                            Label("AI API Key (Gemini & ChatGPT)", systemImage: "key.fill")
                             Spacer()
                             let activeCount = draftSettings.activeGeminiKeyEntries.count
                             Text(activeCount > 0 ? "\(activeCount) Key" : "Chưa có")
@@ -133,12 +135,38 @@ struct SettingsView: View {
                                 .foregroundColor(activeCount > 0 ? .green : .orange)
                         }
                     }
+
+                    NavigationLink {
+                        DiagnosticLogsView(settings: draftSettings)
+                    } label: {
+                        HStack {
+                            Label("Nhật ký lỗi hệ thống (Log)", systemImage: "doc.text.magnifyingglass")
+                            Spacer()
+                            if logErrorCount > 0 {
+                                Text("\(logErrorCount) lỗi")
+                                    .font(.caption.weight(.bold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(Color.red.opacity(0.18))
+                                    .foregroundColor(.red)
+                                    .clipShape(Capsule())
+                            } else if logTotalCount > 0 {
+                                Text("\(logTotalCount) dòng")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.orange)
+                            } else {
+                                Text("Sạch")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.green)
+                            }
+                        }
+                    }
                 } header: {
-                    Text("Mạng & AI")
+                    Text("Mạng, AI & Nhật ký lỗi")
                 } footer: {
                     Text(draftSettings.forceCellularOnly
-                         ? "App luôn đi 100% qua 4G/5G kể cả khi iPhone đang bắt Wi-Fi yếu."
-                         : "Đang dùng mạng mặc định của iPhone (Wi-Fi / 4G).")
+                         ? "App luôn đi 100% qua 4G/5G kể cả khi iPhone đang bắt Wi-Fi yếu. Mọi lỗi toàn phần mềm (AI, Mạng, Cloud, Camera, SQLite...) đều được lưu vào Nhật ký lỗi (tự che API Key) để xuất gửi kiểm tra."
+                         : "Đang dùng mạng mặc định của iPhone (Wi-Fi / 4G). Mọi lỗi toàn phần mềm đều tự động lưu vào Nhật ký lỗi để xuất gửi kiểm tra.")
                 }
 
                 // 1.2. Buồng lái, Mục tiêu ca & Mẫu tin nhắn Zalo công thức (V6.0)
@@ -539,7 +567,15 @@ struct SettingsView: View {
             .bhxAuroraScreen()
             .navigationTitle("Cài đặt")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear { draftSettings = store.settings }
+            .onAppear {
+                draftSettings = store.settings
+                logErrorCount = AppErrorLogger.shared.errorCount()
+                logTotalCount = AppErrorLogger.shared.allEntries().count
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AppErrorLogger.didUpdateNotification)) { _ in
+                logErrorCount = AppErrorLogger.shared.errorCount()
+                logTotalCount = AppErrorLogger.shared.allEntries().count
+            }
             .onChange(of: draftSettings) { _ in saveSettings() }
             .sheet(isPresented: Binding(
                 get: { exportFileURL != nil },
@@ -560,7 +596,14 @@ struct SettingsView: View {
                         _ = store.importBackupJSON(from: first)
                         storageRefreshTick += 1
                     }
-                case .failure:
+                case .failure(let err):
+                    AppErrorLogger.shared.log(
+                        level: .error,
+                        category: .backup,
+                        source: "SettingsView.fileImporter",
+                        message: "Không thể mở file JSON sao lưu",
+                        detail: err.localizedDescription
+                    )
                     store.showToast("Không thể mở file JSON")
                 }
             }
@@ -627,12 +670,19 @@ struct SettingsView: View {
             try data.write(to: tempURL, options: .atomic)
             exportFileURL = tempURL
         } catch {
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .backup,
+                source: "SettingsView.exportLocalBackup",
+                message: "Lỗi xuất file sao lưu JSON",
+                detail: error.localizedDescription
+            )
             store.showToast("Lỗi xuất backup")
         }
     }
 }
 
-// MARK: - Sub-screen: Quản lý nhiều Gemini API Key (Tên + Key + Loại Model riêng)
+// MARK: - Sub-screen: Quản lý nhiều AI API Key (Hỗ trợ cả Google Gemini & OpenAI ChatGPT)
 
 private struct GeminiKeysSettingsView: View {
     @Binding var draftSettings: AppSettings
@@ -662,9 +712,19 @@ private struct GeminiKeysSettingsView: View {
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
                                         HStack(spacing: 6) {
+                                            Text(entry.providerLabel)
+                                                .font(.caption2.weight(.heavy))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(entry.isOpenAI ? Color.green.opacity(0.18) : Color.blue.opacity(0.16))
+                                                .foregroundColor(entry.isOpenAI ? .green : .blue)
+                                                .clipShape(Capsule())
                                             Text(entry.displayName)
                                                 .font(.subheadline.weight(.bold))
                                                 .foregroundColor(entry.isEnabled ? .primary : .secondary)
+                                                .lineLimit(1)
+                                        }
+                                        HStack(spacing: 6) {
                                             Text(entry.effectiveModel)
                                                 .font(.caption2.weight(.semibold))
                                                 .padding(.horizontal, 7)
@@ -672,10 +732,10 @@ private struct GeminiKeysSettingsView: View {
                                                 .background(Color.accentColor.opacity(0.14))
                                                 .foregroundColor(.accentColor)
                                                 .clipShape(Capsule())
+                                            Text(entry.maskedKeyPreview)
+                                                .font(.caption.monospaced())
+                                                .foregroundColor(.secondary)
                                         }
-                                        Text(entry.maskedKeyPreview)
-                                            .font(.caption.monospaced())
-                                            .foregroundColor(.secondary)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .contentShape(Rectangle())
@@ -691,7 +751,7 @@ private struct GeminiKeysSettingsView: View {
                                 Text(res.message)
                                     .font(.caption2)
                                     .foregroundColor(res.ok ? .green : .red)
-                                    .lineLimit(2)
+                                    .lineLimit(3)
                             }
                         }
                         .padding(.vertical, 4)
@@ -713,11 +773,29 @@ private struct GeminiKeysSettingsView: View {
                         isEnabled: true
                     )
                 } label: {
-                    Label("Thêm API Key", systemImage: "plus.circle.fill")
+                    Label("Thêm Gemini Key (AIza...)", systemImage: "plus.circle.fill")
                         .fontWeight(.semibold)
                 }
+
+                Button {
+                    isCreatingNew = true
+                    let chatGPTCount = draftSettings.geminiKeyEntries.filter { $0.isOpenAI }.count + 1
+                    editingEntry = GeminiAPIKeyEntry(
+                        name: chatGPTCount == 1 ? "ChatGPT" : "ChatGPT \(chatGPTCount)",
+                        apiKey: "",
+                        model: GeminiModelOption.gpt4oMini.rawValue,
+                        customModel: "",
+                        isEnabled: true
+                    )
+                } label: {
+                    Label("Thêm ChatGPT Key (sk-...)", systemImage: "sparkles")
+                        .fontWeight(.semibold)
+                        .foregroundColor(.green)
+                }
             } header: {
-                Text("Key (\(draftSettings.activeGeminiKeyEntries.count)/\(draftSettings.geminiKeyEntries.count))")
+                Text("Key đang bật (\(draftSettings.activeGeminiKeyEntries.count)/\(draftSettings.geminiKeyEntries.count))")
+            } footer: {
+                Text("Hệ thống tự xoay vòng đều qua TẤT CẢ Key Gemini và ChatGPT đang bật. Nếu 1 Key dính bất kỳ lỗi nào (hết lượt 429, mạng chập chờn, timeout, lỗi server...) sẽ lập tức chuyển sang Key khác cứu đơn.")
             }
 
             if !draftSettings.activeGeminiKeyEntries.isEmpty {
@@ -736,7 +814,7 @@ private struct GeminiKeysSettingsView: View {
                 }
             }
         }
-        .navigationTitle("Gemini API Key")
+        .navigationTitle("AI API Key")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -744,7 +822,7 @@ private struct GeminiKeysSettingsView: View {
                     isCreatingNew = true
                     let nextNum = draftSettings.geminiKeyEntries.count + 1
                     editingEntry = GeminiAPIKeyEntry(
-                        name: "Gmail \(nextNum)",
+                        name: "AI Key \(nextNum)",
                         apiKey: "",
                         model: GeminiModelOption.flashLite35.rawValue,
                         customModel: "",
@@ -801,7 +879,7 @@ private struct GeminiKeysSettingsView: View {
     }
 }
 
-// MARK: - Modal Thêm / Sửa 1 Gemini API Key
+// MARK: - Modal Thêm / Sửa 1 AI API Key (Gemini hoặc ChatGPT)
 
 private struct GeminiKeyEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -818,16 +896,16 @@ private struct GeminiKeyEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("API Key") {
-                    TextField("Tên (VD: Gmail 1)", text: $entry.name)
+                Section("API Key (Gemini hoặc ChatGPT)") {
+                    TextField("Tên (VD: Gmail 1 hoặc ChatGPT)", text: $entry.name)
 
                     HStack {
                         if showKeyText {
-                            TextField("AIza...", text: $entry.apiKey)
+                            TextField("AIza... hoặc sk-...", text: $entry.apiKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         } else {
-                            SecureField("AIza...", text: $entry.apiKey)
+                            SecureField("AIza... hoặc sk-...", text: $entry.apiKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
@@ -848,11 +926,37 @@ private struct GeminiKeyEditorSheet: View {
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                     }
+                    .onChange(of: entry.apiKey) { newVal in
+                        let cleaned = newVal.components(separatedBy: .whitespacesAndNewlines).joined()
+                        let lower = cleaned.lowercased()
+                        if lower.hasPrefix("sk-") {
+                            if entry.model.lowercased().contains("gemini") {
+                                entry.model = GeminiModelOption.gpt4oMini.rawValue
+                            }
+                            if entry.name.hasPrefix("Gmail") || entry.name.hasPrefix("AI Key") || entry.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                entry.name = "ChatGPT"
+                            }
+                        } else if cleaned.hasPrefix("AIza") {
+                            if entry.model.lowercased().hasPrefix("gpt-") || entry.model.lowercased().hasPrefix("o4-") || entry.model.lowercased().hasPrefix("o3-") {
+                                entry.model = GeminiModelOption.flashLite35.rawValue
+                            }
+                        }
+                    }
 
-                    if !entry.cleanedKey.isEmpty && !entry.cleanedKey.hasPrefix("AIza") {
-                        Text("Key chuẩn bắt đầu bằng 'AIza...'")
-                            .font(.caption)
-                            .foregroundColor(.orange)
+                    if !entry.cleanedKey.isEmpty {
+                        if entry.isOpenAI {
+                            Label("Đã nhận diện OpenAI ChatGPT Key (tự động chạy GPT Vision)", systemImage: "checkmark.seal.fill")
+                                .font(.caption)
+                                .foregroundColor(.green)
+                        } else if entry.cleanedKey.hasPrefix("AIza") {
+                            Label("Đã nhận diện Google Gemini Key", systemImage: "checkmark.seal.fill")
+                                .font(.caption)
+                                .foregroundColor(.blue)
+                        } else {
+                            Text("Key Gemini bắt đầu bằng 'AIza...', Key ChatGPT bắt đầu bằng 'sk-...'")
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        }
                     }
 
                     Toggle("Bật Key", isOn: $entry.isEnabled)
@@ -866,7 +970,7 @@ private struct GeminiKeyEditorSheet: View {
                     }
 
                     if entry.model == GeminiModelOption.custom.rawValue {
-                        TextField("VD: gemini-3.5-flash-lite", text: $entry.customModel)
+                        TextField(entry.isOpenAI ? "VD: gpt-4o-mini" : "VD: gemini-3.5-flash-lite", text: $entry.customModel)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
@@ -901,7 +1005,7 @@ private struct GeminiKeyEditorSheet: View {
                     }
                 }
             }
-            .navigationTitle(isNew ? "Thêm Key" : "Sửa Key")
+            .navigationTitle(isNew ? "Thêm AI Key" : "Sửa AI Key")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1337,3 +1441,319 @@ private struct SupabaseSQLSheet: View {
         }
     }
 }
+
+// MARK: - Sub-screen: Nhật ký lỗi toàn hệ thống (App-wide Diagnostic Logs & Export)
+
+private struct DiagnosticLogsView: View {
+    @EnvironmentObject private var store: AppStore
+    let settings: AppSettings
+
+    @State private var entries: [AppLogEntry] = AppErrorLogger.shared.allEntries()
+    @State private var selectedLevelFilter: String = "ALL" // ALL | ERROR | WARN
+    @State private var selectedCategory: AppLogCategory? = nil
+    @State private var expandedIds: Set<String> = []
+    @State private var shareFileURL: URL? = nil
+    @State private var showClearConfirm: Bool = false
+
+    private static let timeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "vi_VN")
+        df.dateFormat = "HH:mm:ss dd/MM"
+        return df
+    }()
+
+    private var filteredEntries: [AppLogEntry] {
+        entries.filter { e in
+            if selectedLevelFilter == "ERROR" && e.level != .error { return false }
+            if selectedLevelFilter == "WARN" && e.level != .warn { return false }
+            if let cat = selectedCategory, e.category != cat { return false }
+            return true
+        }
+    }
+
+    private var errorCount: Int { entries.filter { $0.level == .error }.count }
+    private var warnCount: Int { entries.filter { $0.level == .warn }.count }
+
+    var body: some View {
+        List {
+            // Khối tổng quan + Xuất log nhanh
+            Section {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(entries.count)")
+                            .font(.title2.weight(.heavy).monospacedDigit())
+                        Text("Tổng log")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(errorCount)")
+                            .font(.title2.weight(.heavy).monospacedDigit())
+                            .foregroundColor(errorCount > 0 ? .red : .green)
+                        Text("Lỗi (Error)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(warnCount)")
+                            .font(.title2.weight(.heavy).monospacedDigit())
+                            .foregroundColor(warnCount > 0 ? .orange : .secondary)
+                        Text("Cảnh báo")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 4)
+
+                HStack(spacing: 10) {
+                    Button {
+                        let report = AppErrorLogger.shared.buildDiagnosticTextReport(
+                            settings: settings,
+                            ordersCount: store.orders.count,
+                            customersCount: store.customers.count
+                        )
+                        UIPasteboard.general.string = report
+                        BHXHaptic.success()
+                        store.showToast("Đã copy toàn bộ Log (đã che API Key)!")
+                    } label: {
+                        Label("Copy Log", systemImage: "doc.on.doc.fill")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
+
+                    Button {
+                        if let url = AppErrorLogger.shared.exportDiagnosticTextFile(
+                            settings: settings,
+                            ordersCount: store.orders.count,
+                            customersCount: store.customers.count
+                        ) {
+                            shareFileURL = url
+                        } else {
+                            store.showToast("Không tạo được file Log")
+                        }
+                    } label: {
+                        Label("Xuất file .txt", systemImage: "square.and.arrow.up.fill")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                }
+                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+            } header: {
+                Text("Xuất báo cáo chẩn đoán")
+            } footer: {
+                Text("Tự động ghi mọi lỗi toàn hệ thống (AI Gemini/ChatGPT, Mạng 4G/5G, Cloud Supabase, Camera, Vision OCR, SQLite, Ổ đĩa, GPS/Danh bạ, Crash). Mọi API Key & Token đều được TỰ ĐỘNG CHE AN TOÀN trước khi lưu và xuất.")
+            }
+
+            // Bộ lọc
+            Section("Lọc nhật ký") {
+                Picker("Mức độ", selection: $selectedLevelFilter) {
+                    Text("Tất cả (\(entries.count))").tag("ALL")
+                    Text("Chỉ Lỗi (\(errorCount))").tag("ERROR")
+                    Text("Cảnh báo (\(warnCount))").tag("WARN")
+                }
+                .pickerStyle(.segmented)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        filterChip(title: "Tất cả mục", active: selectedCategory == nil) {
+                            selectedCategory = nil
+                        }
+                        ForEach(AppLogCategory.allCases) { cat in
+                            let cnt = entries.filter { $0.category == cat }.count
+                            if cnt > 0 || selectedCategory == cat {
+                                filterChip(title: "\(cat.rawValue) (\(cnt))", active: selectedCategory == cat) {
+                                    selectedCategory = (selectedCategory == cat) ? nil : cat
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            // Danh sách log
+            Section("Chi tiết (\(filteredEntries.count) dòng)") {
+                if filteredEntries.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.title)
+                            .foregroundColor(.green)
+                        Text("Không có lỗi nào trong mục đang lọc")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 20)
+                } else {
+                    ForEach(filteredEntries) { entry in
+                        let isExpanded = expandedIds.contains(entry.id)
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                if isExpanded {
+                                    expandedIds.remove(entry.id)
+                                } else {
+                                    expandedIds.insert(entry.id)
+                                }
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Text(entry.level.badgeLabel)
+                                        .font(.caption2.weight(.heavy))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(levelColor(entry.level).opacity(0.18))
+                                        .foregroundColor(levelColor(entry.level))
+                                        .clipShape(Capsule())
+
+                                    Text(entry.category.rawValue)
+                                        .font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.secondary.opacity(0.16))
+                                        .foregroundColor(.primary)
+                                        .clipShape(Capsule())
+
+                                    if let code = entry.httpStatus {
+                                        Text("HTTP \(code)")
+                                            .font(.caption2.weight(.bold).monospacedDigit())
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Color.red.opacity(0.14))
+                                            .foregroundColor(.red)
+                                            .clipShape(Capsule())
+                                    }
+
+                                    Spacer()
+
+                                    Text(Self.timeFormatter.string(from: entry.timestamp))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundColor(.secondary)
+                                }
+
+                                Text(entry.message)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+
+                                HStack(spacing: 8) {
+                                    Text(entry.source)
+                                        .font(.caption2.monospaced())
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                    if let ms = entry.durationMs {
+                                        Text("• \(ms)ms")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+
+                                if isExpanded {
+                                    if !entry.metadata.isEmpty {
+                                        let metaSummary = entry.metadata.keys.sorted()
+                                            .map { "\($0): \(entry.metadata[$0] ?? "")" }
+                                            .joined(separator: "  •  ")
+                                        Text(metaSummary)
+                                            .font(.caption2.monospaced())
+                                            .foregroundColor(.secondary)
+                                            .padding(8)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(Color(.tertiarySystemBackground))
+                                            .cornerRadius(8)
+                                    }
+
+                                    if let detail = entry.detail, !detail.isEmpty {
+                                        Text(detail)
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundColor(.primary)
+                                            .textSelection(.enabled)
+                                            .padding(8)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(Color(.secondarySystemBackground))
+                                            .cornerRadius(8)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if !entries.isEmpty {
+                Section {
+                    Button(role: .destructive) {
+                        showClearConfirm = true
+                    } label: {
+                        Label("Xóa sạch toàn bộ Log", systemImage: "trash")
+                    }
+                }
+            }
+        }
+        .navigationTitle("Nhật ký lỗi hệ thống")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            entries = AppErrorLogger.shared.allEntries()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppErrorLogger.didUpdateNotification)) { _ in
+            entries = AppErrorLogger.shared.allEntries()
+        }
+        .sheet(isPresented: Binding(
+            get: { shareFileURL != nil },
+            set: { if !$0 { shareFileURL = nil } }
+        )) {
+            if let url = shareFileURL {
+                ShareSheet(items: [url])
+            }
+        }
+        .confirmationDialog(
+            "Xóa toàn bộ nhật ký lỗi?",
+            isPresented: $showClearConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Xóa sạch", role: .destructive) {
+                AppErrorLogger.shared.clearAll()
+                entries = []
+                store.showToast("Đã xóa sạch nhật ký lỗi")
+            }
+            Button("Hủy", role: .cancel) {}
+        }
+    }
+
+    private func levelColor(_ level: AppLogLevel) -> Color {
+        switch level {
+        case .error: return .red
+        case .warn: return .orange
+        case .info: return .blue
+        }
+    }
+
+    private func filterChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.bold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(active ? Color.accentColor : Color(.tertiarySystemFill))
+                .foregroundColor(active ? .white : .primary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+

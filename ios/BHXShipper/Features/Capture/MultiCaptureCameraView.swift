@@ -857,6 +857,13 @@ final class MultiCameraController: NSObject, ObservableObject, AVCapturePhotoCap
         liveOVLock.unlock()
 
         guard error == nil, let data = photo.fileDataRepresentation() else {
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .camera,
+                source: "MultiCaptureCameraView.didFinishProcessingPhoto",
+                message: "Chụp ảnh hóa đơn từ Camera bị lỗi",
+                detail: error?.localizedDescription ?? "fileDataRepresentation() == nil"
+            )
             DispatchQueue.main.async {
                 self.isCapturing = false
             }

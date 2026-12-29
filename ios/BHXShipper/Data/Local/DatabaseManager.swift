@@ -43,6 +43,13 @@ final class DatabaseManager {
         let path = databaseURL().path
         if sqlite3_open_v2(path, &db, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) != SQLITE_OK {
             print("[DB] Failed to open database at \(path)")
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .database,
+                source: "DatabaseManager.openDatabase",
+                message: "Không mở được CSDL SQLite cục bộ",
+                detail: path
+            )
         }
         exec("PRAGMA journal_mode = WAL;")
         exec("PRAGMA synchronous = NORMAL;")
@@ -67,7 +74,15 @@ final class DatabaseManager {
         var errMsg: UnsafeMutablePointer<Int8>?
         if sqlite3_exec(db, sql, nil, nil, &errMsg) != SQLITE_OK {
             if let errMsg = errMsg {
-                print("[DB] SQL Error: \(String(cString: errMsg))")
+                let errText = String(cString: errMsg)
+                print("[DB] SQL Error: \(errText)")
+                AppErrorLogger.shared.log(
+                    level: .error,
+                    category: .database,
+                    source: "DatabaseManager.exec",
+                    message: "Lỗi SQLite: \(errText)",
+                    detail: String(sql.prefix(300))
+                )
                 sqlite3_free(errMsg)
             }
         }
