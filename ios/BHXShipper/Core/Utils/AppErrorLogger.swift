@@ -228,6 +228,7 @@ final class AppErrorLogger {
         var text = input
         let patterns: [(String, String)] = [
             (#"sk-[A-Za-z0-9_\-]{12,}"#, "sk-***REDACTED***"),
+            (#"gsk_[A-Za-z0-9_\-]{12,}"#, "gsk_***REDACTED***"),
             (#"AIza[0-9A-Za-z_\-]{12,}"#, "AIza***REDACTED***"),
             (#"sbp_[0-9A-Za-z_\-]{10,}"#, "sbp_***REDACTED***"),
             (#"cfut_[0-9A-Za-z_\-]{10,}"#, "cfut_***REDACTED***"),

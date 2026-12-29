@@ -12,10 +12,15 @@ export const GEMINI_MODEL_OPTIONS = [
   { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
   { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (5 RPM / 20 ngày)' },
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (5 RPM / 20 ngày)' },
-  { id: 'gpt-4o-mini', label: 'ChatGPT 4o-mini (OpenAI - Nhanh & Rẻ)' },
-  { id: 'gpt-4.1-mini', label: 'ChatGPT 4.1-mini (OpenAI - Chữ số nét)' },
-  { id: 'gpt-4o', label: 'ChatGPT 4o (OpenAI - Chính xác cao)' },
-  { id: 'gpt-4.1', label: 'ChatGPT 4.1 (OpenAI - Chính xác cao)' },
+  { id: 'openrouter/free', label: 'OpenRouter Free Auto (Tự chọn Vision miễn phí)' },
+  { id: 'google/gemma-4-31b-it:free', label: 'OpenRouter Gemma 4 31B (Vision miễn phí)' },
+  { id: 'google/gemma-4-26b-a4b-it:free', label: 'OpenRouter Gemma 4 26B (Vision miễn phí)' },
+  { id: 'nvidia/nemotron-3.5-super-vl:free', label: 'OpenRouter Nemotron 3.5 VL (Vision miễn phí)' },
+  { id: 'qwen/qwen3.8-27b', label: 'Groq Qwen 3.8 27B (Vision miễn phí - Siêu nhanh)' },
+  { id: 'gpt-4o-mini', label: 'ChatGPT 4o-mini (OpenAI - Trả phí)' },
+  { id: 'gpt-4.1-mini', label: 'ChatGPT 4.1-mini (OpenAI - Trả phí)' },
+  { id: 'gpt-4o', label: 'ChatGPT 4o (OpenAI - Trả phí)' },
+  { id: 'gpt-4.1', label: 'ChatGPT 4.1 (OpenAI - Trả phí)' },
 ]
 
 export const DEFAULT_CUSTOMER_TAGS = [

@@ -32,7 +32,7 @@ import {
 import { useShipperStore } from '../store/useShipperStore'
 import type { GeminiAPIKeyEntry, VisualVibe, ZaloQuickTemplate, ZaloTemplateCategory } from '../domain'
 import { GEMINI_MODEL_OPTIONS, SAFE_DEPOSIT_CASHIER_ID, ZALO_FORMULA_TOKENS } from '../domain'
-import { isOpenAIEntry, resolveEffectiveModel, testGeminiKey } from '../services/geminiService'
+import { detectAIProvider, providerDisplayLabel, resolveEffectiveModel, testGeminiKey } from '../services/geminiService'
 import {
   buildWebDiagnosticReport,
   clearErrorLogs,
@@ -196,15 +196,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
   const handleKeyInputChange = (val: string) => {
     setKKey(val)
     const cleaned = val.replace(/[\s"'`]+/g, '')
-    if (cleaned.toLowerCase().startsWith('sk-')) {
-      if (kModel.toLowerCase().includes('gemini')) {
+    const lower = cleaned.toLowerCase()
+    if (lower.startsWith('sk-or-')) {
+      if (!kModel.includes('/') && !kModel.endsWith(':free')) {
+        setKModel('openrouter/free')
+      }
+      if (!kName.trim()) setKName('OpenRouter Free')
+    } else if (lower.startsWith('gsk_')) {
+      if (!kModel.toLowerCase().startsWith('qwen/')) {
+        setKModel('qwen/qwen3.8-27b')
+      }
+      if (!kName.trim()) setKName('Groq Free')
+    } else if (lower.startsWith('sk-')) {
+      if (kModel.toLowerCase().includes('gemini') || kModel.includes('/')) {
         setKModel('gpt-4o-mini')
       }
-      if (!kName.trim()) {
-        setKName('ChatGPT')
-      }
+      if (!kName.trim()) setKName('ChatGPT')
     } else if (cleaned.startsWith('AIza')) {
-      if (/^(gpt-|o4-|o3-)/i.test(kModel)) {
+      if (kModel.includes('/') || /^(gpt-|o4-|o3-)/i.test(kModel)) {
         setKModel('gemini-3.5-flash-lite')
       }
     }
@@ -213,14 +222,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
   const handleAddGeminiKey = () => {
     const cleaned = kKey.replace(/[\s"'`]+/g, '')
     if (!cleaned) {
-      notify('Vui lòng dán API Key (Gemini AIza... hoặc ChatGPT sk-...).', 'warning')
+      notify('Vui lòng dán API Key (Gemini AIza..., OpenRouter sk-or-..., Groq gsk_..., hoặc ChatGPT sk-...).', 'warning')
       return
     }
-    const isOAI = isOpenAIEntry(cleaned, kModel)
+    const provider = detectAIProvider(cleaned, kModel)
     const effectiveModel = resolveEffectiveModel({ apiKey: cleaned, model: kModel })
+    const defaultName =
+      provider === 'openrouter'
+        ? 'OpenRouter Free'
+        : provider === 'groq'
+          ? 'Groq Free'
+          : provider === 'openai'
+            ? 'ChatGPT'
+            : `Key #${settings.geminiKeyEntries.length + 1}`
     const entry: GeminiAPIKeyEntry = {
       id: createUUID(),
-      name: kName.trim() || (isOAI ? 'ChatGPT' : `Key #${settings.geminiKeyEntries.length + 1}`),
+      name: kName.trim() || defaultName,
       apiKey: cleaned,
       model: effectiveModel,
       isEnabled: true,
@@ -668,15 +685,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
         )}
       </div>
 
-      {/* 2. MULTI AI API KEYS (GEMINI & CHATGPT) */}
+      {/* 2. MULTI AI API KEYS (GEMINI / OPENROUTER / GROQ / CHATGPT) */}
       <div className="card col-stack" style={{ gap: 14 }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
           <div>
             <h3 className="card-title">
-              <KeyRound size={17} color="var(--brand)" /> 2. Multi AI API Key — Gemini &amp; ChatGPT (Quét AI hóa đơn)
+              <KeyRound size={17} color="var(--brand)" /> 2. Multi AI API Key — Gemini · OpenRouter · Groq · ChatGPT
             </h3>
             <div className="card-subtitle">
-              Hỗ trợ cả Google Gemini (<code>AIza...</code>) và OpenAI ChatGPT (<code>sk-...</code>). Xoay vòng đều 100%, nếu 1 Key gặp bất kỳ lỗi nào sẽ tự động chuyển sang Key khác cứu đơn!
+              Hỗ trợ cả <strong>Gemini miễn phí</strong> (<code>AIza...</code>), <strong>OpenRouter miễn phí</strong> (<code>sk-or-v1-...</code>), <strong>Groq miễn phí</strong> (<code>gsk_...</code>) và <strong>ChatGPT</strong> (<code>sk-...</code>). Xoay vòng đều 100%, lỗi 1 Key tự nhảy cứu đơn!
             </div>
           </div>
         </div>
@@ -685,17 +702,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
           className="col-stack"
           style={{ padding: 12, borderRadius: 12, background: 'var(--bg)', border: '1px solid var(--border)', gap: 10 }}
         >
-          <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr 240px auto', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr 260px auto', gap: 8 }}>
             <input
               className="input"
-              placeholder="Tên (VD: Gmail 1, ChatGPT)"
+              placeholder="Tên (Gmail 1, OpenRouter...)"
               value={kName}
               onChange={(e) => setKName(e.target.value)}
             />
             <input
               type="password"
               className="input mono"
-              placeholder="Dán API Key (Gemini AIza... hoặc ChatGPT sk-...)"
+              placeholder="Dán Key (AIza... / sk-or-v1-... / gsk_... / sk-...)"
               value={kKey}
               onChange={(e) => handleKeyInputChange(e.target.value)}
             />
@@ -714,12 +731,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
 
         {settings.geminiKeyEntries.length === 0 ? (
           <div className="field-hint">
-            Chưa có AI API Key nào. Bạn có thể thêm Key Gemini miễn phí (<code>AIza...</code>) hoặc Key ChatGPT OpenAI (<code>sk-...</code>).
+            Chưa có AI API Key nào. Bạn có thể thêm Key miễn phí từ Gemini (<code>AIza...</code>), OpenRouter (<code>sk-or-v1-...</code>) hoặc Groq (<code>gsk_...</code>).
           </div>
         ) : (
           <div className="col-stack" style={{ gap: 8 }}>
             {settings.geminiKeyEntries.map((entry) => {
-              const isOAI = isOpenAIEntry(entry.apiKey, entry.model)
+              const provider = detectAIProvider(entry.apiKey, entry.model)
+              const badgeCls =
+                provider === 'openrouter'
+                  ? 'purple'
+                  : provider === 'groq'
+                    ? 'amber'
+                    : provider === 'openai'
+                      ? 'emerald'
+                      : 'blue'
               return (
                 <div
                   key={entry.id}
@@ -739,8 +764,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
                       onChange={() => toggleGeminiKey(entry.id)}
                     />
                     <div>
-                      <span className={`badge ${isOAI ? 'emerald' : 'blue'}`} style={{ marginRight: 6 }}>
-                        {isOAI ? 'ChatGPT' : 'Gemini'}
+                      <span className={`badge ${badgeCls}`} style={{ marginRight: 6 }}>
+                        {providerDisplayLabel(provider)}
                       </span>
                       <strong>{entry.name}</strong>{' '}
                       <span className="badge neutral mono">{resolveEffectiveModel(entry)}</span>

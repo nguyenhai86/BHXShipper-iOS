@@ -1,5 +1,25 @@
 import Foundation
 
+enum AIKeyProvider: String, Codable, Equatable {
+    case gemini = "gemini"
+    case openRouter = "openrouter"
+    case groq = "groq"
+    case openAI = "openai"
+
+    var label: String {
+        switch self {
+        case .gemini: return "Gemini"
+        case .openRouter: return "OpenRouter"
+        case .groq: return "Groq"
+        case .openAI: return "ChatGPT"
+        }
+    }
+
+    var isOpenAICompatible: Bool {
+        self != .gemini
+    }
+}
+
 enum GeminiModelOption: String, CaseIterable, Identifiable {
     case flashLite35 = "gemini-3.5-flash-lite"
     case flash38 = "gemini-3.8-flash"
@@ -7,6 +27,11 @@ enum GeminiModelOption: String, CaseIterable, Identifiable {
     case flash25 = "gemini-2.5-flash"
     case flashLite25 = "gemini-2.5-flash-lite"
     case gemini4Carbon = "gemini-4-carbon"
+    case openRouterFreeAuto = "openrouter/free"
+    case openRouterGemma4_31B = "google/gemma-4-31b-it:free"
+    case openRouterGemma4_26B = "google/gemma-4-26b-a4b-it:free"
+    case openRouterNemotronVL = "nvidia/nemotron-3.5-super-vl:free"
+    case groqQwen38 = "qwen/qwen3.8-27b"
     case gpt4oMini = "gpt-4o-mini"
     case gpt41Mini = "gpt-4.1-mini"
     case gpt4o = "gpt-4o"
@@ -28,10 +53,15 @@ enum GeminiModelOption: String, CaseIterable, Identifiable {
         case .flash25: return "Gemini 2.5 Flash"
         case .flashLite25: return "Gemini 2.5 Flash-Lite (Key cũ)"
         case .gemini4Carbon: return "Gemini 4 Carbon (Trả phí)"
-        case .gpt4oMini: return "ChatGPT 4o-mini (OpenAI - Nhanh & Rẻ)"
-        case .gpt41Mini: return "ChatGPT 4.1-mini (OpenAI - Chữ số nét)"
-        case .gpt4o: return "ChatGPT 4o (OpenAI - Chính xác cao)"
-        case .gpt41: return "ChatGPT 4.1 (OpenAI - Chính xác cao)"
+        case .openRouterFreeAuto: return "OpenRouter Free Auto (Tự chọn Vision miễn phí)"
+        case .openRouterGemma4_31B: return "OpenRouter Gemma 4 31B (Vision miễn phí)"
+        case .openRouterGemma4_26B: return "OpenRouter Gemma 4 26B (Vision miễn phí)"
+        case .openRouterNemotronVL: return "OpenRouter Nemotron 3.5 VL (Vision miễn phí)"
+        case .groqQwen38: return "Groq Qwen 3.8 27B (Vision miễn phí - Siêu nhanh)"
+        case .gpt4oMini: return "ChatGPT 4o-mini (OpenAI - Trả phí)"
+        case .gpt41Mini: return "ChatGPT 4.1-mini (OpenAI - Trả phí)"
+        case .gpt4o: return "ChatGPT 4o (OpenAI - Trả phí)"
+        case .gpt41: return "ChatGPT 4.1 (OpenAI - Trả phí)"
         case .custom: return "Tự nhập tên model..."
         }
     }
@@ -44,6 +74,11 @@ enum GeminiModelOption: String, CaseIterable, Identifiable {
         case .flash25: return "2.5 Flash"
         case .flashLite25: return "2.5 Flash-Lite"
         case .gemini4Carbon: return "4 Carbon"
+        case .openRouterFreeAuto: return "OR Free Auto"
+        case .openRouterGemma4_31B: return "OR Gemma4 31B"
+        case .openRouterGemma4_26B: return "OR Gemma4 26B"
+        case .openRouterNemotronVL: return "OR Nemotron VL"
+        case .groqQwen38: return "Groq Qwen3.8"
         case .gpt4oMini: return "GPT-4o mini"
         case .gpt41Mini: return "GPT-4.1 mini"
         case .gpt4o: return "GPT-4o"
@@ -53,7 +88,7 @@ enum GeminiModelOption: String, CaseIterable, Identifiable {
     }
 }
 
-/// Cấu hình riêng cho TỪNG AI API Key (Hỗ trợ cả Google Gemini `AIza...` và OpenAI ChatGPT `sk-...`)
+/// Cấu hình riêng cho TỪNG AI API Key (Hỗ trợ Gemini `AIza...`, OpenRouter `sk-or-v1-...`, Groq `gsk_...`, ChatGPT `sk-...`)
 struct GeminiAPIKeyEntry: Identifiable, Codable, Equatable {
     var id: String = UUID().uuidString
     var name: String = ""
@@ -66,16 +101,34 @@ struct GeminiAPIKeyEntry: Identifiable, Codable, Equatable {
         apiKey.components(separatedBy: .whitespacesAndNewlines).joined()
     }
 
-    /// Tự nhận diện API Key ChatGPT/OpenAI (bắt đầu bằng `sk-` hoặc model `gpt-...` / `o4-...`)
-    var isOpenAI: Bool {
+    /// Tự nhận diện hãng AI theo tiền tố API Key (QUAN TRỌNG: kiểm tra `sk-or-` trước `sk-`!)
+    var provider: AIKeyProvider {
         let keyLower = cleanedKey.lowercased()
-        if keyLower.hasPrefix("sk-") { return true }
+        if keyLower.hasPrefix("sk-or-") { return .openRouter }
+        if keyLower.hasPrefix("gsk_") { return .groq }
+        if keyLower.hasPrefix("sk-") { return .openAI }
+        if keyLower.hasPrefix("aiza") { return .gemini }
+
         let modLower = rawSelectedModel.lowercased()
-        return modLower.hasPrefix("gpt-") || modLower.hasPrefix("o4-") || modLower.hasPrefix("o3-") || modLower.hasPrefix("chatgpt-")
+        if modLower == "openrouter/free" || modLower.hasSuffix(":free") || modLower.contains("/") && !modLower.hasPrefix("qwen/") {
+            return .openRouter
+        }
+        if modLower.hasPrefix("qwen/") || modLower.hasPrefix("llama-") {
+            return .groq
+        }
+        if modLower.hasPrefix("gpt-") || modLower.hasPrefix("o4-") || modLower.hasPrefix("o3-") || modLower.hasPrefix("chatgpt-") {
+            return .openAI
+        }
+        return .gemini
     }
 
+    var isOpenAI: Bool { provider == .openAI }
+    var isOpenRouter: Bool { provider == .openRouter }
+    var isGroq: Bool { provider == .groq }
+    var isOpenAICompatible: Bool { provider.isOpenAICompatible }
+
     var providerLabel: String {
-        isOpenAI ? "ChatGPT" : "Gemini"
+        provider.label
     }
 
     private var rawSelectedModel: String {
@@ -87,14 +140,29 @@ struct GeminiAPIKeyEntry: Identifiable, Codable, Equatable {
 
     var effectiveModel: String {
         let chosen = rawSelectedModel
-        if isOpenAI {
-            let lower = chosen.lowercased()
-            if lower.isEmpty || lower.contains("gemini") {
+        let lower = chosen.lowercased()
+        switch provider {
+        case .openRouter:
+            if lower.isEmpty || (!lower.contains("/") && !lower.hasSuffix(":free")) {
+                return GeminiModelOption.openRouterFreeAuto.rawValue
+            }
+            return chosen
+        case .groq:
+            if lower.isEmpty || lower.contains("gemini") || lower.hasPrefix("gpt-") || lower.hasSuffix(":free") || lower == "openrouter/free" {
+                return GeminiModelOption.groqQwen38.rawValue
+            }
+            return chosen
+        case .openAI:
+            if lower.isEmpty || lower.contains("gemini") || lower.contains("/") {
                 return GeminiModelOption.gpt4oMini.rawValue
             }
             return chosen
+        case .gemini:
+            if lower.isEmpty || lower.contains("/") || lower.hasPrefix("gpt-") || lower.hasPrefix("o4-") || lower.hasPrefix("o3-") {
+                return GeminiModelOption.flashLite35.rawValue
+            }
+            return chosen
         }
-        return chosen.isEmpty ? GeminiModelOption.flashLite35.rawValue : chosen
     }
 
     var displayName: String {
@@ -338,7 +406,7 @@ struct AppSettings: Codable, Equatable {
         for m in highQuotaFirst where !list.contains(m) {
             list.append(m)
         }
-        for entry in activeGeminiKeyEntries where !entry.isOpenAI {
+        for entry in activeGeminiKeyEntries where entry.provider == .gemini {
             let m = entry.effectiveModel
             if !list.contains(m) { list.append(m) }
         }
@@ -354,10 +422,44 @@ struct AppSettings: Codable, Equatable {
         return list
     }
 
+    /// Chuỗi model OpenRouter Vision miễn phí dự phòng cho các key `sk-or-v1-...`
+    var openRouterFallbackModelChain: [String] {
+        var list: [String] = []
+        for entry in activeGeminiKeyEntries where entry.provider == .openRouter {
+            let m = entry.effectiveModel
+            if !list.contains(m) { list.append(m) }
+        }
+        let backups = [
+            "openrouter/free",
+            "google/gemma-4-31b-it:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "nvidia/nemotron-3.5-super-vl:free",
+            "particle-ai/particle-1:free"
+        ]
+        for m in backups where !list.contains(m) {
+            list.append(m)
+        }
+        return list
+    }
+
+    /// Chuỗi model Groq Vision miễn phí dự phòng cho các key `gsk_...`
+    var groqFallbackModelChain: [String] {
+        var list: [String] = []
+        for entry in activeGeminiKeyEntries where entry.provider == .groq {
+            let m = entry.effectiveModel
+            if !list.contains(m) { list.append(m) }
+        }
+        let backups = ["qwen/qwen3.8-27b"]
+        for m in backups where !list.contains(m) {
+            list.append(m)
+        }
+        return list
+    }
+
     /// Chuỗi model OpenAI/ChatGPT dự phòng cho các key `sk-...`
     var openAIFallbackModelChain: [String] {
         var list: [String] = []
-        for entry in activeGeminiKeyEntries where entry.isOpenAI {
+        for entry in activeGeminiKeyEntries where entry.provider == .openAI {
             let m = entry.effectiveModel
             if !list.contains(m) { list.append(m) }
         }
@@ -366,6 +468,15 @@ struct AppSettings: Codable, Equatable {
             list.append(m)
         }
         return list
+    }
+
+    func fallbackModels(for provider: AIKeyProvider) -> [String] {
+        switch provider {
+        case .gemini: return fallbackModelChain
+        case .openRouter: return openRouterFallbackModelChain
+        case .groq: return groqFallbackModelChain
+        case .openAI: return openAIFallbackModelChain
+        }
     }
 
     var isGeminiConfigured: Bool {

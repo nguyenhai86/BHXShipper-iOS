@@ -1,6 +1,8 @@
 import type { GeminiAPIKeyEntry, GeminiExtractedItem, GeminiImageAnalysisResult } from '../domain'
 import { logAppError } from './errorLogger'
 
+export type AIProviderType = 'gemini' | 'openrouter' | 'groq' | 'openai'
+
 const GEMINI_FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-2.5-flash-lite',
@@ -9,6 +11,14 @@ const GEMINI_FALLBACK_MODELS = [
   'gemini-3.6-flash',
   'gemini-2.5-flash',
 ]
+const OPENROUTER_FALLBACK_MODELS = [
+  'openrouter/free',
+  'google/gemma-4-31b-it:free',
+  'google/gemma-4-26b-a4b-it:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'particle-ai/particle-1:free',
+]
+const GROQ_FALLBACK_MODELS = ['qwen/qwen3.8-27b']
 const OPENAI_FALLBACK_MODELS = ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o']
 
 let geminiProxyDisabled = false
@@ -16,20 +26,59 @@ let openAIProxyDisabled = false
 
 let roundRobinCursor = 0
 
-export function isOpenAIEntry(apiKey: string, model?: string): boolean {
+export function detectAIProvider(apiKey: string, model?: string): AIProviderType {
   const cleanKey = (apiKey || '').trim().toLowerCase()
-  if (cleanKey.startsWith('sk-')) return true
+  if (cleanKey.startsWith('sk-or-')) return 'openrouter'
+  if (cleanKey.startsWith('gsk_')) return 'groq'
+  if (cleanKey.startsWith('sk-')) return 'openai'
+  if (cleanKey.startsWith('aiza')) return 'gemini'
+
   const cleanModel = (model || '').trim().toLowerCase()
-  return /^(gpt-|o4-|o3-|chatgpt-)/.test(cleanModel)
+  if (cleanModel === 'openrouter/free' || cleanModel.endsWith(':free') || (cleanModel.includes('/') && !cleanModel.startsWith('qwen/'))) {
+    return 'openrouter'
+  }
+  if (cleanModel.startsWith('qwen/') || cleanModel.startsWith('llama-')) return 'groq'
+  if (/^(gpt-|o4-|o3-|chatgpt-)/.test(cleanModel)) return 'openai'
+  return 'gemini'
+}
+
+export function providerDisplayLabel(provider: AIProviderType): string {
+  switch (provider) {
+    case 'openrouter':
+      return 'OpenRouter'
+    case 'groq':
+      return 'Groq'
+    case 'openai':
+      return 'ChatGPT'
+    default:
+      return 'Gemini'
+  }
+}
+
+export function isOpenAIEntry(apiKey: string, model?: string): boolean {
+  return detectAIProvider(apiKey, model) === 'openai'
 }
 
 export function resolveEffectiveModel(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'model'>): string {
   const raw = (entry.model || '').trim()
-  if (isOpenAIEntry(entry.apiKey, raw)) {
-    if (!raw || raw.toLowerCase().includes('gemini')) return 'gpt-4o-mini'
-    return raw
+  const lower = raw.toLowerCase()
+  const provider = detectAIProvider(entry.apiKey, raw)
+  switch (provider) {
+    case 'openrouter':
+      if (!raw || (!lower.includes('/') && !lower.endsWith(':free'))) return 'openrouter/free'
+      return raw
+    case 'groq':
+      if (!raw || lower.includes('gemini') || lower.startsWith('gpt-') || lower.endsWith(':free') || lower === 'openrouter/free') {
+        return 'qwen/qwen3.8-27b'
+      }
+      return raw
+    case 'openai':
+      if (!raw || lower.includes('gemini') || lower.includes('/')) return 'gpt-4o-mini'
+      return raw
+    default:
+      if (!raw || lower.includes('/') || /^(gpt-|o4-|o3-)/.test(lower)) return 'gemini-3.5-flash-lite'
+      return raw
   }
-  return raw || 'gemini-3.5-flash-lite'
 }
 
 export interface MoneyCheckResult {
@@ -370,7 +419,14 @@ function markSlotCooldown(model: string, apiKey: string, status?: number): void 
   keyModelCooldownUntil.set(cooldownSlotKey(model, apiKey), Date.now() + durationMs)
 }
 
-async function fetchOpenAIChat(
+function openAICompatibleDirectUrl(provider: AIProviderType): string {
+  if (provider === 'openrouter') return 'https://openrouter.ai/api/v1/chat/completions'
+  if (provider === 'groq') return 'https://api.groq.com/openai/v1/chat/completions'
+  return 'https://api.openai.com/v1/chat/completions'
+}
+
+async function fetchOpenAICompatibleChat(
+  provider: AIProviderType,
   apiKey: string,
   payload: unknown,
   timeoutMs = 38_000
@@ -387,6 +443,7 @@ async function fetchOpenAIChat(
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${cleanKey}`,
+          'x-ai-provider': provider,
         },
         signal: proxyController.signal,
         body,
@@ -403,13 +460,18 @@ async function fetchOpenAIChat(
 
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), timeoutMs)
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${cleanKey}`,
+  }
+  if (provider === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://bhx-hai86-ship.pages.dev'
+    headers['X-Title'] = 'BHX Shipper'
+  }
   try {
-    return await fetch('https://api.openai.com/v1/chat/completions', {
+    return await fetch(openAICompatibleDirectUrl(provider), {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cleanKey}`,
-      },
+      headers,
       signal: controller.signal,
       body,
     })
@@ -418,12 +480,14 @@ async function fetchOpenAIChat(
   }
 }
 
-async function callOpenAIVisionOnce(
+async function callOpenAICompatibleVisionOnce(
+  provider: AIProviderType,
   apiKey: string,
   model: string,
   base64Jpeg: string,
   qrVerifiedOV?: string | null,
-  timeoutMs = 36_000
+  timeoutMs = 38_000,
+  allowResponseFormat = true
 ): Promise<GeminiImageAnalysisResult> {
   const qrNote =
     qrVerifiedOV && /^OV\d{15}$/.test(qrVerifiedOV)
@@ -431,9 +495,15 @@ async function callOpenAIVisionOnce(
       : ''
 
   const isReasoning = /^(o3-|o4-)/i.test(model)
+  const imgUrlObj: Record<string, unknown> = {
+    url: `data:image/jpeg;base64,${base64Jpeg}`,
+  }
+  if (provider === 'openai') {
+    imgUrlObj.detail = 'high'
+  }
+
   const payload: Record<string, unknown> = {
     model,
-    response_format: { type: 'json_object' },
     messages: [
       {
         role: 'user',
@@ -441,10 +511,7 @@ async function callOpenAIVisionOnce(
           { type: 'text', text: BHX_RECEIPT_PROMPT + qrNote },
           {
             type: 'image_url',
-            image_url: {
-              url: `data:image/jpeg;base64,${base64Jpeg}`,
-              detail: 'high',
-            },
+            image_url: imgUrlObj,
           },
         ],
       },
@@ -453,8 +520,11 @@ async function callOpenAIVisionOnce(
   if (!isReasoning) {
     payload.temperature = 0.05
   }
+  if (allowResponseFormat && provider !== 'openrouter') {
+    payload.response_format = { type: 'json_object' }
+  }
 
-  const res = await fetchOpenAIChat(apiKey, payload, timeoutMs)
+  const res = await fetchOpenAICompatibleChat(provider, apiKey, payload, timeoutMs)
   if (!res.ok) {
     let msg = `HTTP ${res.status}`
     try {
@@ -462,6 +532,13 @@ async function callOpenAIVisionOnce(
       msg = errJson?.error?.message || msg
     } catch {
       // ignore
+    }
+    if (
+      allowResponseFormat &&
+      res.status === 400 &&
+      (msg.toLowerCase().includes('response_format') || msg.toLowerCase().includes('json_object'))
+    ) {
+      return callOpenAICompatibleVisionOnce(provider, apiKey, model, base64Jpeg, qrVerifiedOV, timeoutMs, false)
     }
     const err = new Error(msg) as Error & { status?: number }
     err.status = res.status
@@ -478,7 +555,7 @@ async function callOpenAIVisionOnce(
         : ''
 
   if (!candidateText.trim()) {
-    throw new Error('ChatGPT trả về nội dung rỗng.')
+    throw new Error(`${providerDisplayLabel(provider)} trả về nội dung rỗng.`)
   }
 
   const parsed = JSON.parse(extractJsonText(candidateText)) as {
@@ -586,6 +663,13 @@ async function callGeminiVisionOnce(
   }
 }
 
+function fallbackModelsForProvider(provider: AIProviderType): string[] {
+  if (provider === 'openrouter') return OPENROUTER_FALLBACK_MODELS
+  if (provider === 'groq') return GROQ_FALLBACK_MODELS
+  if (provider === 'openai') return OPENAI_FALLBACK_MODELS
+  return GEMINI_FALLBACK_MODELS
+}
+
 export async function analyzeReceiptWithGemini(
   base64Jpeg: string,
   keyEntries: GeminiAPIKeyEntry[],
@@ -593,10 +677,10 @@ export async function analyzeReceiptWithGemini(
 ): Promise<{ result: GeminiImageAnalysisResult; usedKeyName: string; usedModel: string }> {
   const activeKeys = keyEntries.filter((k) => k.isEnabled && k.apiKey.trim().length > 0)
   if (activeKeys.length === 0) {
-    throw new Error('Chưa có AI API Key (Gemini hoặc ChatGPT) nào được bật. Vui lòng vào Cài đặt để thêm Key.')
+    throw new Error('Chưa có AI API Key (Gemini / OpenRouter / Groq / ChatGPT) nào được bật. Vui lòng vào Cài đặt để thêm Key.')
   }
 
-  // Fix #2: Round-robin chia đều 100% qua TẤT CẢ Key đang bật (cả Gemini Flash-Lite 15 RPM lẫn ChatGPT)
+  // Fix #2: Round-robin chia đều 100% qua TẤT CẢ Key đang bật (Gemini, OpenRouter Free, Groq Free, ChatGPT)
   const startIdx = roundRobinCursor % activeKeys.length
   roundRobinCursor = (roundRobinCursor + 1) % 100_000
   const orderedKeys = [...activeKeys.slice(startIdx), ...activeKeys.slice(0, startIdx)]
@@ -608,7 +692,8 @@ export async function analyzeReceiptWithGemini(
   // Lượt 1: Chạy ĐÚNG model người dùng cấu hình trên từng Key (Fix #1: MỌI lỗi đều tự chuyển Key khác)
   for (const entry of orderedKeys) {
     const model = resolveEffectiveModel(entry)
-    const provider = isOpenAIEntry(entry.apiKey, model) ? 'ChatGPT' : 'Gemini'
+    const provider = detectAIProvider(entry.apiKey, model)
+    const label = providerDisplayLabel(provider)
     const slot = cooldownSlotKey(model, entry.apiKey)
     triedSlots.add(slot)
     if (isSlotCoolingDown(model, entry.apiKey)) {
@@ -619,26 +704,26 @@ export async function analyzeReceiptWithGemini(
     const startedAt = Date.now()
     try {
       const result =
-        provider === 'ChatGPT'
-          ? await callOpenAIVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
-          : await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
-      return { result, usedKeyName: entry.name || provider, usedModel: model }
+        provider === 'gemini'
+          ? await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
+          : await callOpenAICompatibleVisionOnce(provider, entry.apiKey, model, base64Jpeg, qrVerifiedOV)
+      return { result, usedKeyName: entry.name || label, usedModel: model }
     } catch (err) {
       const status = (err as { status?: number })?.status
       const msg = err instanceof Error ? err.message : String(err)
-      errors.push(`${entry.name || provider}/${model}: ${msg}`)
+      errors.push(`${entry.name || label}/${model}: ${msg}`)
       markSlotCooldown(model, entry.apiKey, status)
       logAppError({
         level: 'WARN',
         category: 'AI',
-        source: `AI.Failover(${provider})`,
-        message: `Key ${entry.name || provider} [${model}] lỗi -> tự chuyển Key khác`,
+        source: `AI.Failover(${label})`,
+        message: `Key ${entry.name || label} [${model}] lỗi -> tự chuyển Key khác`,
         detail: msg,
         httpStatus: status,
         durationMs: Date.now() - startedAt,
         metadata: {
-          provider,
-          keyName: entry.name || provider,
+          provider: label,
+          keyName: entry.name || label,
           keyTail: `•••${entry.apiKey.trim().slice(-4)}`,
           model,
           pass: '1',
@@ -648,13 +733,18 @@ export async function analyzeReceiptWithGemini(
     }
   }
 
-  // Lượt 2: Xoay vòng model dự phòng theo đúng hãng (ưu tiên Gemini Flash-Lite 15 RPM lên đầu; riêng OpenAI dùng chuỗi GPT)
-  const maxDepth = Math.max(GEMINI_FALLBACK_MODELS.length, OPENAI_FALLBACK_MODELS.length)
+  // Lượt 2: Xoay vòng model dự phòng theo đúng từng hãng
+  const maxDepth = Math.max(
+    GEMINI_FALLBACK_MODELS.length,
+    OPENROUTER_FALLBACK_MODELS.length,
+    GROQ_FALLBACK_MODELS.length,
+    OPENAI_FALLBACK_MODELS.length
+  )
   for (let depth = 0; depth < maxDepth; depth += 1) {
     for (const entry of orderedKeys) {
-      const isOAI = isOpenAIEntry(entry.apiKey, entry.model)
-      const provider = isOAI ? 'ChatGPT' : 'Gemini'
-      const backups = isOAI ? OPENAI_FALLBACK_MODELS : GEMINI_FALLBACK_MODELS
+      const provider = detectAIProvider(entry.apiKey, entry.model)
+      const label = providerDisplayLabel(provider)
+      const backups = fallbackModelsForProvider(provider)
       if (depth >= backups.length) continue
       const model = backups[depth]
       const slot = cooldownSlotKey(model, entry.apiKey)
@@ -665,26 +755,27 @@ export async function analyzeReceiptWithGemini(
       attempts += 1
       const startedAt = Date.now()
       try {
-        const result = isOAI
-          ? await callOpenAIVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
-          : await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
-        return { result, usedKeyName: entry.name || provider, usedModel: model }
+        const result =
+          provider === 'gemini'
+            ? await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
+            : await callOpenAICompatibleVisionOnce(provider, entry.apiKey, model, base64Jpeg, qrVerifiedOV)
+        return { result, usedKeyName: entry.name || label, usedModel: model }
       } catch (err) {
         const status = (err as { status?: number })?.status
         const msg = err instanceof Error ? err.message : String(err)
-        errors.push(`${entry.name || provider}/${model}: ${msg}`)
+        errors.push(`${entry.name || label}/${model}: ${msg}`)
         markSlotCooldown(model, entry.apiKey, status)
         logAppError({
           level: 'WARN',
           category: 'AI',
-          source: `AI.Backup(${provider})`,
-          message: `Dự phòng ${entry.name || provider} [${model}] lỗi -> thử tiếp`,
+          source: `AI.Backup(${label})`,
+          message: `Dự phòng ${entry.name || label} [${model}] lỗi -> thử tiếp`,
           detail: msg,
           httpStatus: status,
           durationMs: Date.now() - startedAt,
           metadata: {
-            provider,
-            keyName: entry.name || provider,
+            provider: label,
+            keyName: entry.name || label,
             keyTail: `•••${entry.apiKey.trim().slice(-4)}`,
             model,
             pass: '2',
@@ -716,39 +807,45 @@ export async function testGeminiKey(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'm
 }> {
   const key = entry.apiKey.trim()
   const model = resolveEffectiveModel(entry)
-  const isOAI = isOpenAIEntry(key, model)
+  const provider = detectAIProvider(key, model)
+  const label = providerDisplayLabel(provider)
   if (!key) return { ok: false, message: 'Chưa nhập API Key.' }
 
   const startedAt = Date.now()
   try {
-    if (isOAI) {
+    if (provider !== 'gemini') {
       const isReasoning = /^(o3-|o4-)/i.test(model)
       const payload: Record<string, unknown> = {
         model,
-        messages: [{ role: 'user', content: 'Trả lời đúng 1 chữ: OK' }],
+        messages: [{ role: 'user', content: 'Trả lời ngắn gọn 2 từ: OK BHX' }],
       }
       if (isReasoning) {
-        payload.max_completion_tokens = 32
+        payload.max_completion_tokens = 256
+      } else if (provider === 'openai') {
+        payload.max_tokens = 64
       } else {
-        payload.max_tokens = 32
+        // OpenRouter & Groq có thể route qua model reasoning -> để đủ 512 token cho content không bị rỗng
+        payload.max_tokens = 512
       }
-      const res = await fetchOpenAIChat(key, payload, 20_000)
+      const res = await fetchOpenAICompatibleChat(provider, key, payload, 25_000)
       if (!res.ok) {
         const errJson = await res.json().catch(() => null)
         const msg = errJson?.error?.message || `HTTP ${res.status}`
         logAppError({
           level: 'ERROR',
           category: 'AI',
-          source: 'geminiService.testGeminiKey(ChatGPT)',
-          message: `Test ChatGPT Key thất bại (${model})`,
+          source: `geminiService.testGeminiKey(${label})`,
+          message: `Test ${label} Key thất bại (${model})`,
           detail: msg,
           httpStatus: res.status,
           durationMs: Date.now() - startedAt,
-          metadata: { provider: 'ChatGPT', model, keyTail: `•••${key.slice(-4)}` },
+          metadata: { provider: label, model, keyTail: `•••${key.slice(-4)}` },
         })
         return { ok: false, message: msg }
       }
-      return { ok: true, message: `ChatGPT Key hợp lệ! Model ${model} phản hồi tốt.` }
+      const okJson = await res.json().catch(() => null)
+      const routedModel = okJson?.model || model
+      return { ok: true, message: `${label} Key hợp lệ! Model ${routedModel} phản hồi tốt.` }
     }
 
     const res = await fetchGeminiGenerate(
@@ -756,7 +853,7 @@ export async function testGeminiKey(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'm
       model,
       {
         contents: [{ parts: [{ text: 'Trả lời đúng 1 chữ: OK' }] }],
-        generationConfig: { maxOutputTokens: 32 },
+        generationConfig: { maxOutputTokens: 64 },
       },
       20_000
     )
@@ -781,11 +878,11 @@ export async function testGeminiKey(entry: Pick<GeminiAPIKeyEntry, 'apiKey' | 'm
     logAppError({
       level: 'ERROR',
       category: 'AI',
-      source: `geminiService.testGeminiKey(${isOAI ? 'ChatGPT' : 'Gemini'})`,
+      source: `geminiService.testGeminiKey(${label})`,
       message: `Lỗi mạng khi test Key (${model})`,
       detail: msg,
       durationMs: Date.now() - startedAt,
-      metadata: { provider: isOAI ? 'ChatGPT' : 'Gemini', model, keyTail: `•••${key.slice(-4)}` },
+      metadata: { provider: label, model, keyTail: `•••${key.slice(-4)}` },
     })
     return { ok: false, message: msg }
   }

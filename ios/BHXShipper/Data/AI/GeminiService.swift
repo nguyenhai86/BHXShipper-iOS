@@ -1233,7 +1233,7 @@ final class GeminiService {
 
         let body: [String: Any] = [
             "contents": [["parts": [["text": "Trả lời ngắn gọn 2 từ: OK BHX"]]]],
-            "generationConfig": ["maxOutputTokens": 64]
+            "generationConfig": ["maxOutputTokens": 512]
         ]
         do {
             let (reply, usedModel, keyLabel) = try await sendGeminiRequestWithFallbackInfo(settings: settings, body: body)
@@ -1251,14 +1251,14 @@ final class GeminiService {
         }
     }
 
-    /// Kiểm tra riêng 1 API Key (Gemini hoặc ChatGPT) & đúng Model đã chọn cho Key đó
+    /// Kiểm tra riêng 1 API Key (Gemini / OpenRouter / Groq / ChatGPT) & đúng Model đã chọn cho Key đó
     func testKeyEntry(_ entry: GeminiAPIKeyEntry) async -> Result<String, Error> {
         let cleanKey = entry.cleanedKey
         guard !cleanKey.isEmpty else { return .failure(GeminiError.missingApiKey) }
 
         let body: [String: Any] = [
             "contents": [["parts": [["text": "Trả lời ngắn gọn 2 từ: OK BHX"]]]],
-            "generationConfig": ["maxOutputTokens": 64]
+            "generationConfig": ["maxOutputTokens": 512]
         ]
         let startedAt = Date()
         do {
@@ -1267,7 +1267,7 @@ final class GeminiService {
                 model: entry.effectiveModel,
                 apiKey: cleanKey,
                 body: body,
-                timeoutInterval: 20
+                timeoutInterval: 25
             )
             return .success("OK [\(entry.providerLabel) • \(entry.effectiveModel)]: \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
         } catch {
@@ -1292,7 +1292,7 @@ final class GeminiService {
 
     // MARK: - Multi-Key Round-Robin Load Balancer & Full Failover Cooldown Pool
 
-    /// Bộ điều phối đa luồng an toàn: chia tải đều qua TẤT CẢ API Key (cả Gemini lẫn ChatGPT)
+    /// Bộ điều phối đa luồng an toàn: chia tải đều qua TẤT CẢ API Key (Gemini, OpenRouter, Groq, ChatGPT)
     /// và ghi nhớ tạm (cooldown) các cặp (key, model) vừa dính lỗi để tự động chuyển sang Key khỏe ngay lập tức!
     private actor KeyModelPool {
         private var roundRobinCursor: Int = 0
@@ -1366,20 +1366,23 @@ final class GeminiService {
         body: [String: Any],
         timeoutInterval: TimeInterval = 25
     ) async throws -> String {
-        if entry.isOpenAI || apiKey.lowercased().hasPrefix("sk-") || model.lowercased().hasPrefix("gpt-") || model.lowercased().hasPrefix("o4-") || model.lowercased().hasPrefix("o3-") {
-            return try await sendOpenAIRequest(
+        switch entry.provider {
+        case .openRouter, .groq, .openAI:
+            return try await sendOpenAICompatibleRequest(
+                provider: entry.provider,
                 model: model,
                 apiKey: apiKey,
                 geminiBody: body,
                 timeoutInterval: timeoutInterval
             )
+        case .gemini:
+            return try await sendGeminiRequest(
+                model: model,
+                apiKey: apiKey,
+                body: body,
+                timeoutInterval: timeoutInterval
+            )
         }
-        return try await sendGeminiRequest(
-            model: model,
-            apiKey: apiKey,
-            body: body,
-            timeoutInterval: timeoutInterval
-        )
     }
 
     private func sendGeminiRequestWithFallback(
@@ -1476,10 +1479,10 @@ final class GeminiService {
         }
 
         // Lượt 2: Nếu tất cả Model chính của các Key đều lỗi/hết lượt -> xoay vòng Model dự phòng tương ứng từng hãng!
-        // Ưu tiên Gemini Flash-Lite (15 RPM / 500 RPD) trước 5-RPM models, và dùng chuỗi GPT riêng cho key OpenAI.
-        let geminiBackups = settings.fallbackModelChain
-        let openAIBackups = settings.openAIFallbackModelChain
-        let maxBackupDepth = max(geminiBackups.count, openAIBackups.count)
+        let maxBackupDepth = max(
+            settings.fallbackModelChain.count,
+            max(settings.openRouterFallbackModelChain.count, max(settings.groqFallbackModelChain.count, settings.openAIFallbackModelChain.count))
+        )
 
         outerBackup: for depth in 0..<maxBackupDepth {
             for entry in rotatedEntries {
@@ -1487,7 +1490,7 @@ final class GeminiService {
                 let remaining = jobDeadline.timeIntervalSinceNow
                 if remaining < 5 { break outerBackup }
 
-                let providerBackups = entry.isOpenAI ? openAIBackups : geminiBackups
+                let providerBackups = settings.fallbackModels(for: entry.provider)
                 guard depth < providerBackups.count else { continue }
                 let model = providerBackups[depth]
                 let key = entry.cleanedKey
@@ -1507,7 +1510,7 @@ final class GeminiService {
                         model: model,
                         apiKey: key,
                         body: body,
-                        timeoutInterval: min(20, remaining)
+                        timeoutInterval: min(22, remaining)
                     )
                     try validateReplyIfNeeded(reply, body: body)
                     return (reply, model, entry.displayName)
@@ -1555,21 +1558,38 @@ final class GeminiService {
         throw lastError
     }
 
-    // MARK: - OpenAI / ChatGPT Vision Transport
+    // MARK: - OpenAI / OpenRouter / Groq Compatible Vision Transport
 
-    private func sendOpenAIRequest(
+    private func openAICompatibleEndpoint(for provider: AIKeyProvider) -> String {
+        switch provider {
+        case .openRouter: return "https://openrouter.ai/api/v1/chat/completions"
+        case .groq: return "https://api.groq.com/openai/v1/chat/completions"
+        case .openAI, .gemini: return "https://api.openai.com/v1/chat/completions"
+        }
+    }
+
+    private func sendOpenAICompatibleRequest(
+        provider: AIKeyProvider,
         model: String,
         apiKey: String,
         geminiBody: [String: Any],
-        timeoutInterval: TimeInterval = 25
+        timeoutInterval: TimeInterval = 25,
+        allowResponseFormat: Bool = true
     ) async throws -> String {
         try Task.checkCancellation()
         let cleanModel = model.components(separatedBy: .whitespacesAndNewlines).joined()
-        let effectiveModel = cleanModel.isEmpty ? "gpt-4o-mini" : cleanModel
+        let fallbackDefault: String = {
+            switch provider {
+            case .openRouter: return "openrouter/free"
+            case .groq: return "qwen/qwen3.8-27b"
+            default: return "gpt-4o-mini"
+            }
+        }()
+        let effectiveModel = cleanModel.isEmpty ? fallbackDefault : cleanModel
         let cleanKey = apiKey.components(separatedBy: .whitespacesAndNewlines).joined()
         guard !cleanKey.isEmpty else { throw GeminiError.missingApiKey }
 
-        guard let url = URL(string: "https://api.openai.com/v1/chat/completions") else {
+        guard let url = URL(string: openAICompatibleEndpoint(for: provider)) else {
             throw GeminiError.invalidURL
         }
 
@@ -1607,12 +1627,13 @@ final class GeminiService {
                 ["type": "text", "text": combinedPrompt]
             ]
             for uri in imageDataURIs {
+                var imgObj: [String: Any] = ["url": uri]
+                if provider == .openAI {
+                    imgObj["detail"] = "high"
+                }
                 blocks.append([
                     "type": "image_url",
-                    "image_url": [
-                        "url": uri,
-                        "detail": "high"
-                    ]
+                    "image_url": imgObj
                 ])
             }
             messageContent = blocks
@@ -1634,14 +1655,16 @@ final class GeminiService {
                 payload["temperature"] = temp
             }
             if let maxTok = genCfg["maxOutputTokens"] as? Int, maxTok > 0 {
+                // OpenRouter/Groq thường định tuyến qua model có reasoning -> đảm bảo tối thiểu 512 token để không cụt content!
+                let safeMax = (provider == .openRouter || provider == .groq) ? max(512, maxTok) : maxTok
                 if isReasoningModel {
-                    payload["max_completion_tokens"] = maxTok
+                    payload["max_completion_tokens"] = safeMax
                 } else {
-                    payload["max_tokens"] = maxTok
+                    payload["max_tokens"] = safeMax
                 }
             }
         }
-        if expectJSON {
+        if expectJSON && allowResponseFormat && provider != .openRouter {
             payload["response_format"] = ["type": "json_object"]
         }
 
@@ -1649,6 +1672,10 @@ final class GeminiService {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        if provider == .openRouter {
+            request.setValue("https://bhx-hai86-ship.pages.dev", forHTTPHeaderField: "HTTP-Referer")
+            request.setValue("BHX Shipper", forHTTPHeaderField: "X-Title")
+        }
         request.timeoutInterval = max(8, timeoutInterval)
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
@@ -1658,7 +1685,18 @@ final class GeminiService {
         }
 
         if !(200...299).contains(http.statusCode) {
-            let msg = String(data: data, encoding: .utf8) ?? "Unknown OpenAI error"
+            let msg = String(data: data, encoding: .utf8) ?? "Unknown \(provider.label) error"
+            if allowResponseFormat && http.statusCode == 400 &&
+                (msg.localizedCaseInsensitiveContains("response_format") || msg.localizedCaseInsensitiveContains("json_object")) {
+                return try await sendOpenAICompatibleRequest(
+                    provider: provider,
+                    model: model,
+                    apiKey: apiKey,
+                    geminiBody: geminiBody,
+                    timeoutInterval: timeoutInterval,
+                    allowResponseFormat: false
+                )
+            }
             throw GeminiError.httpError(http.statusCode, String(msg.prefix(600)))
         }
 

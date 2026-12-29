@@ -35,6 +35,7 @@ export function redactSecrets(input: string): string {
   if (!input) return ''
   return input
     .replace(/sk-[A-Za-z0-9_-]{12,}/g, 'sk-***REDACTED***')
+    .replace(/gsk_[A-Za-z0-9_-]{12,}/g, 'gsk_***REDACTED***')
     .replace(/AIza[0-9A-Za-z_-]{12,}/g, 'AIza***REDACTED***')
     .replace(/sbp_[0-9A-Za-z_-]{10,}/g, 'sbp_***REDACTED***')
     .replace(/cfut_[0-9A-Za-z_-]{10,}/g, 'cfut_***REDACTED***')

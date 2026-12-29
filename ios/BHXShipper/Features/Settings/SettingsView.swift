@@ -716,8 +716,8 @@ private struct GeminiKeysSettingsView: View {
                                                 .font(.caption2.weight(.heavy))
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 2)
-                                                .background(entry.isOpenAI ? Color.green.opacity(0.18) : Color.blue.opacity(0.16))
-                                                .foregroundColor(entry.isOpenAI ? .green : .blue)
+                                                .background(providerBadgeColor(entry.provider).opacity(0.18))
+                                                .foregroundColor(providerBadgeColor(entry.provider))
                                                 .clipShape(Capsule())
                                             Text(entry.displayName)
                                                 .font(.subheadline.weight(.bold))
@@ -773,8 +773,40 @@ private struct GeminiKeysSettingsView: View {
                         isEnabled: true
                     )
                 } label: {
-                    Label("Thêm Gemini Key (AIza...)", systemImage: "plus.circle.fill")
+                    Label("Thêm Gemini Key Miễn phí (AIza...)", systemImage: "plus.circle.fill")
                         .fontWeight(.semibold)
+                }
+
+                Button {
+                    isCreatingNew = true
+                    let orCount = draftSettings.geminiKeyEntries.filter { $0.isOpenRouter }.count + 1
+                    editingEntry = GeminiAPIKeyEntry(
+                        name: orCount == 1 ? "OpenRouter Free" : "OpenRouter \(orCount)",
+                        apiKey: "",
+                        model: GeminiModelOption.openRouterFreeAuto.rawValue,
+                        customModel: "",
+                        isEnabled: true
+                    )
+                } label: {
+                    Label("Thêm OpenRouter Key Miễn phí (sk-or-...)", systemImage: "bolt.shield.fill")
+                        .fontWeight(.semibold)
+                        .foregroundColor(.purple)
+                }
+
+                Button {
+                    isCreatingNew = true
+                    let groqCount = draftSettings.geminiKeyEntries.filter { $0.isGroq }.count + 1
+                    editingEntry = GeminiAPIKeyEntry(
+                        name: groqCount == 1 ? "Groq Free" : "Groq \(groqCount)",
+                        apiKey: "",
+                        model: GeminiModelOption.groqQwen38.rawValue,
+                        customModel: "",
+                        isEnabled: true
+                    )
+                } label: {
+                    Label("Thêm Groq Key Miễn phí (gsk_...)", systemImage: "hare.fill")
+                        .fontWeight(.semibold)
+                        .foregroundColor(.orange)
                 }
 
                 Button {
@@ -795,7 +827,7 @@ private struct GeminiKeysSettingsView: View {
             } header: {
                 Text("Key đang bật (\(draftSettings.activeGeminiKeyEntries.count)/\(draftSettings.geminiKeyEntries.count))")
             } footer: {
-                Text("Hệ thống tự xoay vòng đều qua TẤT CẢ Key Gemini và ChatGPT đang bật. Nếu 1 Key dính bất kỳ lỗi nào (hết lượt 429, mạng chập chờn, timeout, lỗi server...) sẽ lập tức chuyển sang Key khác cứu đơn.")
+                Text("Hỗ trợ xoay vòng đều 100% qua Gemini, OpenRouter (Free), Groq (Free) và ChatGPT. Nếu 1 Key dính bất kỳ lỗi nào sẽ lập tức chuyển sang Key khác cứu đơn.")
             }
 
             if !draftSettings.activeGeminiKeyEntries.isEmpty {
@@ -853,6 +885,15 @@ private struct GeminiKeysSettingsView: View {
         }
     }
 
+    private func providerBadgeColor(_ provider: AIKeyProvider) -> Color {
+        switch provider {
+        case .gemini: return .blue
+        case .openRouter: return .purple
+        case .groq: return .orange
+        case .openAI: return .green
+        }
+    }
+
     private func testAllEnabledKeys() {
         let active = draftSettings.activeGeminiKeyEntries
         guard !active.isEmpty else { return }
@@ -879,7 +920,7 @@ private struct GeminiKeysSettingsView: View {
     }
 }
 
-// MARK: - Modal Thêm / Sửa 1 AI API Key (Gemini hoặc ChatGPT)
+// MARK: - Modal Thêm / Sửa 1 AI API Key (Gemini, OpenRouter, Groq, ChatGPT)
 
 private struct GeminiKeyEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -896,16 +937,16 @@ private struct GeminiKeyEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("API Key (Gemini hoặc ChatGPT)") {
-                    TextField("Tên (VD: Gmail 1 hoặc ChatGPT)", text: $entry.name)
+                Section("API Key (Gemini / OpenRouter / Groq / ChatGPT)") {
+                    TextField("Tên (VD: Gmail 1, OpenRouter, Groq...)", text: $entry.name)
 
                     HStack {
                         if showKeyText {
-                            TextField("AIza... hoặc sk-...", text: $entry.apiKey)
+                            TextField("AIza... / sk-or-... / gsk_... / sk-...", text: $entry.apiKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         } else {
-                            SecureField("AIza... hoặc sk-...", text: $entry.apiKey)
+                            SecureField("AIza... / sk-or-... / gsk_... / sk-...", text: $entry.apiKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
@@ -929,33 +970,53 @@ private struct GeminiKeyEditorSheet: View {
                     .onChange(of: entry.apiKey) { newVal in
                         let cleaned = newVal.components(separatedBy: .whitespacesAndNewlines).joined()
                         let lower = cleaned.lowercased()
-                        if lower.hasPrefix("sk-") {
-                            if entry.model.lowercased().contains("gemini") {
+                        let isGenericName = entry.name.hasPrefix("Gmail") || entry.name.hasPrefix("AI Key") || entry.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        if lower.hasPrefix("sk-or-") {
+                            if !entry.model.contains("/") && !entry.model.hasSuffix(":free") {
+                                entry.model = GeminiModelOption.openRouterFreeAuto.rawValue
+                            }
+                            if isGenericName { entry.name = "OpenRouter Free" }
+                        } else if lower.hasPrefix("gsk_") {
+                            if !entry.model.lowercased().hasPrefix("qwen/") {
+                                entry.model = GeminiModelOption.groqQwen38.rawValue
+                            }
+                            if isGenericName { entry.name = "Groq Free" }
+                        } else if lower.hasPrefix("sk-") {
+                            if entry.model.lowercased().contains("gemini") || entry.model.contains("/") {
                                 entry.model = GeminiModelOption.gpt4oMini.rawValue
                             }
-                            if entry.name.hasPrefix("Gmail") || entry.name.hasPrefix("AI Key") || entry.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                entry.name = "ChatGPT"
-                            }
+                            if isGenericName { entry.name = "ChatGPT" }
                         } else if cleaned.hasPrefix("AIza") {
-                            if entry.model.lowercased().hasPrefix("gpt-") || entry.model.lowercased().hasPrefix("o4-") || entry.model.lowercased().hasPrefix("o3-") {
+                            if entry.model.contains("/") || entry.model.lowercased().hasPrefix("gpt-") {
                                 entry.model = GeminiModelOption.flashLite35.rawValue
                             }
                         }
                     }
 
                     if !entry.cleanedKey.isEmpty {
-                        if entry.isOpenAI {
-                            Label("Đã nhận diện OpenAI ChatGPT Key (tự động chạy GPT Vision)", systemImage: "checkmark.seal.fill")
+                        switch entry.provider {
+                        case .openRouter:
+                            Label("Đã nhận diện OpenRouter Key (Vision miễn phí)", systemImage: "checkmark.seal.fill")
                                 .font(.caption)
-                                .foregroundColor(.green)
-                        } else if entry.cleanedKey.hasPrefix("AIza") {
-                            Label("Đã nhận diện Google Gemini Key", systemImage: "checkmark.seal.fill")
-                                .font(.caption)
-                                .foregroundColor(.blue)
-                        } else {
-                            Text("Key Gemini bắt đầu bằng 'AIza...', Key ChatGPT bắt đầu bằng 'sk-...'")
+                                .foregroundColor(.purple)
+                        case .groq:
+                            Label("Đã nhận diện Groq Key (Vision siêu nhanh miễn phí)", systemImage: "checkmark.seal.fill")
                                 .font(.caption)
                                 .foregroundColor(.orange)
+                        case .openAI:
+                            Label("Đã nhận diện OpenAI ChatGPT Key", systemImage: "checkmark.seal.fill")
+                                .font(.caption)
+                                .foregroundColor(.green)
+                        case .gemini:
+                            if entry.cleanedKey.hasPrefix("AIza") {
+                                Label("Đã nhận diện Google Gemini Key", systemImage: "checkmark.seal.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.blue)
+                            } else {
+                                Text("Hỗ trợ: Gemini (AIza...), OpenRouter (sk-or-...), Groq (gsk_...), ChatGPT (sk-...)")
+                                    .font(.caption)
+                                    .foregroundColor(.orange)
+                            }
                         }
                     }
 
@@ -970,9 +1031,12 @@ private struct GeminiKeyEditorSheet: View {
                     }
 
                     if entry.model == GeminiModelOption.custom.rawValue {
-                        TextField(entry.isOpenAI ? "VD: gpt-4o-mini" : "VD: gemini-3.5-flash-lite", text: $entry.customModel)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        TextField(
+                            entry.isOpenRouter ? "VD: google/gemma-4-31b-it:free" : (entry.isGroq ? "VD: qwen/qwen3.8-27b" : (entry.isOpenAI ? "VD: gpt-4o-mini" : "VD: gemini-3.5-flash-lite")),
+                            text: $entry.customModel
+                        )
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                     }
                 }
 
