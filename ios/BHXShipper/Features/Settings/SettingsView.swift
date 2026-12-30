@@ -27,6 +27,7 @@ struct SettingsView: View {
     @State private var importCodeInput = ""
     @State private var webSyncStatusText: String? = nil
     @State private var webSyncStatusIsError = false
+    @State private var showCloudSyncPin = false
 
     private var reminderTimeBinding: Binding<Date> {
         Binding(
@@ -455,6 +456,29 @@ struct SettingsView: View {
 
                 // 2.5. Đồng bộ Cài đặt 2 chiều Web Laptop ↔ iPhone (Cloudflare KV & Mã BHXCFG1/2)
                 Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lock.shield.fill")
+                            .foregroundColor(.orange)
+                        if showCloudSyncPin {
+                            TextField("Mã PIN đồng bộ Cloudflare (nhập 1 lần)", text: $draftSettings.cloudSyncPin)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.subheadline.monospaced())
+                        } else {
+                            SecureField("Mã PIN đồng bộ Cloudflare (nhập 1 lần)", text: $draftSettings.cloudSyncPin)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.subheadline.monospaced())
+                        }
+                        Button {
+                            showCloudSyncPin.toggle()
+                        } label: {
+                            Image(systemName: showCloudSyncPin ? "eye.slash" : "eye")
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     Button {
                         Task { await pullConfigFromWeb() }
                     } label: {
@@ -706,8 +730,9 @@ struct SettingsView: View {
         webSyncStatusIsError = false
         defer { isPullingWebConfig = false }
 
+        let pin = draftSettings.cloudSyncPin
         do {
-            let payload = try await AppSettings.fetchFromCloudflareWeb()
+            let payload = try await AppSettings.fetchFromCloudflareWeb(pin: pin)
             var updated = draftSettings
             let summary = updated.applyWebConfigPayload(payload)
             draftSettings = updated
@@ -743,7 +768,7 @@ struct SettingsView: View {
 
         let snapshot = draftSettings
         do {
-            _ = try await snapshot.pushToCloudflareWeb()
+            _ = try await snapshot.pushToCloudflareWeb(pin: snapshot.cloudSyncPin)
             BHXHaptic.success()
             let keyCount = snapshot.activeGeminiKeyEntries.count
             let status = "Đã đẩy \(keyCount) AI Key, Supabase & \(snapshot.zaloTemplates.count) mẫu Zalo lên Web (Cloudflare)!"

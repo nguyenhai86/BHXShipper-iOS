@@ -39,7 +39,14 @@ import {
   testSupabaseConnection,
 } from '../services/supabaseSync'
 import { consumeSetupCodeFromUrlHash, decodeTransferCode } from '../utils/configTransfer'
-import { clearCloudflareConfig, fetchCloudflareConfig, saveCloudflareConfig } from '../services/cloudConfig'
+import {
+  clearCloudflareConfig,
+  consumePinFromUrlHash,
+  fetchCloudflareConfig,
+  getStoredCloudSyncPin,
+  saveCloudflareConfig,
+  setStoredCloudSyncPin,
+} from '../services/cloudConfig'
 import {
   CASH_COUNTER_STORAGE_KEY,
   DB_STORAGE_KEY,
@@ -76,10 +83,13 @@ interface ShipperStoreValue {
   reconciliation: ShiftCashReconciliation
   hasEnvPreconfigured: boolean
   kvAvailable: boolean
+  kvLocked: boolean
+  cloudSyncPin: string
   kvLoading: boolean
   kvSavedAt: string | null
   isSavingKv: boolean
 
+  unlockCloudflareKV: (pin: string) => Promise<boolean>
   saveConfigToCloudflareKV: (overrideSettings?: WebAppSettings, silent?: boolean) => Promise<boolean>
   clearCloudflareKV: () => Promise<boolean>
   applyTransferCode: (rawCode: string) => Promise<boolean>
@@ -214,6 +224,8 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [hasMoreOlderOrdersOnCloud, setHasMoreOlderOrdersOnCloud] = useState(true)
   const [loadingPhotoCustomerId, setLoadingPhotoCustomerId] = useState<string | null>(null)
   const [kvAvailable, setKvAvailable] = useState(false)
+  const [kvLocked, setKvLocked] = useState(false)
+  const [cloudSyncPin, setCloudSyncPin] = useState<string>(() => getStoredCloudSyncPin())
   const [kvLoading, setKvLoading] = useState(true)
   const [kvSavedAt, setKvSavedAt] = useState<string | null>(null)
   const [isSavingKv, setIsSavingKv] = useState(false)
@@ -224,6 +236,8 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
   settingsRef.current = settings
   const kvAvailableRef = useRef(kvAvailable)
   kvAvailableRef.current = kvAvailable
+  const kvLockedRef = useRef(kvLocked)
+  kvLockedRef.current = kvLocked
   const bootSyncedRef = useRef(false)
   const isSyncingRef = useRef(false)
   const isLoadingOlderRef = useRef(false)
@@ -341,19 +355,26 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const saveConfigToCloudflareKV = useCallback(
     async (overrideSettings?: WebAppSettings, silent = false): Promise<boolean> => {
+      if (silent && kvLockedRef.current) return false
       const target = overrideSettings || settingsRef.current
       setIsSavingKv(true)
       try {
         const res = await saveCloudflareConfig(target)
         if (res.ok) {
+          setKvLocked(false)
+          kvLockedRef.current = false
           if (res.updatedAt) setKvSavedAt(res.updatedAt)
           if (!silent) {
             notify(
-              'Đã lưu toàn bộ Key & Mẫu Zalo lên Cloudflare! Từ sau mở bất kỳ máy nào cũng tự có sẵn không cần đăng nhập.',
+              'Đã lưu toàn bộ Key & Mẫu Zalo lên Cloudflare! Từ sau mở máy khác chỉ cần nhập PIN 1 lần là tự nạp hết.',
               'success'
             )
           }
           return true
+        }
+        if (res.locked) {
+          setKvLocked(true)
+          kvLockedRef.current = true
         }
         if (!silent) {
           notify(`Không lưu được lên Cloudflare KV: ${res.message || 'Chưa kết nối KV'}`, 'error')
@@ -374,6 +395,10 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setKvSavedAt(null)
         notify('Đã xóa cấu hình lưu trên Cloudflare KV.', 'info')
         return true
+      }
+      if (res.locked) {
+        setKvLocked(true)
+        kvLockedRef.current = true
       }
       notify(`Không xóa được Cloudflare KV: ${res.message || 'Lỗi'}`, 'error')
       return false
@@ -441,29 +466,85 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     [notify]
   )
 
+  const unlockCloudflareKV = useCallback(
+    async (rawPin: string): Promise<boolean> => {
+      const cleanPin = (rawPin || '').trim()
+      if (!cleanPin) {
+        notify('Vui lòng nhập mã PIN đồng bộ.', 'warning')
+        return false
+      }
+      setIsSavingKv(true)
+      try {
+        const kvRes = await fetchCloudflareConfig(cleanPin)
+        setKvAvailable(kvRes.available)
+        kvAvailableRef.current = kvRes.available
+
+        if (kvRes.locked) {
+          setKvLocked(true)
+          kvLockedRef.current = true
+          notify('Mã PIN không đúng — không thể mở khóa kho cấu hình Cloudflare!', 'error')
+          return false
+        }
+
+        setStoredCloudSyncPin(cleanPin)
+        setCloudSyncPin(cleanPin)
+        setKvLocked(false)
+        kvLockedRef.current = false
+        if (kvRes.updatedAt) setKvSavedAt(kvRes.updatedAt)
+
+        if (kvRes.available && kvRes.exists && kvRes.config) {
+          const mergedFromKv: WebAppSettings = {
+            ...settingsRef.current,
+            ...kvRes.config,
+          }
+          setSettings(mergedFromKv)
+          notify(
+            `Đã mở khóa PIN & nạp ${mergedFromKv.geminiKeyEntries.length} AI Key, Supabase và ${mergedFromKv.zaloTemplates.length} mẫu Zalo!`,
+            'success'
+          )
+          if (mergedFromKv.supabaseUrl && mergedFromKv.supabaseAnonKey) {
+            await triggerSupabaseSyncWithCreds(mergedFromKv.supabaseUrl, mergedFromKv.supabaseAnonKey, true)
+          }
+        } else {
+          notify('Đã mở khóa mã PIN đồng bộ Cloudflare!', 'success')
+        }
+        return true
+      } finally {
+        setIsSavingKv(false)
+      }
+    },
+    [notify, triggerSupabaseSyncWithCreds]
+  )
+
   // Khi mở web trên BẤT KỲ máy nào:
-  // 1. Kiểm tra Link 1 chạm (#setup=BHXCFG...) nếu có
-  // 2. Tự động nạp cấu hình từ Cloudflare KV (/api/cloud-config) — 0 cần đăng nhập, 0 cần nhập lại Key!
+  // 1. Kiểm tra #pin=... (nếu mở bằng Link Bookmark riêng) và Link 1 chạm (#setup=BHXCFG...)
+  // 2. Tự động nạp cấu hình từ Cloudflare KV (/api/cloud-config) nếu trình duyệt đã lưu mã PIN
   // 3. Tự động kéo đơn hàng 7 ngày gần đây từ Supabase ngay lập tức
   useEffect(() => {
     if (bootSyncedRef.current) return
     bootSyncedRef.current = true
     void (async () => {
       try {
+        const pinFromHash = consumePinFromUrlHash()
+        if (pinFromHash) {
+          setCloudSyncPin(pinFromHash)
+        }
         const [fromHash, kvRes] = await Promise.all([
           consumeSetupCodeFromUrlHash(),
-          fetchCloudflareConfig(),
+          fetchCloudflareConfig(pinFromHash || undefined),
         ])
 
         setKvAvailable(kvRes.available)
         kvAvailableRef.current = kvRes.available
+        setKvLocked(Boolean(kvRes.locked))
+        kvLockedRef.current = Boolean(kvRes.locked)
         if (kvRes.updatedAt) setKvSavedAt(kvRes.updatedAt)
 
         if (fromHash) {
           const mergedFromHash: WebAppSettings = { ...settingsRef.current, ...fromHash }
           setSettings(mergedFromHash)
-          notify('Đã tự động nạp toàn bộ Key & Mẫu Zalo từ Link 1 chạm — không cần đăng nhập!', 'success')
-          if (kvRes.available) {
+          notify('Đã tự động nạp toàn bộ Key & Mẫu Zalo từ Link 1 chạm!', 'success')
+          if (kvRes.available && !kvRes.locked) {
             await saveConfigToCloudflareKV(mergedFromHash, true)
           }
           if (mergedFromHash.supabaseUrl && mergedFromHash.supabaseAnonKey) {
@@ -472,7 +553,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
           return
         }
 
-        if (kvRes.available && kvRes.exists && kvRes.config) {
+        if (kvRes.available && !kvRes.locked && kvRes.exists && kvRes.config) {
           const mergedFromKv: WebAppSettings = {
             ...settingsRef.current,
             ...kvRes.config,
@@ -1588,9 +1669,12 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       reconciliation,
       hasEnvPreconfigured: ENV_PRESET.hasAnyEnv,
       kvAvailable,
+      kvLocked,
+      cloudSyncPin,
       kvLoading,
       kvSavedAt,
       isSavingKv,
+      unlockCloudflareKV,
       saveConfigToCloudflareKV,
       clearCloudflareKV,
       applyTransferCode,
@@ -1654,6 +1738,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       cashCounter,
       clearAllLocalData,
       clearCloudflareKV,
+      cloudSyncPin,
       createOrder,
       cycleVibe,
       db,
@@ -1678,6 +1763,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       isSyncing,
       kvAvailable,
       kvLoading,
+      kvLocked,
       kvSavedAt,
       liteMode,
       loadComplaintsHistoryFromCloud,
@@ -1711,6 +1797,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       toggleOrderDistanceComplaint,
       togglePromiseCompleted,
       toggleTheme,
+      unlockCloudflareKV,
       updateOrder,
       updateSettings,
       upsertCustomer,

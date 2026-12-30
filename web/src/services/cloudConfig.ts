@@ -5,9 +5,54 @@ import { logAppError } from './errorLogger'
 
 export interface CloudConfigResponse {
   available: boolean
+  locked: boolean
+  pinProtected?: boolean
   exists: boolean
   updatedAt: string | null
   config: Partial<WebAppSettings> | null
+  message?: string
+}
+
+const SYNC_PIN_STORAGE_KEY = 'bhx_shipper_cloud_sync_pin_v1'
+
+export function getStoredCloudSyncPin(): string {
+  try {
+    return (window.localStorage.getItem(SYNC_PIN_STORAGE_KEY) || '').trim()
+  } catch {
+    return ''
+  }
+}
+
+export function setStoredCloudSyncPin(pin: string): void {
+  const clean = (pin || '').trim()
+  try {
+    if (clean) {
+      window.localStorage.setItem(SYNC_PIN_STORAGE_KEY, clean)
+    } else {
+      window.localStorage.removeItem(SYNC_PIN_STORAGE_KEY)
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/** Nếu mở link có #pin=..., tự lưu mã PIN vào trình duyệt và xóa khỏi thanh địa chỉ ngay lập tức */
+export function consumePinFromUrlHash(): string | null {
+  try {
+    const hash = window.location.hash || ''
+    const idx = hash.indexOf('pin=')
+    if (idx < 0) return null
+    const raw = hash.slice(idx + 4).split('&')[0]
+    const decoded = decodeURIComponent(raw).trim()
+    if (!decoded) return null
+    setStoredCloudSyncPin(decoded)
+    if (!hash.includes('setup=')) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+    }
+    return decoded
+  } catch {
+    return null
+  }
 }
 
 const VALID_ZALO_CATS = new Set(['arriving', 'paid_online', 'no_answer', 'debt_reminder', 'sales_offer', 'custom'])
@@ -74,48 +119,71 @@ function sanitizeCloudConfig(raw: Record<string, unknown>): {
   return { patch, updatedAt }
 }
 
-export async function fetchCloudflareConfig(): Promise<CloudConfigResponse> {
+export async function fetchCloudflareConfig(overridePin?: string): Promise<CloudConfigResponse> {
   if (typeof window === 'undefined' || (window.location.protocol !== 'https:' && window.location.protocol !== 'http:')) {
-    return { available: false, exists: false, updatedAt: null, config: null }
+    return { available: false, locked: false, exists: false, updatedAt: null, config: null }
   }
+
+  const pin = (overridePin !== undefined ? overridePin : getStoredCloudSyncPin()).trim()
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (pin) headers['X-BHX-Pin'] = pin
 
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), 10_000)
   try {
     const res = await fetch('/api/cloud-config', {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers,
       cache: 'no-store',
       signal: controller.signal,
     })
     window.clearTimeout(timer)
     const contentType = res.headers.get('content-type') || ''
-    if (!res.ok || !contentType.includes('application/json')) {
-      return { available: false, exists: false, updatedAt: null, config: null }
+    if (!contentType.includes('application/json')) {
+      return { available: false, locked: false, exists: false, updatedAt: null, config: null }
     }
     const json = (await res.json()) as {
       available?: boolean
+      locked?: boolean
+      pinProtected?: boolean
       exists?: boolean
+      message?: string
       config?: Record<string, unknown> | null
     }
-    if (!json.available) {
-      return { available: false, exists: false, updatedAt: null, config: null }
+    if (res.status === 401 || json.locked) {
+      return {
+        available: true,
+        locked: true,
+        pinProtected: true,
+        exists: false,
+        updatedAt: null,
+        config: null,
+        message: json.message || 'Cần nhập mã PIN đồng bộ để mở khóa.',
+      }
+    }
+    if (!res.ok || !json.available) {
+      return { available: false, locked: false, exists: false, updatedAt: null, config: null }
     }
     if (!json.exists || !json.config || typeof json.config !== 'object') {
-      return { available: true, exists: false, updatedAt: null, config: null }
+      return { available: true, locked: false, pinProtected: Boolean(json.pinProtected), exists: false, updatedAt: null, config: null }
     }
     const { patch, updatedAt } = sanitizeCloudConfig(json.config)
-    return { available: true, exists: true, updatedAt, config: patch }
+    return { available: true, locked: false, pinProtected: Boolean(json.pinProtected), exists: true, updatedAt, config: patch }
   } catch {
     window.clearTimeout(timer)
-    return { available: false, exists: false, updatedAt: null, config: null }
+    return { available: false, locked: false, exists: false, updatedAt: null, config: null }
   }
 }
 
 export async function saveCloudflareConfig(
-  settings: WebAppSettings
-): Promise<{ ok: boolean; updatedAt?: string; message?: string }> {
+  settings: WebAppSettings,
+  overridePin?: string
+): Promise<{ ok: boolean; locked?: boolean; updatedAt?: string; message?: string }> {
   try {
+    const pin = (overridePin !== undefined ? overridePin : getStoredCloudSyncPin()).trim()
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (pin) headers['X-BHX-Pin'] = pin
+
     const payload = {
       supabaseUrl: normalizeSupabaseUrl(settings.supabaseUrl),
       supabaseAnonKey: cleanSupabaseKey(settings.supabaseAnonKey),
@@ -128,13 +196,17 @@ export async function saveCloudflareConfig(
     }
     const res = await fetch('/api/cloud-config', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload),
     })
     const json = (await res.json().catch(() => ({}))) as {
       ok?: boolean
+      locked?: boolean
       updatedAt?: string
       message?: string
+    }
+    if (res.status === 401 || json.locked) {
+      return { ok: false, locked: true, message: json.message || 'Sai hoặc thiếu mã PIN đồng bộ Cloudflare.' }
     }
     if (!res.ok || !json.ok) {
       const msg = json.message || `HTTP ${res.status}`
@@ -162,10 +234,17 @@ export async function saveCloudflareConfig(
   }
 }
 
-export async function clearCloudflareConfig(): Promise<{ ok: boolean; message?: string }> {
+export async function clearCloudflareConfig(overridePin?: string): Promise<{ ok: boolean; locked?: boolean; message?: string }> {
   try {
-    const res = await fetch('/api/cloud-config', { method: 'DELETE' })
-    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string }
+    const pin = (overridePin !== undefined ? overridePin : getStoredCloudSyncPin()).trim()
+    const headers: Record<string, string> = {}
+    if (pin) headers['X-BHX-Pin'] = pin
+
+    const res = await fetch('/api/cloud-config', { method: 'DELETE', headers })
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; locked?: boolean; message?: string }
+    if (res.status === 401 || json.locked) {
+      return { ok: false, locked: true, message: json.message || 'Sai hoặc thiếu mã PIN đồng bộ Cloudflare.' }
+    }
     if (!res.ok || !json.ok) {
       const msg = json.message || `HTTP ${res.status}`
       logAppError({

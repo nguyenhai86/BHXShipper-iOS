@@ -289,6 +289,9 @@ struct AppSettings: Codable, Equatable {
     var storeLatitude: Double? = nil
     var storeLongitude: Double? = nil
 
+    // V8.2: Mã PIN riêng mở khóa kho cấu hình Cloudflare KV (chỉ lưu cục bộ trên máy, KHÔNG xuất ra code/log)
+    var cloudSyncPin: String = ""
+
     var hasStoreLocation: Bool {
         guard let lat = storeLatitude, let lng = storeLongitude else { return false }
         return lat != 0 || lng != 0
@@ -337,6 +340,7 @@ struct AppSettings: Codable, Equatable {
         storeName = (try? c.decodeIfPresent(String.self, forKey: .storeName)) ?? ""
         storeLatitude = try? c.decodeIfPresent(Double.self, forKey: .storeLatitude)
         storeLongitude = try? c.decodeIfPresent(Double.self, forKey: .storeLongitude)
+        cloudSyncPin = (try? c.decodeIfPresent(String.self, forKey: .cloudSyncPin)) ?? ""
 
         // Tự động di chuyển các Key cũ (nếu chưa có trong danh sách mới)
         if geminiKeyEntries.isEmpty && !geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -571,6 +575,7 @@ struct AppSettings: Codable, Equatable {
         case decodeFailed
         case cloudflareUnavailable
         case cloudflareEmpty
+        case pinRequired(String)
         case httpError(Int, String)
 
         var errorDescription: String? {
@@ -587,6 +592,8 @@ struct AppSettings: Codable, Equatable {
                 return "Kho cấu hình Cloudflare KV hiện chưa sẵn sàng."
             case .cloudflareEmpty:
                 return "Chưa có bản lưu nào trên Cloudflare KV. Hãy vào Web → Cài đặt → bấm 'Lưu toàn bộ Key & Mẫu Zalo lên Cloudflare' trước."
+            case .pinRequired(let msg):
+                return msg.isEmpty ? "Cần nhập đúng mã PIN đồng bộ Cloudflare trước khi tải/đẩy cài đặt." : msg
             case .httpError(let code, let msg):
                 return msg.isEmpty ? "Lỗi máy chủ Cloudflare (HTTP \(code))." : "HTTP \(code): \(msg)"
             }
@@ -835,7 +842,10 @@ struct AppSettings: Codable, Equatable {
     }
 
     /// Tải toàn bộ cài đặt Web (Supabase + AI Key + Mẫu Zalo) trực tiếp từ Cloudflare KV trong 1 chạm
-    static func fetchFromCloudflareWeb(endpoint: String = cloudflareConfigEndpoint) async throws -> WebConfigTransferPayload {
+    static func fetchFromCloudflareWeb(
+        pin: String = "",
+        endpoint: String = cloudflareConfigEndpoint
+    ) async throws -> WebConfigTransferPayload {
         guard let url = URL(string: endpoint) else {
             throw WebConfigTransferError.cloudflareUnavailable
         }
@@ -844,9 +854,30 @@ struct AppSettings: Codable, Equatable {
         req.timeoutInterval = 15
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue(cloudflareBrowserUserAgent, forHTTPHeaderField: "User-Agent")
+        let cleanPin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanPin.isEmpty {
+            req.setValue(cleanPin, forHTTPHeaderField: "X-BHX-Pin")
+        }
 
         let (data, response) = try await sendCloudflareRequest(req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+
+        struct KVGetEnvelope: Codable {
+            let available: Bool?
+            let locked: Bool?
+            let exists: Bool?
+            let config: WebConfigTransferPayload?
+            let message: String?
+            let error: String?
+        }
+
+        if status == 401 {
+            let env = try? JSONDecoder().decode(KVGetEnvelope.self, from: data)
+            throw WebConfigTransferError.pinRequired(
+                env?.message ?? "Sai hoặc thiếu mã PIN đồng bộ Cloudflare — hãy nhập mã PIN rồi bấm lại."
+            )
+        }
+
         guard (200...299).contains(status) else {
             let msg = String(data: data, encoding: .utf8)?.prefix(180) ?? ""
             AppErrorLogger.shared.log(
@@ -860,13 +891,6 @@ struct AppSettings: Codable, Equatable {
             throw WebConfigTransferError.httpError(status, String(msg))
         }
 
-        struct KVGetEnvelope: Codable {
-            let available: Bool?
-            let exists: Bool?
-            let config: WebConfigTransferPayload?
-            let error: String?
-        }
-
         guard let envelope = try? JSONDecoder().decode(KVGetEnvelope.self, from: data) else {
             AppErrorLogger.shared.log(
                 level: .error,
@@ -876,6 +900,11 @@ struct AppSettings: Codable, Equatable {
                 detail: String(data: data, encoding: .utf8) ?? ""
             )
             throw WebConfigTransferError.decodeFailed
+        }
+        if envelope.locked == true {
+            throw WebConfigTransferError.pinRequired(
+                envelope.message ?? "Cần nhập mã PIN đồng bộ để mở khóa cấu hình."
+            )
         }
         if envelope.available == false {
             throw WebConfigTransferError.cloudflareUnavailable
@@ -887,7 +916,10 @@ struct AppSettings: Codable, Equatable {
     }
 
     /// Đẩy toàn bộ cài đặt iPhone (Supabase + AI Key + Mẫu Zalo) lên Cloudflare KV để Web Laptop tự cập nhật
-    func pushToCloudflareWeb(endpoint: String = cloudflareConfigEndpoint) async throws -> String? {
+    func pushToCloudflareWeb(
+        pin: String? = nil,
+        endpoint: String = cloudflareConfigEndpoint
+    ) async throws -> String? {
         guard let url = URL(string: endpoint) else {
             throw WebConfigTransferError.cloudflareUnavailable
         }
@@ -901,16 +933,27 @@ struct AppSettings: Codable, Equatable {
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue(Self.cloudflareBrowserUserAgent, forHTTPHeaderField: "User-Agent")
+        let cleanPin = (pin ?? cloudSyncPin).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanPin.isEmpty {
+            req.setValue(cleanPin, forHTTPHeaderField: "X-BHX-Pin")
+        }
 
         let (data, response) = try await Self.sendCloudflareRequest(req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
 
         struct KVPutEnvelope: Codable {
             let ok: Bool?
+            let locked: Bool?
             let updatedAt: String?
             let message: String?
         }
         let envelope = try? JSONDecoder().decode(KVPutEnvelope.self, from: data)
+
+        if status == 401 || envelope?.locked == true {
+            throw WebConfigTransferError.pinRequired(
+                envelope?.message ?? "Sai hoặc thiếu mã PIN đồng bộ Cloudflare — hãy nhập mã PIN rồi bấm lại."
+            )
+        }
 
         guard (200...299).contains(status), envelope?.ok == true else {
             let errMsg = envelope?.message ?? String((String(data: data, encoding: .utf8) ?? "").prefix(180))

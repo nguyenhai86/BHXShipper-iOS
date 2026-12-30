@@ -11,6 +11,18 @@ function jsonResponse(data, status = 200) {
   })
 }
 
+function safeEqualStrings(a, b) {
+  const enc = new TextEncoder()
+  const ba = enc.encode(String(a))
+  const bb = enc.encode(String(b))
+  const maxLen = Math.max(ba.length, bb.length)
+  let diff = ba.length ^ bb.length
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (ba[i] || 0) ^ (bb[i] || 0)
+  }
+  return diff === 0
+}
+
 export async function onRequest(context) {
   const { request, env } = context
   const kv = env && env.BHX_CONFIG_KV
@@ -21,26 +33,51 @@ export async function onRequest(context) {
       headers: {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Allow-Headers': 'Content-Type, X-BHX-Pin',
       },
     })
   }
 
   if (!kv) {
-    return jsonResponse({ available: false, exists: false, config: null }, 200)
+    return jsonResponse({ available: false, locked: false, exists: false, config: null }, 200)
+  }
+
+  const requiredPin = env && typeof env.BHX_SYNC_PIN === 'string' ? env.BHX_SYNC_PIN.trim() : ''
+  const pinProtected = requiredPin.length > 0
+  if (pinProtected) {
+    const suppliedPin = (request.headers.get('x-bhx-pin') || '').trim()
+    if (!suppliedPin || !safeEqualStrings(suppliedPin, requiredPin)) {
+      if (request.method === 'GET') {
+        return jsonResponse(
+          {
+            available: true,
+            locked: true,
+            pinProtected: true,
+            exists: false,
+            config: null,
+            message: 'Cần nhập mã PIN đồng bộ để mở khóa cấu hình.',
+          },
+          401
+        )
+      }
+      return jsonResponse(
+        { ok: false, locked: true, pinProtected: true, message: 'Sai hoặc thiếu mã PIN đồng bộ Cloudflare.' },
+        401
+      )
+    }
   }
 
   if (request.method === 'GET') {
     try {
       const raw = await kv.get(KV_KEY, 'text')
       if (!raw) {
-        return jsonResponse({ available: true, exists: false, config: null }, 200)
+        return jsonResponse({ available: true, locked: false, pinProtected, exists: false, config: null }, 200)
       }
       const parsed = JSON.parse(raw)
-      return jsonResponse({ available: true, exists: true, config: parsed }, 200)
+      return jsonResponse({ available: true, locked: false, pinProtected, exists: true, config: parsed }, 200)
     } catch (err) {
       return jsonResponse(
-        { available: true, exists: false, error: err instanceof Error ? err.message : String(err) },
+        { available: true, locked: false, pinProtected, exists: false, error: err instanceof Error ? err.message : String(err) },
         500
       )
     }

@@ -62,8 +62,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
     pendingSyncCount,
     hasEnvPreconfigured,
     kvAvailable,
+    kvLocked,
+    cloudSyncPin,
     kvSavedAt,
     isSavingKv,
+    unlockCloudflareKV,
     saveConfigToCloudflareKV,
     clearCloudflareKV,
     applyTransferCode,
@@ -94,6 +97,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
   const zaloSectionRef = useRef<HTMLDivElement | null>(null)
   const logsSectionRef = useRef<HTMLDivElement | null>(null)
   const [showSupaKey, setShowSupaKey] = useState(false)
+  const [pinInput, setPinInput] = useState(() => cloudSyncPin)
+  const [showSyncPin, setShowSyncPin] = useState(false)
   const [testingSupa, setTestingSupa] = useState(false)
   const [supaStatus, setSupaStatus] = useState<{ ok: boolean; message: string } | null>(null)
   const [transferCodeInput, setTransferCodeInput] = useState('')
@@ -482,11 +487,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             </div>
           </div>
           {kvAvailable ? (
-            <span className="badge emerald">
-              {kvSavedAt
-                ? `Cloudflare KV đang bật · Lưu lúc ${shortDateTimeVN(kvSavedAt)}`
-                : 'Cloudflare KV đã sẵn sàng'}
-            </span>
+            kvLocked ? (
+              <span className="badge amber">
+                Đang khóa bằng mã PIN — Nhập PIN 1 lần để mở khóa
+              </span>
+            ) : (
+              <span className="badge emerald">
+                {kvSavedAt
+                  ? `Cloudflare KV bảo vệ PIN · Lưu lúc ${shortDateTimeVN(kvSavedAt)}`
+                  : 'Cloudflare KV đã mở khóa'}
+              </span>
+            )
           ) : hasEnvPreconfigured ? (
             <span className="badge emerald">Đã cài sẵn Key trên máy chủ</span>
           ) : null}
@@ -499,18 +510,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             style={{
               padding: 14,
               borderRadius: 12,
-              background: kvAvailable ? 'var(--brand-soft)' : 'var(--bg)',
-              border: `1px solid ${kvAvailable ? 'var(--brand-border)' : 'var(--border)'}`,
+              background: kvLocked ? 'var(--bg)' : kvAvailable ? 'var(--brand-soft)' : 'var(--bg)',
+              border: `1px solid ${kvLocked ? 'var(--warning, #f59e0b)' : kvAvailable ? 'var(--brand-border)' : 'var(--border)'}`,
               gap: 10,
             }}
           >
-            <div style={{ fontWeight: 800, fontSize: 13.5, color: kvAvailable ? 'var(--brand)' : 'var(--text)' }}>
-              Đồng bộ tự động Web ↔ iPhone qua Cloudflare KV (Khuyên dùng)
+            <div style={{ fontWeight: 800, fontSize: 13.5, color: kvLocked ? '#f59e0b' : kvAvailable ? 'var(--brand)' : 'var(--text)' }}>
+              Đồng bộ tự động Web ↔ iPhone qua Cloudflare KV (Bảo vệ PIN)
             </div>
             <div className="field-hint">
-              {kvAvailable ? (
+              {kvLocked ? (
                 <>
-                  Mọi thay đổi <strong>Supabase, AI Key (Gemini / OpenRouter / ChatGPT), Mẫu Zalo</strong> được lưu thẳng lên Cloudflare KV. Mở Web trên máy khác tự nhận sẵn — còn trên app <strong>iPhone</strong> chỉ cần vào Cài đặt → bấm <strong>&quot;Tải cài đặt từ Web về iPhone&quot;</strong> là nạp hết trong 1 chạm!
+                  Kho cấu hình Cloudflare đang được <strong>khóa bảo mật bằng mã PIN riêng</strong> để bảo vệ tuyệt đối API Key &amp; Supabase. Nhập mã PIN của bạn <strong>1 lần duy nhất</strong> trên trình duyệt này để tự động tải toàn bộ cài đặt!
+                </>
+              ) : kvAvailable ? (
+                <>
+                  Mọi thay đổi <strong>Supabase, AI Key (Gemini / OpenRouter / ChatGPT), Mẫu Zalo</strong> được lưu bảo mật bằng mã PIN trên Cloudflare KV. Sang máy mới hoặc trên <strong>iPhone</strong> chỉ cần nhập mã PIN 1 lần rồi bấm <strong>Tải cài đặt</strong> là nạp hết!
                 </>
               ) : (
                 <>
@@ -518,16 +533,62 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
                 </>
               )}
             </div>
+
+            {kvAvailable && (
+              <div className="row-stack" style={{ gap: 6 }}>
+                <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
+                  <input
+                    className="input mono"
+                    type={showSyncPin ? 'text' : 'password'}
+                    style={{ width: '100%', paddingRight: 34 }}
+                    placeholder="Nhập mã PIN đồng bộ Cloudflare..."
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && pinInput.trim()) {
+                        void unlockCloudflareKV(pinInput)
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    aria-label="Hiện hoặc ẩn mã PIN"
+                    onClick={() => setShowSyncPin((v) => !v)}
+                    style={{
+                      position: 'absolute',
+                      right: 8,
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--muted)',
+                      cursor: 'pointer',
+                      padding: 2,
+                      display: 'inline-flex',
+                    }}
+                  >
+                    {showSyncPin ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+                <button
+                  className={kvLocked ? 'btn btn-primary' : 'btn btn-sm'}
+                  disabled={isSavingKv || !pinInput.trim()}
+                  onClick={() => void unlockCloudflareKV(pinInput)}
+                >
+                  {isSavingKv ? <Loader2 size={14} className="spin" /> : <KeyRound size={14} />}
+                  {kvLocked ? 'Mở khóa & Tải Key' : 'Đổi / Tải lại bằng PIN'}
+                </button>
+              </div>
+            )}
+
             <div className="row-stack">
               <button
                 className="btn btn-primary"
-                disabled={!kvAvailable || isSavingKv}
+                disabled={!kvAvailable || kvLocked || isSavingKv}
                 onClick={() => void saveConfigToCloudflareKV()}
               >
                 {isSavingKv ? <Loader2 size={14} className="spin" /> : <Cloud size={14} />}
                 Lưu toàn bộ Key &amp; Mẫu Zalo lên Cloudflare
               </button>
-              {kvAvailable && kvSavedAt && (
+              {kvAvailable && !kvLocked && kvSavedAt && (
                 <button
                   className="btn btn-sm btn-danger"
                   disabled={isSavingKv}
