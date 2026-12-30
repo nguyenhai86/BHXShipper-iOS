@@ -784,7 +784,6 @@ struct SettingsView: View {
         }
     }
 
-    @MainActor
     private func applyImportedWebCode(_ rawCode: String) -> String? {
         var updated = draftSettings
         do {

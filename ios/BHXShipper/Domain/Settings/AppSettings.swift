@@ -844,7 +844,7 @@ struct AppSettings: Codable, Equatable {
     /// Tải toàn bộ cài đặt Web (Supabase + AI Key + Mẫu Zalo) trực tiếp từ Cloudflare KV trong 1 chạm
     static func fetchFromCloudflareWeb(
         pin: String = "",
-        endpoint: String = cloudflareConfigEndpoint
+        endpoint: String = AppSettings.cloudflareConfigEndpoint
     ) async throws -> WebConfigTransferPayload {
         guard let url = URL(string: endpoint) else {
             throw WebConfigTransferError.cloudflareUnavailable
@@ -853,13 +853,13 @@ struct AppSettings: Codable, Equatable {
         req.httpMethod = "GET"
         req.timeoutInterval = 15
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(cloudflareBrowserUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.cloudflareBrowserUserAgent, forHTTPHeaderField: "User-Agent")
         let cleanPin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanPin.isEmpty {
             req.setValue(cleanPin, forHTTPHeaderField: "X-BHX-Pin")
         }
 
-        let (data, response) = try await sendCloudflareRequest(req)
+        let (data, response) = try await Self.sendCloudflareRequest(req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
 
         struct KVGetEnvelope: Codable {
@@ -879,16 +879,16 @@ struct AppSettings: Codable, Equatable {
         }
 
         guard (200...299).contains(status) else {
-            let msg = String(data: data, encoding: .utf8)?.prefix(180) ?? ""
+            let msg = String((String(data: data, encoding: .utf8) ?? "").prefix(180))
             AppErrorLogger.shared.log(
                 level: .error,
                 category: .sync,
                 source: "AppSettings.fetchFromCloudflareWeb",
                 message: "Tải cài đặt từ Cloudflare KV thất bại (HTTP \(status))",
-                detail: String(msg),
+                detail: msg,
                 httpStatus: status
             )
-            throw WebConfigTransferError.httpError(status, String(msg))
+            throw WebConfigTransferError.httpError(status, msg)
         }
 
         guard let envelope = try? JSONDecoder().decode(KVGetEnvelope.self, from: data) else {
@@ -918,7 +918,7 @@ struct AppSettings: Codable, Equatable {
     /// Đẩy toàn bộ cài đặt iPhone (Supabase + AI Key + Mẫu Zalo) lên Cloudflare KV để Web Laptop tự cập nhật
     func pushToCloudflareWeb(
         pin: String? = nil,
-        endpoint: String = cloudflareConfigEndpoint
+        endpoint: String = AppSettings.cloudflareConfigEndpoint
     ) async throws -> String? {
         guard let url = URL(string: endpoint) else {
             throw WebConfigTransferError.cloudflareUnavailable
