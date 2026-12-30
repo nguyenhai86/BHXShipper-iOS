@@ -806,7 +806,7 @@ struct SettingsView: View {
         } catch {
             BHXHaptic.warning()
             AppErrorLogger.shared.log(
-                level: .warning,
+                level: .warn,
                 category: .sync,
                 source: "SettingsView.applyImportedWebCode",
                 message: "Không nạp được mã cấu hình BHXCFG từ Web",
