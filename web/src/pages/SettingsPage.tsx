@@ -505,16 +505,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             }}
           >
             <div style={{ fontWeight: 800, fontSize: 13.5, color: kvAvailable ? 'var(--brand)' : 'var(--text)' }}>
-              Đồng bộ tự động mọi máy qua Cloudflare KV (Khuyên dùng)
+              Đồng bộ tự động Web ↔ iPhone qua Cloudflare KV (Khuyên dùng)
             </div>
             <div className="field-hint">
               {kvAvailable ? (
                 <>
-                  Mọi thay đổi <strong>Supabase, Gemini Key, Mẫu Zalo</strong> sẽ được lưu thẳng vào kho KV riêng trên tài khoản Cloudflare của bạn. Sang máy tính khác mở đúng link web là <strong>tự có hết Key &amp; tự kéo đơn từ iPhone</strong> — không đăng nhập, không nhập lại!
+                  Mọi thay đổi <strong>Supabase, AI Key (Gemini / OpenRouter / ChatGPT), Mẫu Zalo</strong> được lưu thẳng lên Cloudflare KV. Mở Web trên máy khác tự nhận sẵn — còn trên app <strong>iPhone</strong> chỉ cần vào Cài đặt → bấm <strong>&quot;Tải cài đặt từ Web về iPhone&quot;</strong> là nạp hết trong 1 chạm!
                 </>
               ) : (
                 <>
-                  Khi chạy trên <strong>Cloudflare Pages</strong> có gắn <code>BHX_CONFIG_KV</code>, bạn chỉ cần bấm nút lưu 1 lần duy nhất để mọi máy mở web đều tự nhận sẵn toàn bộ Key.
+                  Khi chạy trên <strong>Cloudflare Pages</strong> có gắn <code>BHX_CONFIG_KV</code>, bạn chỉ cần bấm nút lưu 1 lần duy nhất để cả Web lẫn iPhone tự nhận sẵn toàn bộ Key.
                 </>
               )}
             </div>
@@ -543,7 +543,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             </div>
           </div>
 
-          {/* Secondary: 1-Touch Magic Link & Code from iPhone */}
+          {/* Secondary: 1-Touch Magic Link & Code Web <-> iPhone */}
           <div
             className="col-stack"
             style={{
@@ -555,10 +555,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             }}
           >
             <div style={{ fontWeight: 800, fontSize: 13.5 }}>
-              Nạp nhanh từ iPhone / Dự phòng Link 1 chạm
+              Xuất / Nhập nhanh bằng mã BHXCFG (Web ↔ iPhone)
             </div>
             <div className="field-hint">
-              Bạn cũng có thể dán mã <code>BHXCFG1/2:...</code> xuất từ iPhone vào đây (hệ thống tự lưu lên Cloudflare KV luôn) hoặc copy Link Riêng làm bản dự phòng trong Zalo.
+              Bấm <strong>Copy mã nén (BHXCFG2)</strong> hoặc <strong>Copy Link Riêng</strong> gửi qua Zalo sang iPhone rồi vào app iPhone → <em>Dán mã BHXCFG / Link từ Web</em>. Ngược lại có thể dán mã từ iPhone vào ô dưới.
             </div>
 
             <div className="row-stack">
@@ -566,7 +566,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
                 <Link2 size={13} /> Copy Link Riêng
               </button>
               <button className="btn btn-sm" onClick={() => void handleCopyTransferCode()}>
-                <Copy size={13} /> Copy mã nén
+                <Copy size={13} /> Copy mã sang iPhone (BHXCFG2)
               </button>
             </div>
 

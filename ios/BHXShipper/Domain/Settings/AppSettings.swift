@@ -522,29 +522,88 @@ struct AppSettings: Codable, Equatable {
         CellularHTTPClient.shared.forceCellularOnly = copy.forceCellularOnly
     }
 
-    /// Tạo mã cấu hình 1 chạm `BHXCFG1:...` chứa Supabase + toàn bộ Gemini API Key + Mẫu Zalo công thức để dán sang Web Laptop
-    func makeWebTransferCode() -> String? {
-        struct WebGeminiKeyPayload: Codable {
-            let id: String
-            let name: String
-            let apiKey: String
-            let model: String
-            let isEnabled: Bool
+    // MARK: - Đồng bộ Cài đặt 2 chiều Web Laptop ↔ iPhone (Cloudflare KV & Mã BHXCFG1/2)
+
+    static let cloudflareConfigEndpoint = "https://bhx-hai86-ship.pages.dev/api/cloud-config"
+    private static let cloudflareBrowserUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 BHXShipper/5.0"
+
+    struct WebConfigKeyItem: Codable {
+        let id: String?
+        let name: String?
+        let apiKey: String?
+        let model: String?
+        let isEnabled: Bool?
+    }
+
+    struct WebConfigTemplateItem: Codable {
+        let id: String?
+        let title: String?
+        let category: String?
+        let body: String?
+    }
+
+    struct WebConfigTransferPayload: Codable {
+        let v: Int?
+        let supabaseUrl: String?
+        let supabaseAnonKey: String?
+        let cloudSyncEnabled: Bool?
+        let geminiKeyEntries: [WebConfigKeyItem]?
+        let zaloTemplates: [WebConfigTemplateItem]?
+        let dailyOrderGoal: Int?
+        let estimatedBonusPerOrder: Int?
+        let openingChangeFund: Int?
+        let theme: String?
+        let updatedAt: String?
+    }
+
+    struct WebConfigImportSummary {
+        let supabaseConfigured: Bool
+        let totalKeys: Int
+        let enabledKeys: Int
+        let templateCount: Int
+        let updatedAt: String?
+    }
+
+    enum WebConfigTransferError: LocalizedError {
+        case emptyInput
+        case invalidFormat
+        case decompressFailed
+        case decodeFailed
+        case cloudflareUnavailable
+        case cloudflareEmpty
+        case httpError(Int, String)
+
+        var errorDescription: String? {
+            switch self {
+            case .emptyInput:
+                return "Mã cấu hình đang trống."
+            case .invalidFormat:
+                return "Mã không hợp lệ. Mã đúng bắt đầu bằng BHXCFG1:, BHXCFG2: hoặc là Link #setup=..."
+            case .decompressFailed:
+                return "Không giải nén được mã BHXCFG2 (có thể bị thiếu ký tự khi copy)."
+            case .decodeFailed:
+                return "Không đọc được dữ liệu JSON cấu hình từ Web."
+            case .cloudflareUnavailable:
+                return "Kho cấu hình Cloudflare KV hiện chưa sẵn sàng."
+            case .cloudflareEmpty:
+                return "Chưa có bản lưu nào trên Cloudflare KV. Hãy vào Web → Cài đặt → bấm 'Lưu toàn bộ Key & Mẫu Zalo lên Cloudflare' trước."
+            case .httpError(let code, let msg):
+                return msg.isEmpty ? "Lỗi máy chủ Cloudflare (HTTP \(code))." : "HTTP \(code): \(msg)"
+            }
         }
-        struct WebTransferPayload: Codable {
-            let v: Int
-            let supabaseUrl: String
-            let supabaseAnonKey: String
-            let cloudSyncEnabled: Bool
-            let geminiKeyEntries: [WebGeminiKeyPayload]
-            let zaloTemplates: [ZaloQuickTemplate]
-            let dailyOrderGoal: Int
-            let estimatedBonusPerOrder: Int
-            let openingChangeFund: Int
+    }
+
+    private func buildWebConfigPayload() -> WebConfigTransferPayload {
+        let sourceEntries: [GeminiAPIKeyEntry]
+        let nonEmptyStored = geminiKeyEntries.filter { !$0.cleanedKey.isEmpty }
+        if !nonEmptyStored.isEmpty {
+            sourceEntries = nonEmptyStored
+        } else {
+            sourceEntries = activeGeminiKeyEntries
         }
 
-        let cleanKeys = activeGeminiKeyEntries.map { entry in
-            WebGeminiKeyPayload(
+        let cleanKeys = sourceEntries.map { entry in
+            WebConfigKeyItem(
                 id: entry.id,
                 name: entry.displayName,
                 apiKey: entry.cleanedKey,
@@ -552,19 +611,34 @@ struct AppSettings: Codable, Equatable {
                 isEnabled: entry.isEnabled
             )
         }
+        let cleanTemplates = zaloTemplates.map { tpl in
+            WebConfigTemplateItem(
+                id: tpl.id,
+                title: tpl.title,
+                category: tpl.category.rawValue,
+                body: tpl.body
+            )
+        }
         let cleanUrl = supabaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAnon = supabaseAnonKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let payload = WebTransferPayload(
+        return WebConfigTransferPayload(
             v: 1,
             supabaseUrl: cleanUrl,
             supabaseAnonKey: cleanAnon,
             cloudSyncEnabled: !cleanUrl.isEmpty && !cleanAnon.isEmpty,
             geminiKeyEntries: cleanKeys,
-            zaloTemplates: zaloTemplates,
+            zaloTemplates: cleanTemplates,
             dailyOrderGoal: dailyOrderGoal,
             estimatedBonusPerOrder: estimatedBonusPerOrder,
-            openingChangeFund: openingChangeFund
+            openingChangeFund: openingChangeFund,
+            theme: visualVibe.isDark ? "dark" : "light",
+            updatedAt: nil
         )
+    }
+
+    /// Tạo mã cấu hình 1 chạm `BHXCFG1:...` chứa Supabase + toàn bộ AI API Key + Mẫu Zalo công thức để dán sang Web Laptop
+    func makeWebTransferCode() -> String? {
+        let payload = buildWebConfigPayload()
         guard let data = try? JSONEncoder().encode(payload) else { return nil }
         let b64url = data.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
@@ -579,5 +653,340 @@ struct AppSettings: Codable, Equatable {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.~:"))
         let encoded = code.addingPercentEncoding(withAllowedCharacters: allowed) ?? code
         return "\(baseURL)/#setup=\(encoded)"
+    }
+
+    /// Áp dụng payload cấu hình từ Web Laptop / Cloudflare KV vào `AppSettings` iPhone
+    @discardableResult
+    mutating func applyWebConfigPayload(_ payload: WebConfigTransferPayload) -> WebConfigImportSummary {
+        let stripSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'`"))
+
+        if let rawUrl = payload.supabaseUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUrl.isEmpty {
+            var normalized = rawUrl
+            while normalized.hasSuffix("/") { normalized.removeLast() }
+            if !normalized.lowercased().hasPrefix("http://") && !normalized.lowercased().hasPrefix("https://") {
+                normalized = "https://\(normalized)"
+            }
+            self.supabaseUrl = normalized
+        }
+
+        if let rawAnon = payload.supabaseAnonKey {
+            let cleanedAnon = rawAnon.components(separatedBy: stripSet).joined()
+            if !cleanedAnon.isEmpty {
+                self.supabaseAnonKey = cleanedAnon
+            }
+        }
+
+        let hasSupa = !self.supabaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !self.supabaseAnonKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasSupa {
+            self.cloudSyncEnabled = true
+        }
+
+        let knownModels = Set(GeminiModelOption.allCases.filter { $0 != .custom }.map(\.rawValue))
+        var importedKeys: [GeminiAPIKeyEntry] = []
+        if let rawKeys = payload.geminiKeyEntries {
+            for (idx, item) in rawKeys.prefix(30).enumerated() {
+                let cleanedKey = (item.apiKey ?? "").components(separatedBy: stripSet).joined()
+                guard !cleanedKey.isEmpty else { continue }
+                let id = (item.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = (item.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawModel = (item.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let modelField: String
+                let customModelField: String
+                if !rawModel.isEmpty {
+                    if knownModels.contains(rawModel) {
+                        modelField = rawModel
+                        customModelField = ""
+                    } else {
+                        modelField = GeminiModelOption.custom.rawValue
+                        customModelField = rawModel
+                    }
+                } else {
+                    let keyLower = cleanedKey.lowercased()
+                    if keyLower.hasPrefix("sk-or-") {
+                        modelField = GeminiModelOption.openRouterFreeAuto.rawValue
+                    } else if keyLower.hasPrefix("gsk_") {
+                        modelField = GeminiModelOption.groqQwen38.rawValue
+                    } else if keyLower.hasPrefix("sk-") {
+                        modelField = GeminiModelOption.gpt4oMini.rawValue
+                    } else {
+                        modelField = GeminiModelOption.flashLite35.rawValue
+                    }
+                    customModelField = ""
+                }
+
+                importedKeys.append(
+                    GeminiAPIKeyEntry(
+                        id: id.isEmpty ? UUID().uuidString : id,
+                        name: name.isEmpty ? "Key #\(idx + 1)" : name,
+                        apiKey: cleanedKey,
+                        model: modelField,
+                        customModel: customModelField,
+                        isEnabled: item.isEnabled ?? true
+                    )
+                )
+            }
+        }
+
+        if !importedKeys.isEmpty {
+            self.geminiKeyEntries = importedKeys
+            let active = self.activeGeminiKeyEntries
+            self.geminiApiKey = active.map { $0.cleanedKey }.joined(separator: "\n")
+            if let first = active.first {
+                self.geminiModel = first.model
+                self.customGeminiModel = first.customModel
+            }
+        }
+
+        var importedTemplates: [ZaloQuickTemplate] = []
+        if let rawTemplates = payload.zaloTemplates {
+            for item in rawTemplates.prefix(40) {
+                let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let body = (item.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty && !body.isEmpty else { continue }
+                let id = (item.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let cat = ZaloTemplateCategory(rawValue: item.category ?? "") ?? .custom
+                importedTemplates.append(
+                    ZaloQuickTemplate(
+                        id: id.isEmpty ? UUID().uuidString : id,
+                        title: title,
+                        category: cat,
+                        body: body
+                    )
+                )
+            }
+        }
+        if !importedTemplates.isEmpty {
+            self.zaloTemplates = importedTemplates
+        }
+
+        if let goal = payload.dailyOrderGoal, goal >= 0, goal <= 500 {
+            self.dailyOrderGoal = goal
+        }
+        if let bonus = payload.estimatedBonusPerOrder, bonus >= 0, bonus <= 1_000_000 {
+            self.estimatedBonusPerOrder = bonus
+        }
+        if let fund = payload.openingChangeFund, fund >= 0, fund <= 50_000_000 {
+            self.openingChangeFund = fund
+        }
+
+        let enabledCount = importedKeys.filter { $0.isValid }.count
+        return WebConfigImportSummary(
+            supabaseConfigured: hasSupa,
+            totalKeys: importedKeys.count,
+            enabledKeys: enabledCount,
+            templateCount: importedTemplates.count,
+            updatedAt: payload.updatedAt
+        )
+    }
+
+    /// Giải mã chuỗi `BHXCFG2:...` (gzip), `BHXCFG1:...`, Link `#setup=...` hoặc JSON xuất từ Web Laptop và nạp vào iPhone
+    @discardableResult
+    mutating func applyWebTransferCode(_ rawInput: String) throws -> WebConfigImportSummary {
+        var input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { throw WebConfigTransferError.emptyInput }
+
+        if let setupRange = input.range(of: "#setup=") {
+            var after = String(input[setupRange.upperBound...])
+            if let amp = after.firstIndex(of: "&") {
+                after = String(after[..<amp])
+            }
+            input = (after.removingPercentEncoding ?? after).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if let r2 = input.range(of: "BHXCFG2:") {
+            input = String(input[r2.lowerBound...])
+        } else if let r1 = input.range(of: "BHXCFG1:") {
+            input = String(input[r1.lowerBound...])
+        }
+
+        let jsonData: Data
+        if input.hasPrefix("BHXCFG2:") {
+            let encoded = String(input.dropFirst("BHXCFG2:".count))
+                .components(separatedBy: .whitespacesAndNewlines)
+                .joined()
+            guard let rawCompressed = Self.decodeBase64URL(encoded) else {
+                throw WebConfigTransferError.invalidFormat
+            }
+            guard let inflated = Self.decompressRFC1952Gzip(rawCompressed) else {
+                throw WebConfigTransferError.decompressFailed
+            }
+            jsonData = inflated
+        } else if input.hasPrefix("BHXCFG1:") {
+            let encoded = String(input.dropFirst("BHXCFG1:".count))
+                .components(separatedBy: .whitespacesAndNewlines)
+                .joined()
+            guard let decoded = Self.decodeBase64URL(encoded) else {
+                throw WebConfigTransferError.invalidFormat
+            }
+            jsonData = decoded
+        } else if input.hasPrefix("{") {
+            guard let d = input.data(using: .utf8) else {
+                throw WebConfigTransferError.decodeFailed
+            }
+            jsonData = d
+        } else {
+            throw WebConfigTransferError.invalidFormat
+        }
+
+        guard let payload = try? JSONDecoder().decode(WebConfigTransferPayload.self, from: jsonData) else {
+            throw WebConfigTransferError.decodeFailed
+        }
+        return applyWebConfigPayload(payload)
+    }
+
+    /// Tải toàn bộ cài đặt Web (Supabase + AI Key + Mẫu Zalo) trực tiếp từ Cloudflare KV trong 1 chạm
+    static func fetchFromCloudflareWeb(endpoint: String = cloudflareConfigEndpoint) async throws -> WebConfigTransferPayload {
+        guard let url = URL(string: endpoint) else {
+            throw WebConfigTransferError.cloudflareUnavailable
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 15
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(cloudflareBrowserUserAgent, forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await sendCloudflareRequest(req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200...299).contains(status) else {
+            let msg = String(data: data, encoding: .utf8)?.prefix(180) ?? ""
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .sync,
+                source: "AppSettings.fetchFromCloudflareWeb",
+                message: "Tải cài đặt từ Cloudflare KV thất bại (HTTP \(status))",
+                detail: String(msg),
+                httpStatus: status
+            )
+            throw WebConfigTransferError.httpError(status, String(msg))
+        }
+
+        struct KVGetEnvelope: Codable {
+            let available: Bool?
+            let exists: Bool?
+            let config: WebConfigTransferPayload?
+            let error: String?
+        }
+
+        guard let envelope = try? JSONDecoder().decode(KVGetEnvelope.self, from: data) else {
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .sync,
+                source: "AppSettings.fetchFromCloudflareWeb",
+                message: "Phản hồi Cloudflare KV không đúng định dạng JSON",
+                detail: String(data: data, encoding: .utf8) ?? ""
+            )
+            throw WebConfigTransferError.decodeFailed
+        }
+        if envelope.available == false {
+            throw WebConfigTransferError.cloudflareUnavailable
+        }
+        guard envelope.exists == true, let cfg = envelope.config else {
+            throw WebConfigTransferError.cloudflareEmpty
+        }
+        return cfg
+    }
+
+    /// Đẩy toàn bộ cài đặt iPhone (Supabase + AI Key + Mẫu Zalo) lên Cloudflare KV để Web Laptop tự cập nhật
+    func pushToCloudflareWeb(endpoint: String = cloudflareConfigEndpoint) async throws -> String? {
+        guard let url = URL(string: endpoint) else {
+            throw WebConfigTransferError.cloudflareUnavailable
+        }
+        let payload = buildWebConfigPayload()
+        let bodyData = try JSONEncoder().encode(payload)
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "PUT"
+        req.timeoutInterval = 18
+        req.httpBody = bodyData
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(Self.cloudflareBrowserUserAgent, forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await Self.sendCloudflareRequest(req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+
+        struct KVPutEnvelope: Codable {
+            let ok: Bool?
+            let updatedAt: String?
+            let message: String?
+        }
+        let envelope = try? JSONDecoder().decode(KVPutEnvelope.self, from: data)
+
+        guard (200...299).contains(status), envelope?.ok == true else {
+            let errMsg = envelope?.message ?? String((String(data: data, encoding: .utf8) ?? "").prefix(180))
+            AppErrorLogger.shared.log(
+                level: .error,
+                category: .sync,
+                source: "AppSettings.pushToCloudflareWeb",
+                message: "Đẩy cài đặt lên Cloudflare KV thất bại (HTTP \(status))",
+                detail: errMsg,
+                httpStatus: status
+            )
+            throw WebConfigTransferError.httpError(status, errMsg)
+        }
+        return envelope?.updatedAt
+    }
+
+    /// Gửi request tới Cloudflare Pages: ưu tiên chế độ mạng hiện tại, tự dự phòng sang Wi-Fi/mọi mạng nếu đang cài mới ở nhà không có sóng 4G
+    private static func sendCloudflareRequest(_ req: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await CellularHTTPClient.shared.data(for: req)
+        } catch {
+            if CellularHTTPClient.shared.forceCellularOnly {
+                return try await CellularHTTPClient.shared.data(for: req, forceCellularOverride: false)
+            }
+            throw error
+        }
+    }
+
+    private static func decodeBase64URL(_ b64url: String) -> Data? {
+        var b64 = b64url
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = b64.count % 4
+        if remainder > 0 {
+            b64 += String(repeating: "=", count: 4 - remainder)
+        }
+        return Data(base64Encoded: b64, options: [.ignoreUnknownCharacters])
+    }
+
+    private static func decompressRFC1952Gzip(_ data: Data) -> Data? {
+        guard data.count >= 18 else { return nil }
+        return data.withUnsafeBytes { rawBuf -> Data? in
+            let bytes = rawBuf.bindMemory(to: UInt8.self)
+            guard bytes.count >= 18,
+                  bytes[0] == 0x1F,
+                  bytes[1] == 0x8B,
+                  bytes[2] == 0x08 else {
+                return nil
+            }
+            let flags = bytes[3]
+            var offset = 10
+            let limit = bytes.count - 8
+
+            if (flags & 0x04) != 0 {
+                guard offset + 2 <= limit else { return nil }
+                let xlen = Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)
+                offset += 2 + xlen
+                guard offset <= limit else { return nil }
+            }
+            if (flags & 0x08) != 0 {
+                while offset < limit && bytes[offset] != 0 { offset += 1 }
+                offset += 1
+                guard offset <= limit else { return nil }
+            }
+            if (flags & 0x10) != 0 {
+                while offset < limit && bytes[offset] != 0 { offset += 1 }
+                offset += 1
+                guard offset <= limit else { return nil }
+            }
+            if (flags & 0x02) != 0 {
+                offset += 2
+                guard offset <= limit else { return nil }
+            }
+
+            let rawDeflate = Data(data[data.index(data.startIndex, offsetBy: offset)..<data.index(data.startIndex, offsetBy: limit)])
+            return try? (rawDeflate as NSData).decompressed(using: .zlib) as Data
+        }
     }
 }

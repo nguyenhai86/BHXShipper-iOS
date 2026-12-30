@@ -21,6 +21,12 @@ struct SettingsView: View {
     @State private var storeMapsLinkInput = ""
     @State private var logErrorCount: Int = AppErrorLogger.shared.errorCount()
     @State private var logTotalCount: Int = AppErrorLogger.shared.allEntries().count
+    @State private var isPullingWebConfig = false
+    @State private var isPushingWebConfig = false
+    @State private var showImportCodeSheet = false
+    @State private var importCodeInput = ""
+    @State private var webSyncStatusText: String? = nil
+    @State private var webSyncStatusIsError = false
 
     private var reminderTimeBinding: Binding<Date> {
         Binding(
@@ -445,6 +451,57 @@ struct SettingsView: View {
                         }
                     }
 
+                }
+
+                // 2.5. Đồng bộ Cài đặt 2 chiều Web Laptop ↔ iPhone (Cloudflare KV & Mã BHXCFG1/2)
+                Section {
+                    Button {
+                        Task { await pullConfigFromWeb() }
+                    } label: {
+                        HStack(spacing: 10) {
+                            if isPullingWebConfig {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .foregroundColor(BHXTheme.emerald)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(isPullingWebConfig ? "Đang tải cài đặt từ Web..." : "Tải cài đặt từ Web về iPhone")
+                                    .fontWeight(.bold)
+                                    .foregroundColor(BHXTheme.emerald)
+                                Text("1 chạm nạp hết Supabase + AI Key + Mẫu Zalo từ Cloudflare")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(isPullingWebConfig || isPushingWebConfig)
+
+                    Button {
+                        Task { await pushConfigToWeb() }
+                    } label: {
+                        HStack(spacing: 10) {
+                            if isPushingWebConfig {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "arrow.up.circle")
+                                    .foregroundColor(.blue)
+                            }
+                            Text(isPushingWebConfig ? "Đang đẩy cài đặt lên Web..." : "Đẩy cài đặt iPhone lên Web (Cloudflare)")
+                                .fontWeight(.semibold)
+                                .foregroundColor(.blue)
+                        }
+                    }
+                    .disabled(isPullingWebConfig || isPushingWebConfig)
+
+                    Button {
+                        importCodeInput = ""
+                        showImportCodeSheet = true
+                    } label: {
+                        Label("Dán mã BHXCFG / Link từ Web", systemImage: "doc.on.clipboard")
+                            .fontWeight(.medium)
+                    }
+
                     Button {
                         saveSettings()
                         if let link = draftSettings.makeWebMagicLink() {
@@ -453,9 +510,19 @@ struct SettingsView: View {
                         }
                     } label: {
                         Label("Copy Link chuyển Key sang Web Laptop", systemImage: "laptopcomputer.and.iphone")
-                            .fontWeight(.semibold)
-                            .foregroundColor(BHXTheme.emerald)
+                            .fontWeight(.medium)
+                            .foregroundColor(.secondary)
                     }
+
+                    if let statusMsg = webSyncStatusText {
+                        Text(statusMsg)
+                            .font(.caption)
+                            .foregroundColor(webSyncStatusIsError ? .red : BHXTheme.emerald)
+                    }
+                } header: {
+                    Text("Đồng bộ Cài đặt Web ↔ iPhone")
+                } footer: {
+                    Text("Cài mới app trên iPhone chỉ cần bấm 'Tải cài đặt từ Web về iPhone' là tự nhận toàn bộ AI Key (Gemini, OpenRouter, ChatGPT), Supabase & Mẫu Zalo mà không cần nhập tay.")
                 }
 
                 // 3. Dữ liệu & Thu ngân (6 bảng chuẩn V4.0)
@@ -621,6 +688,108 @@ struct SettingsView: View {
                 Text("Ảnh chưa lên Cloud sẽ không bị xóa.")
             }
         }
+        .sheet(isPresented: $showImportCodeSheet) {
+            WebConfigCodeImportSheet(
+                codeInput: $importCodeInput,
+                onApply: { rawCode in
+                    applyImportedWebCode(rawCode)
+                }
+            )
+        }
+    }
+
+    @MainActor
+    private func pullConfigFromWeb() async {
+        guard !isPullingWebConfig else { return }
+        isPullingWebConfig = true
+        webSyncStatusText = nil
+        webSyncStatusIsError = false
+        defer { isPullingWebConfig = false }
+
+        do {
+            let payload = try await AppSettings.fetchFromCloudflareWeb()
+            var updated = draftSettings
+            let summary = updated.applyWebConfigPayload(payload)
+            draftSettings = updated
+            saveSettings()
+            BHXHaptic.success()
+
+            let supaPart = summary.supabaseConfigured ? "Supabase OK" : "Chưa có Supabase"
+            let status = "Đã nạp từ Web: \(summary.enabledKeys)/\(summary.totalKeys) AI Key đang bật, \(supaPart), \(summary.templateCount) mẫu Zalo."
+            webSyncStatusText = status
+            webSyncStatusIsError = false
+            store.showToast(status)
+
+            if summary.supabaseConfigured && store.orders.isEmpty {
+                await store.pullFromCloud()
+            }
+        } catch {
+            BHXHaptic.warning()
+            let errText = error.localizedDescription
+            webSyncStatusText = "Lỗi tải từ Web: \(errText)"
+            webSyncStatusIsError = true
+            store.showToast("Lỗi tải từ Web: \(errText)")
+        }
+    }
+
+    @MainActor
+    private func pushConfigToWeb() async {
+        guard !isPushingWebConfig else { return }
+        saveSettings()
+        isPushingWebConfig = true
+        webSyncStatusText = nil
+        webSyncStatusIsError = false
+        defer { isPushingWebConfig = false }
+
+        let snapshot = draftSettings
+        do {
+            _ = try await snapshot.pushToCloudflareWeb()
+            BHXHaptic.success()
+            let keyCount = snapshot.activeGeminiKeyEntries.count
+            let status = "Đã đẩy \(keyCount) AI Key, Supabase & \(snapshot.zaloTemplates.count) mẫu Zalo lên Web (Cloudflare)!"
+            webSyncStatusText = status
+            webSyncStatusIsError = false
+            store.showToast(status)
+        } catch {
+            BHXHaptic.warning()
+            let errText = error.localizedDescription
+            webSyncStatusText = "Lỗi đẩy lên Web: \(errText)"
+            webSyncStatusIsError = true
+            store.showToast("Lỗi đẩy lên Web: \(errText)")
+        }
+    }
+
+    @MainActor
+    private func applyImportedWebCode(_ rawCode: String) -> String? {
+        var updated = draftSettings
+        do {
+            let summary = try updated.applyWebTransferCode(rawCode)
+            draftSettings = updated
+            saveSettings()
+            BHXHaptic.success()
+
+            let supaPart = summary.supabaseConfigured ? "Supabase OK" : "Chưa có Supabase"
+            let status = "Đã nạp mã từ Web: \(summary.enabledKeys)/\(summary.totalKeys) AI Key, \(supaPart), \(summary.templateCount) mẫu Zalo."
+            webSyncStatusText = status
+            webSyncStatusIsError = false
+            showImportCodeSheet = false
+            store.showToast(status)
+
+            if summary.supabaseConfigured && store.orders.isEmpty {
+                Task { await store.pullFromCloud() }
+            }
+            return nil
+        } catch {
+            BHXHaptic.warning()
+            AppErrorLogger.shared.log(
+                level: .warning,
+                category: .sync,
+                source: "SettingsView.applyImportedWebCode",
+                message: "Không nạp được mã cấu hình BHXCFG từ Web",
+                detail: error.localizedDescription
+            )
+            return error.localizedDescription
+        }
     }
 
     private func vibePreviewGradient(for option: VisualVibeOption) -> LinearGradient {
@@ -678,6 +847,71 @@ struct SettingsView: View {
                 detail: error.localizedDescription
             )
             store.showToast("Lỗi xuất backup")
+        }
+    }
+}
+
+// MARK: - Sheet dán mã cấu hình BHXCFG1 / BHXCFG2 / Link từ Web Laptop
+
+private struct WebConfigCodeImportSheet: View {
+    @Binding var codeInput: String
+    let onApply: (String) -> String?
+    @Environment(\.dismiss) private var dismiss
+    @State private var errorMessage: String? = nil
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Button {
+                        if let clip = UIPasteboard.general.string, !clip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            codeInput = clip
+                            errorMessage = onApply(clip)
+                        } else {
+                            errorMessage = "Clipboard đang trống — hãy copy mã BHXCFG hoặc Link Riêng từ Web trước."
+                        }
+                    } label: {
+                        Label("Dán từ Clipboard & Nạp ngay", systemImage: "doc.on.clipboard.fill")
+                            .fontWeight(.bold)
+                            .foregroundColor(BHXTheme.emerald)
+                    }
+                } header: {
+                    Text("Nạp nhanh 1 chạm")
+                } footer: {
+                    Text("Trên Web Laptop vào Cài đặt → bấm 'Copy mã nén' (BHXCFG2) hoặc 'Copy Link Riêng', gửi qua Zalo sang iPhone rồi copy và bấm nút trên.")
+                }
+
+                Section("Hoặc dán thủ công vào ô dưới") {
+                    TextEditor(text: $codeInput)
+                        .font(.caption.monospaced())
+                        .frame(minHeight: 110)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    Button {
+                        errorMessage = onApply(codeInput)
+                    } label: {
+                        Label("Nạp mã cấu hình", systemImage: "checkmark.circle.fill")
+                            .fontWeight(.semibold)
+                    }
+                    .disabled(codeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if let err = errorMessage {
+                    Section {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
+                }
+            }
+            .navigationTitle("Nhập cài đặt từ Web")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
         }
     }
 }
