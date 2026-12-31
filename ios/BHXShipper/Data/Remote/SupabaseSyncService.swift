@@ -1023,6 +1023,7 @@ final class SupabaseSyncService {
             "id": c.id,
             "name": c.name,
             "is_safe_deposit": c.isSafeDeposit,
+            "is_active": c.isSafeDeposit ? true : c.isActive,
             "created_at": c.createdAt.iso8601String,
             "updated_at": c.updatedAt.iso8601String
         ]
@@ -1454,10 +1455,13 @@ final class SupabaseSyncService {
     private func parseRemoteCashier(_ row: [String: Any]) -> Cashier? {
         guard let id = row["id"] as? String, !id.isEmpty,
               let name = row["name"] as? String, !name.isEmpty else { return nil }
+        let isSafe = row["is_safe_deposit"] as? Bool ?? false
+        let isActive = isSafe ? true : (row["is_active"] as? Bool ?? true)
         return Cashier(
             id: id,
             name: name,
-            isSafeDeposit: row["is_safe_deposit"] as? Bool ?? false,
+            isSafeDeposit: isSafe,
+            isActive: isActive,
             syncStatus: .synced,
             createdAt: parseSupabaseISO8601(row["created_at"]) ?? Date(),
             updatedAt: parseSupabaseISO8601(row["updated_at"]) ?? Date()

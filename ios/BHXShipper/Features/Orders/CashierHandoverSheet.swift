@@ -81,10 +81,10 @@ struct CashierHandoverSheet: View {
                             .disabled(selectedOrders.isEmpty)
                         }
 
-                        // Danh sách thu ngân từ bảng `cashiers`
+                        // Danh sách thu ngân đang làm việc + Đưa két (ẩn người đã nghỉ để tránh bấm nhầm)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                ForEach(store.cashiers) { cashier in
+                                ForEach(store.activeCashiers) { cashier in
                                     let isSelected = (selectedCashierId == cashier.id) && customCashierName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                     Button {
                                         selectedCashierId = cashier.id

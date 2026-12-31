@@ -310,10 +310,12 @@ async function deleteByIds(cfg: SupabaseConfig, table: string, ids: string[]): P
 // ============================================================
 
 function mapCashierFromRemote(r: Record<string, unknown>): Cashier {
+  const isSafe = Boolean(r.is_safe_deposit)
   return {
     id: String(r.id ?? ''),
     name: String(r.name ?? ''),
-    isSafeDeposit: Boolean(r.is_safe_deposit),
+    isSafeDeposit: isSafe,
+    isActive: isSafe ? true : r.is_active !== false,
     syncStatus: 'SYNCED',
     createdAt: asIsoOrNow(r.created_at),
     updatedAt: asIsoOrNow(r.updated_at),
@@ -325,6 +327,7 @@ function mapCashierToRemote(c: Cashier): Record<string, unknown> {
     id: c.id,
     name: c.name,
     is_safe_deposit: c.isSafeDeposit,
+    is_active: c.isSafeDeposit ? true : c.isActive !== false,
     created_at: c.createdAt,
     updated_at: c.updatedAt,
   }
@@ -810,6 +813,7 @@ export async function pullDatabaseFromSupabase(
       id: SAFE_DEPOSIT_CASHIER_ID,
       name: SAFE_DEPOSIT_CASHIER_NAME,
       isSafeDeposit: true,
+      isActive: true,
       syncStatus: 'SYNCED',
       createdAt: now,
       updatedAt: now,

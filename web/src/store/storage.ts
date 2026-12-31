@@ -55,6 +55,7 @@ export function createInitialDb(): ShipperDatabase {
         id: SAFE_DEPOSIT_CASHIER_ID,
         name: SAFE_DEPOSIT_CASHIER_NAME,
         isSafeDeposit: true,
+        isActive: true,
         syncStatus: 'SYNCED',
         createdAt: now,
         updatedAt: now,
@@ -124,17 +125,22 @@ export function loadSettingsWithEnvFallback(): WebAppSettings {
 }
 
 export function ensureSafeDepositCashier(cashiers: Cashier[]): Cashier[] {
-  if (cashiers.some((c) => c.id === SAFE_DEPOSIT_CASHIER_ID)) return cashiers
+  const normalized = cashiers.map((c) => ({
+    ...c,
+    isActive: c.isSafeDeposit || c.id === SAFE_DEPOSIT_CASHIER_ID ? true : c.isActive !== false,
+  }))
+  if (normalized.some((c) => c.id === SAFE_DEPOSIT_CASHIER_ID)) return normalized
   const now = new Date().toISOString()
   return [
     {
       id: SAFE_DEPOSIT_CASHIER_ID,
       name: SAFE_DEPOSIT_CASHIER_NAME,
       isSafeDeposit: true,
+      isActive: true,
       syncStatus: 'SYNCED',
       createdAt: now,
       updatedAt: now,
     },
-    ...cashiers,
+    ...normalized,
   ]
 }

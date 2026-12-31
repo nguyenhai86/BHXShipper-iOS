@@ -5,12 +5,14 @@ create table if not exists public.cashiers (
   id text primary key,
   name text not null unique,
   is_safe_deposit boolean not null default false,
+  is_active boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+alter table public.cashiers add column if not exists is_active boolean not null default true;
 
-insert into public.cashiers (id, name, is_safe_deposit)
-values ('cashier_safe_deposit', 'Đưa két', true)
+insert into public.cashiers (id, name, is_safe_deposit, is_active)
+values ('cashier_safe_deposit', 'Đưa két', true, true)
 on conflict (id) do nothing;
 
 create table if not exists public.customers (

@@ -16,6 +16,16 @@ extension AppStore {
         return fallback
     }
 
+    /// Danh sách thu ngân đang làm việc + mục mặc định "Đưa két" (dùng cho bảng chọn Nộp tiền)
+    var activeCashiers: [Cashier] {
+        cashiers.filter { $0.isSafeDeposit || $0.isActive }
+    }
+
+    /// Danh sách thu ngân đã nghỉ việc (ẩn khỏi bảng Nộp tiền nhưng vẫn giữ nguyên 100% lịch sử cũ)
+    var archivedCashiers: [Cashier] {
+        cashiers.filter { !$0.isSafeDeposit && !$0.isActive }
+    }
+
     func cashier(forId id: String?) -> Cashier? {
         guard let id = id, !id.isEmpty else { return nil }
         return cashiersById[id]
@@ -26,7 +36,16 @@ extension AppStore {
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return defaultSafeDepositCashier }
 
-        if let existing = cashiers.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+        if var existing = cashiers.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            if !existing.isSafeDeposit && !existing.isActive {
+                existing.isActive = true
+                existing.updatedAt = Date()
+                existing.syncStatus = .pending
+                DatabaseManager.shared.upsertCashier(existing)
+                reloadAll()
+                showToast("Đã khôi phục thu ngân \(existing.name) về Đang làm việc")
+                return cashiersById[existing.id] ?? existing
+            }
             return existing
         }
         let isSafe = isSafeDeposit || trimmed.vietnameseNormalized == "dua ket"
@@ -34,6 +53,7 @@ extension AppStore {
             id: isSafe ? Cashier.safeDepositId : UUID().uuidString,
             name: trimmed,
             isSafeDeposit: isSafe,
+            isActive: true,
             syncStatus: .pending,
             createdAt: Date(),
             updatedAt: Date()
@@ -47,10 +67,32 @@ extension AppStore {
         var updated = cashier
         updated.name = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !updated.name.isEmpty else { return }
+        if updated.isSafeDeposit || updated.id == Cashier.safeDepositId {
+            updated.isActive = true
+        }
         updated.updatedAt = Date()
         updated.syncStatus = .pending
         DatabaseManager.shared.upsertCashier(updated)
         reloadAll()
+    }
+
+    /// Chuyển thu ngân sang "Đã nghỉ" (ẩn khỏi bảng nộp tiền, giữ nguyên 100% lịch sử nộp cũ) hoặc "Khôi phục làm lại"
+    func setCashierActive(_ cashier: Cashier, isActive: Bool) {
+        if cashier.isSafeDeposit || cashier.id == Cashier.safeDepositId {
+            showToast("Không thể ẩn mục mặc định Đưa két")
+            return
+        }
+        var updated = cashier
+        updated.isActive = isActive
+        updated.updatedAt = Date()
+        updated.syncStatus = .pending
+        DatabaseManager.shared.upsertCashier(updated)
+        reloadAll()
+        if isActive {
+            showToast("Đã khôi phục \(cashier.name) vào danh sách Đang làm việc")
+        } else {
+            showToast("Đã chuyển \(cashier.name) sang Đã nghỉ (vẫn giữ nguyên lịch sử cũ)")
+        }
     }
 
     @discardableResult
@@ -64,7 +106,7 @@ extension AppStore {
             reloadAll()
             showToast("Đã xóa \(cashier.name)")
         } else {
-            showToast("Không thể xóa — đã có đợt nộp tiền gắn với \(cashier.name)")
+            showToast("Đã có đợt nộp tiền gắn với \(cashier.name) — hãy bấm 'Nghỉ việc' để ẩn mà vẫn giữ lịch sử!")
         }
         return ok
     }

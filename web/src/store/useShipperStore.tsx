@@ -107,6 +107,7 @@ interface ShipperStoreValue {
 
   // Cashiers
   addCashier: (name: string) => Cashier | null
+  toggleCashierActive: (id: string, isActive: boolean) => void
   deleteCashier: (id: string) => void
 
   // Customers
@@ -657,7 +658,18 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     (rawName: string): Cashier | null => {
       const name = rawName.trim()
       if (!name) return null
-      if (db.cashiers.some((c) => vietnameseNormalized(c.name) === vietnameseNormalized(name))) {
+      const existing = db.cashiers.find((c) => vietnameseNormalized(c.name) === vietnameseNormalized(name))
+      if (existing) {
+        if (!existing.isSafeDeposit && existing.isActive === false) {
+          const now = new Date().toISOString()
+          const restored: Cashier = { ...existing, isActive: true, syncStatus: 'PENDING', updatedAt: now }
+          setDb((prev) => ({
+            ...prev,
+            cashiers: prev.cashiers.map((c) => (c.id === existing.id ? restored : c)),
+          }))
+          notify(`Đã khôi phục thu ngân "${existing.name}" về Đang làm việc.`, 'success')
+          return restored
+        }
         notify(`Thu ngân "${name}" đã tồn tại.`, 'warning')
         return null
       }
@@ -666,6 +678,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
         id: createUUID(),
         name,
         isSafeDeposit: false,
+        isActive: true,
         syncStatus: 'PENDING',
         createdAt: now,
         updatedAt: now,
@@ -677,10 +690,40 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     [db.cashiers, notify]
   )
 
+  const toggleCashierActive = useCallback(
+    (id: string, isActive: boolean) => {
+      if (id === SAFE_DEPOSIT_CASHIER_ID) {
+        notify('Không thể ẩn mục mặc định "Đưa két".', 'warning')
+        return
+      }
+      const target = dbRef.current.cashiers.find((c) => c.id === id)
+      if (!target) return
+      const now = new Date().toISOString()
+      setDb((prev) => ({
+        ...prev,
+        cashiers: prev.cashiers.map((c) =>
+          c.id === id ? { ...c, isActive, syncStatus: 'PENDING', updatedAt: now } : c
+        ),
+      }))
+      notify(
+        isActive
+          ? `Đã khôi phục "${target.name}" vào danh sách Đang làm việc.`
+          : `Đã chuyển "${target.name}" sang Đã nghỉ (vẫn giữ nguyên 100% lịch sử nộp tiền cũ).`,
+        isActive ? 'success' : 'info'
+      )
+    },
+    [notify]
+  )
+
   const deleteCashier = useCallback(
     (id: string) => {
       if (id === SAFE_DEPOSIT_CASHIER_ID) {
         notify('Không thể xóa mục mặc định "Đưa két".', 'warning')
+        return
+      }
+      const hasBatches = dbRef.current.handoverBatches.some((b) => b.cashierId === id)
+      if (hasBatches) {
+        notify('Thu ngân này đã có lịch sử nộp tiền — hãy bấm "Nghỉ việc" để ẩn khỏi bảng chọn mà vẫn giữ sổ cũ!', 'warning')
         return
       }
       const now = new Date().toISOString()
@@ -1688,6 +1731,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setCashCount,
       resetCashCounter,
       addCashier,
+      toggleCashierActive,
       deleteCashier,
       upsertCustomer,
       deleteCustomer,
@@ -1790,6 +1834,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
       settings,
       syncTwoWay,
       testSupabase,
+      toggleCashierActive,
       toggleGeminiKey,
       toggleInterestPriority,
       toggleLiteMode,

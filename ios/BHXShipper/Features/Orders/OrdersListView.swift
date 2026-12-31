@@ -129,8 +129,8 @@ struct OrdersListView: View {
     }
 
     private var preferredQuickCashier: Cashier? {
-        store.cashiers.first { $0.name.vietnameseNormalized.contains("qr") }
-            ?? store.cashiers.first { !$0.isSafeDeposit }
+        store.activeCashiers.first { $0.name.vietnameseNormalized.contains("qr") }
+            ?? store.activeCashiers.first { !$0.isSafeDeposit }
     }
 
     private var batchEligibleOrders: [Order] {

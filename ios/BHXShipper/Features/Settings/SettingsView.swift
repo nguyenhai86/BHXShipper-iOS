@@ -1479,21 +1479,37 @@ private struct CashiersManagerView: View {
                 }
             }
 
-            Section("Danh sách (\(store.cashiers.count))") {
-                ForEach(store.cashiers) { cashier in
+            Section {
+                ForEach(store.activeCashiers) { cashier in
+                    let batchCount = store.handoverBatches.filter { $0.cashierId == cashier.id }.count
                     HStack(spacing: 10) {
                         Image(systemName: cashier.isSafeDeposit ? "lock.shield.fill" : "person.crop.circle.fill")
-                            .foregroundColor(cashier.isSafeDeposit ? .orange : .accentColor)
-                        Text(cashier.name)
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        let batchCount = store.handoverBatches.filter { $0.cashierId == cashier.id }.count
-                        if batchCount > 0 {
-                            Text("\(batchCount) đợt")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
+                            .foregroundColor(cashier.isSafeDeposit ? .orange : BHXTheme.emerald)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(cashier.name)
+                                .font(.subheadline.weight(.semibold))
+                            if batchCount > 0 {
+                                Text("\(batchCount) đợt nộp tiền")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
                         }
+                        Spacer()
                         if !cashier.isSafeDeposit {
+                            Button {
+                                BHXHaptic.light()
+                                store.setCashierActive(cashier, isActive: false)
+                            } label: {
+                                Text("Nghỉ việc")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.orange.opacity(0.16))
+                                    .foregroundColor(.orange)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+
                             Button {
                                 editingCashier = cashier
                                 editNameText = cashier.name
@@ -1501,19 +1517,83 @@ private struct CashiersManagerView: View {
                                 Image(systemName: "pencil")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
+                                    .padding(4)
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .swipeActions(edge: .trailing) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if !cashier.isSafeDeposit {
-                            Button(role: .destructive) {
-                                store.deleteCashier(cashier)
-                            } label: {
-                                Label("Xóa", systemImage: "trash")
+                            if batchCount == 0 {
+                                Button(role: .destructive) {
+                                    store.deleteCashier(cashier)
+                                } label: {
+                                    Label("Xóa", systemImage: "trash")
+                                }
                             }
+                            Button {
+                                store.setCashierActive(cashier, isActive: false)
+                            } label: {
+                                Label("Nghỉ việc", systemImage: "person.crop.circle.badge.minus")
+                            }
+                            .tint(.orange)
                         }
                     }
+                }
+            } header: {
+                Text("Đang làm việc (\(store.activeCashiers.count))")
+            } footer: {
+                Text("Khi có thu ngân bị cắt/nghỉ việc, bấm 'Nghỉ việc' để ẩn khỏi bảng Nộp tiền (tránh bấm nhầm) mà vẫn giữ nguyên 100% lịch sử nộp tiền cũ. Sau đó thêm thu ngân mới ở ô trên.")
+            }
+
+            if !store.archivedCashiers.isEmpty {
+                Section {
+                    ForEach(store.archivedCashiers) { cashier in
+                        let batchCount = store.handoverBatches.filter { $0.cashierId == cashier.id }.count
+                        HStack(spacing: 10) {
+                            Image(systemName: "person.crop.circle.badge.xmark")
+                                .foregroundColor(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(cashier.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundColor(.secondary)
+                                Text(batchCount > 0 ? "Đã nghỉ • \(batchCount) đợt lịch sử" : "Đã nghỉ")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Button {
+                                BHXHaptic.success()
+                                store.setCashierActive(cashier, isActive: true)
+                            } label: {
+                                Text("Làm lại")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(BHXTheme.emerald.opacity(0.16))
+                                    .foregroundColor(BHXTheme.emerald)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if batchCount == 0 {
+                                Button(role: .destructive) {
+                                    store.deleteCashier(cashier)
+                                } label: {
+                                    Label("Xóa", systemImage: "trash")
+                                }
+                            }
+                            Button {
+                                store.setCashierActive(cashier, isActive: true)
+                            } label: {
+                                Label("Làm lại", systemImage: "arrow.uturn.backward")
+                            }
+                            .tint(BHXTheme.emerald)
+                        }
+                    }
+                } header: {
+                    Text("Đã nghỉ — Lưu lịch sử (\(store.archivedCashiers.count))")
                 }
             }
         }
@@ -1532,6 +1612,8 @@ private struct CashiersManagerView: View {
                 editingCashier = nil
             }
             Button("Hủy", role: .cancel) { editingCashier = nil }
+        } message: {
+            Text("Chỉ dùng để sửa lỗi chính tả. Nếu thay thu ngân mới, hãy bấm 'Nghỉ việc' người cũ rồi thêm người mới để không làm đổi tên các đợt nộp cũ!")
         }
     }
 }
@@ -1548,12 +1630,14 @@ private struct SupabaseSQLSheet: View {
       id text primary key,
       name text not null unique,
       is_safe_deposit boolean not null default false,
+      is_active boolean not null default true,
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
     );
+    alter table public.cashiers add column if not exists is_active boolean not null default true;
 
-    insert into public.cashiers (id, name, is_safe_deposit)
-    values ('cashier_safe_deposit', 'Đưa két', true)
+    insert into public.cashiers (id, name, is_safe_deposit, is_active)
+    values ('cashier_safe_deposit', 'Đưa két', true, true)
     on conflict (id) do nothing;
 
     create table if not exists public.customers (

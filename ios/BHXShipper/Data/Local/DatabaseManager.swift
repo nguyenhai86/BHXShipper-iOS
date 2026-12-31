@@ -99,6 +99,7 @@ final class DatabaseManager {
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL COLLATE NOCASE UNIQUE,
             is_safe_deposit INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
             sync_status TEXT NOT NULL DEFAULT 'PENDING',
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
@@ -302,6 +303,8 @@ final class DatabaseManager {
         execSilent("ALTER TABLE orders ADD COLUMN actual_distance_km REAL;")
         execSilent("ALTER TABLE orders ADD COLUMN distance_complaint_note TEXT NOT NULL DEFAULT '';")
         execSilent("ALTER TABLE orders ADD COLUMN distance_complaint_resolved INTEGER NOT NULL DEFAULT 0;")
+        // Bổ sung cột `is_active` cho bảng `cashiers` (1 = đang làm việc, 0 = đã nghỉ — ẩn khỏi bảng nộp tiền nhưng giữ lịch sử cũ)
+        execSilent("ALTER TABLE cashiers ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;")
 
         // Chuẩn hóa phone rỗng -> NULL (an toàn tuyệt đối sau khi đã có `phone TEXT UNIQUE` nullable)
         execSilent("UPDATE customers SET phone = NULL WHERE phone = '';")

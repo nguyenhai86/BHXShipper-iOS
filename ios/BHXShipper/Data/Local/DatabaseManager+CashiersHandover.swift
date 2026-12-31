@@ -10,21 +10,24 @@ extension DatabaseManager {
         guard let db = db else { return [] }
 
         let sql = """
-        SELECT id, name, is_safe_deposit, sync_status, created_at, updated_at
+        SELECT id, name, is_safe_deposit, is_active, sync_status, created_at, updated_at
         FROM cashiers
-        ORDER BY is_safe_deposit DESC, name COLLATE NOCASE ASC;
+        ORDER BY is_safe_deposit DESC, is_active DESC, name COLLATE NOCASE ASC;
         """
         var stmt: OpaquePointer?
         var results: [Cashier] = []
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
             while sqlite3_step(stmt) == SQLITE_ROW {
+                let isSafe = sqlite3_column_int(stmt, 2) != 0
+                let isActive = isSafe ? true : (sqlite3_column_int(stmt, 3) != 0)
                 results.append(Cashier(
                     id: columnString(stmt, 0),
                     name: columnString(stmt, 1),
-                    isSafeDeposit: sqlite3_column_int(stmt, 2) != 0,
-                    syncStatus: SyncStatus(rawValue: columnString(stmt, 3)) ?? .pending,
-                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4)),
-                    updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5))
+                    isSafeDeposit: isSafe,
+                    isActive: isActive,
+                    syncStatus: SyncStatus(rawValue: columnString(stmt, 4)) ?? .pending,
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5)),
+                    updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 6))
                 ))
             }
         }
@@ -42,11 +45,12 @@ extension DatabaseManager {
         guard let db = db else { return }
 
         let sql = """
-        INSERT INTO cashiers (id, name, is_safe_deposit, sync_status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO cashiers (id, name, is_safe_deposit, is_active, sync_status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             is_safe_deposit = excluded.is_safe_deposit,
+            is_active = excluded.is_active,
             sync_status = excluded.sync_status,
             updated_at = excluded.updated_at;
         """
@@ -55,9 +59,10 @@ extension DatabaseManager {
             bindText(stmt, 1, cashier.id)
             bindText(stmt, 2, cashier.name.trimmingCharacters(in: .whitespacesAndNewlines))
             sqlite3_bind_int(stmt, 3, cashier.isSafeDeposit ? 1 : 0)
-            bindText(stmt, 4, cashier.syncStatus.rawValue)
-            sqlite3_bind_double(stmt, 5, cashier.createdAt.timeIntervalSince1970)
-            sqlite3_bind_double(stmt, 6, cashier.updatedAt.timeIntervalSince1970)
+            sqlite3_bind_int(stmt, 4, (cashier.isSafeDeposit || cashier.isActive) ? 1 : 0)
+            bindText(stmt, 5, cashier.syncStatus.rawValue)
+            sqlite3_bind_double(stmt, 6, cashier.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 7, cashier.updatedAt.timeIntervalSince1970)
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)

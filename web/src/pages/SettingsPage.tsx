@@ -86,6 +86,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
     moveZaloTemplate,
     resetZaloTemplates,
     addCashier,
+    toggleCashierActive,
     deleteCashier,
     exportIPhoneBackupJSON,
     importIPhoneBackupJSON,
@@ -1151,31 +1152,112 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             </div>
           </div>
 
-          <div className="col-stack" style={{ gap: 6 }}>
-            {db.cashiers.map((c) => (
-              <div
-                key={c.id}
-                className="row-stack"
-                style={{
-                  justifyContent: 'space-between',
-                  padding: '8px 11px',
-                  borderRadius: 9,
-                  background: 'var(--bg)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <div className="row-stack">
-                  <strong>{c.name}</strong>
-                  {c.isSafeDeposit && <span className="badge emerald">Mặc định</span>}
+          {(() => {
+            const activeCashiers = db.cashiers.filter((c) => c.isSafeDeposit || c.isActive !== false)
+            const archivedCashiers = db.cashiers.filter((c) => !c.isSafeDeposit && c.isActive === false)
+            const batchCountById = new Map<string, number>()
+            for (const b of db.handoverBatches) {
+              batchCountById.set(b.cashierId, (batchCountById.get(b.cashierId) ?? 0) + 1)
+            }
+
+            return (
+              <div className="col-stack" style={{ gap: 10 }}>
+                <div className="field-hint">
+                  Khi có thu ngân bị cắt / nghỉ việc, bấm <strong>Nghỉ việc</strong> để ẩn khỏi bảng Nộp tiền (tránh bấm nhầm) mà <strong>giữ nguyên 100% lịch sử nộp tiền cũ</strong>. Sau đó thêm thu ngân mới ở ô trên.
                 </div>
-                {c.id !== SAFE_DEPOSIT_CASHIER_ID && (
-                  <button className="btn btn-sm btn-danger" onClick={() => deleteCashier(c.id)}>
-                    <Trash2 size={13} />
-                  </button>
+
+                <div className="col-stack" style={{ gap: 6 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--brand)' }}>
+                    Đang làm việc ({activeCashiers.length})
+                  </div>
+                  {activeCashiers.map((c) => {
+                    const batches = batchCountById.get(c.id) ?? 0
+                    return (
+                      <div
+                        key={c.id}
+                        className="row-stack"
+                        style={{
+                          justifyContent: 'space-between',
+                          padding: '8px 11px',
+                          borderRadius: 9,
+                          background: 'var(--bg)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <div className="row-stack" style={{ gap: 8 }}>
+                          <strong>{c.name}</strong>
+                          {c.isSafeDeposit && <span className="badge emerald">Mặc định</span>}
+                          {batches > 0 && <span className="badge">{batches} đợt</span>}
+                        </div>
+                        {c.id !== SAFE_DEPOSIT_CASHIER_ID && (
+                          <div className="row-stack" style={{ gap: 6 }}>
+                            <button
+                              className="btn btn-sm"
+                              style={{ color: '#f59e0b', borderColor: 'rgba(245, 158, 11, 0.45)' }}
+                              onClick={() => toggleCashierActive(c.id, false)}
+                              title="Ẩn khỏi bảng chọn Nộp tiền nhưng giữ nguyên 100% lịch sử nộp cũ"
+                            >
+                              Nghỉ việc
+                            </button>
+                            {batches === 0 && (
+                              <button className="btn btn-sm btn-danger" onClick={() => deleteCashier(c.id)} title="Xóa thu ngân (chưa có đợt nộp nào)">
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {archivedCashiers.length > 0 && (
+                  <div className="col-stack" style={{ gap: 6 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--muted)' }}>
+                      Đã nghỉ — Lưu lịch sử đối soát ({archivedCashiers.length})
+                    </div>
+                    {archivedCashiers.map((c) => {
+                      const batches = batchCountById.get(c.id) ?? 0
+                      return (
+                        <div
+                          key={c.id}
+                          className="row-stack"
+                          style={{
+                            justifyContent: 'space-between',
+                            padding: '8px 11px',
+                            borderRadius: 9,
+                            background: 'var(--bg)',
+                            border: '1px dashed var(--border)',
+                            opacity: 0.82,
+                          }}
+                        >
+                          <div className="row-stack" style={{ gap: 8 }}>
+                            <span style={{ color: 'var(--muted)', fontWeight: 600 }}>{c.name}</span>
+                            <span className="badge amber">Đã nghỉ</span>
+                            {batches > 0 && <span className="badge">{batches} đợt cũ</span>}
+                          </div>
+                          <div className="row-stack" style={{ gap: 6 }}>
+                            <button
+                              className="btn btn-sm"
+                              style={{ color: 'var(--brand)', borderColor: 'var(--brand-border)' }}
+                              onClick={() => toggleCashierActive(c.id, true)}
+                            >
+                              <RotateCcw size={12} /> Làm lại
+                            </button>
+                            {batches === 0 && (
+                              <button className="btn btn-sm btn-danger" onClick={() => deleteCashier(c.id)} title="Xóa thu ngân">
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
                 )}
               </div>
-            ))}
-          </div>
+            )
+          })()}
         </div>
       </div>
 

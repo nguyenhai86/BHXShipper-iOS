@@ -21,12 +21,17 @@ export const HandoverModal: React.FC<{
     return db.orders.filter((o) => set.has(o.id) && needsCashHandover(o))
   }, [db.orders, orderIds])
 
+  const activeCashiers = useMemo(
+    () => db.cashiers.filter((c) => c.isSafeDeposit || c.isActive !== false),
+    [db.cashiers]
+  )
+
   useEffect(() => {
-    if (orderIds && db.cashiers.length > 0) {
-      setCashierId(db.cashiers[0].id)
+    if (orderIds && activeCashiers.length > 0) {
+      setCashierId(activeCashiers[0].id)
       setNote('')
     }
-  }, [orderIds, db.cashiers])
+  }, [orderIds, activeCashiers])
 
   if (!orderIds) return null
 
@@ -77,9 +82,9 @@ export const HandoverModal: React.FC<{
           )}
 
           <div className="field">
-            <label className="field-label">Chọn thu ngân nhận tiền / Đưa két</label>
+            <label className="field-label">Chọn thu ngân đang làm / Đưa két</label>
             <div className="row-stack">
-              {db.cashiers.map((c) => (
+              {activeCashiers.map((c) => (
                 <button
                   key={c.id}
                   className={`chip ${cashierId === c.id ? 'active' : ''}`}

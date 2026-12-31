@@ -17,6 +17,7 @@ export interface Cashier {
   id: string
   name: string
   isSafeDeposit: boolean
+  isActive: boolean
   syncStatus: SyncStatus
   createdAt: string
   updatedAt: string
