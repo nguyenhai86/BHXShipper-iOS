@@ -597,7 +597,11 @@ async function callGeminiVisionOnce(
     responseMimeType: 'application/json',
   }
   if (appliedZeroThinking) {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 }
+    if (model.toLowerCase().includes('gemini-3')) {
+      generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' }
+    } else {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 }
+    }
   }
 
   const res = await fetchGeminiGenerate(
@@ -630,7 +634,7 @@ async function callGeminiVisionOnce(
     } catch {
       // ignore
     }
-    if (appliedZeroThinking && res.status === 400 && msg.toLowerCase().includes('thinking')) {
+    if (appliedZeroThinking && res.status === 400) {
       return callGeminiVisionOnce(apiKey, model, base64Jpeg, qrVerifiedOV, timeoutMs, false)
     }
     const err = new Error(msg) as Error & { status?: number }

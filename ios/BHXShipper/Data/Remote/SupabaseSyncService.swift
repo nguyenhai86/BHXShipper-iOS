@@ -694,7 +694,7 @@ final class SupabaseSyncService {
                         summary.skippedLocalNewer += 1
                         continue
                     }
-                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 && local.name == remote.name {
+                    if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 && local.name == remote.name && local.isActive == remote.isActive {
                         continue
                     }
                 }
@@ -746,8 +746,31 @@ final class SupabaseSyncService {
                 ordersToWrite.append(remote)
             }
 
+            // Tránh lỗi SQLite rc=19 (FOREIGN KEY constraint failed) khi lịch hẹn/chào hàng gắn với đơn cũ >7 ngày chưa tải về máy
+            var knownCustomerIds = Set<String>()
+            var knownCustomerPhones = Set<String>()
+            var knownOrderIds = Set<String>()
+            if !parsedPromises.isEmpty || !parsedInterests.isEmpty {
+                let existingCustomers = localCustomers.isEmpty ? DatabaseManager.shared.fetchAllCustomers() : Array(localCustomers.values)
+                for c in existingCustomers {
+                    knownCustomerIds.insert(c.id)
+                    let p = c.normalizedPhone
+                    if !p.isEmpty { knownCustomerPhones.insert(p) }
+                }
+                for c in customersToWrite {
+                    knownCustomerIds.insert(c.id)
+                    let p = c.normalizedPhone
+                    if !p.isEmpty { knownCustomerPhones.insert(p) }
+                }
+                if !parsedPromises.isEmpty {
+                    let existingOrders = localOrders.isEmpty ? DatabaseManager.shared.fetchAllOrders() : Array(localOrders.values)
+                    for o in existingOrders { knownOrderIds.insert(o.id) }
+                    for o in ordersToWrite { knownOrderIds.insert(o.id) }
+                }
+            }
+
             var promisesToWrite: [CustomerPromise] = []
-            for remote in parsedPromises {
+            for var remote in parsedPromises {
                 if let local = localPromises[remote.id] {
                     if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
                         summary.skippedLocalNewer += 1
@@ -757,11 +780,25 @@ final class SupabaseSyncService {
                         continue
                     }
                 }
+                if let cid = remote.customerId, !knownCustomerIds.contains(cid) {
+                    remote.customerId = nil
+                }
+                if let phone = remote.customerPhone {
+                    let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if cleanPhone.isEmpty || !knownCustomerPhones.contains(cleanPhone) {
+                        remote.customerPhone = nil
+                    } else {
+                        remote.customerPhone = cleanPhone
+                    }
+                }
+                if let oid = remote.orderId, !knownOrderIds.contains(oid) {
+                    remote.orderId = nil
+                }
                 promisesToWrite.append(remote)
             }
 
             var interestsToWrite: [CustomerInterest] = []
-            for remote in parsedInterests {
+            for var remote in parsedInterests {
                 if let local = localInterests[remote.id] {
                     if local.syncStatus == .pending && local.updatedAt > remote.updatedAt {
                         summary.skippedLocalNewer += 1
@@ -769,6 +806,17 @@ final class SupabaseSyncService {
                     }
                     if local.syncStatus == .synced && abs(local.updatedAt.timeIntervalSince(remote.updatedAt)) < 0.5 {
                         continue
+                    }
+                }
+                if let cid = remote.customerId, !knownCustomerIds.contains(cid) {
+                    remote.customerId = nil
+                }
+                if let phone = remote.customerPhone {
+                    let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if cleanPhone.isEmpty || !knownCustomerPhones.contains(cleanPhone) {
+                        remote.customerPhone = nil
+                    } else {
+                        remote.customerPhone = cleanPhone
                     }
                 }
                 interestsToWrite.append(remote)

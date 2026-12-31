@@ -1721,18 +1721,23 @@ final class GeminiService {
 
     // MARK: - Google Gemini Transport
 
-    private func supportsZeroThinkingConfig(model: String) -> Bool {
+    private func supportsFastThinkingConfig(model: String) -> Bool {
         let lower = model.lowercased()
-        // Gemini 2.5 / 3 / 3.5 Flash & Flash-Lite hỗ trợ tắt thinkingBudget=0 để xuất JSON OCR nhanh gấp 2-4 lần!
+        // Gemini 2.5 dùng thinkingBudget=0; Gemini 3 / 3.5 dùng thinkingLevel="MINIMAL" để xuất JSON OCR nhanh gấp 2-4 lần!
         guard lower.contains("flash") else { return false }
         return lower.contains("2.5") || lower.contains("gemini-3") || lower.contains("latest")
     }
 
-    private func bodyWithZeroThinking(_ body: [String: Any]) -> [String: Any] {
+    private func bodyWithFastThinking(_ body: [String: Any], model: String) -> [String: Any] {
         var copy = body
         var genCfg = (copy["generationConfig"] as? [String: Any]) ?? [:]
         if genCfg["thinkingConfig"] == nil {
-            genCfg["thinkingConfig"] = ["thinkingBudget": 0]
+            let lower = model.lowercased()
+            if lower.contains("gemini-3") {
+                genCfg["thinkingConfig"] = ["thinkingLevel": "MINIMAL"]
+            } else {
+                genCfg["thinkingConfig"] = ["thinkingBudget": 0]
+            }
         }
         copy["generationConfig"] = genCfg
         return copy
@@ -1755,8 +1760,8 @@ final class GeminiService {
         let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/\(cleanModel):generateContent"
         guard let url = URL(string: endpoint) else { throw GeminiError.invalidURL }
 
-        let appliedZeroThinking = allowThinkingOptimization && supportsZeroThinkingConfig(model: cleanModel)
-        let effectiveBody = appliedZeroThinking ? bodyWithZeroThinking(body) : body
+        let appliedThinkingOpt = allowThinkingOptimization && supportsFastThinkingConfig(model: cleanModel)
+        let effectiveBody = appliedThinkingOpt ? bodyWithFastThinking(body, model: cleanModel) : body
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -1772,8 +1777,8 @@ final class GeminiService {
 
         if !(200...299).contains(http.statusCode) {
             let msg = String(data: data, encoding: .utf8) ?? "Unknown error"
-            // Fallback tức thì nếu một phiên bản model cụ thể chưa nhận trường thinkingConfig
-            if appliedZeroThinking && http.statusCode == 400 && msg.localizedCaseInsensitiveContains("thinking") {
+            // Fallback tức thì khi BẤT KỲ model nào trả 400 (kể cả lỗi chung INVALID_ARGUMENT không ghi rõ chữ "thinking")
+            if appliedThinkingOpt && http.statusCode == 400 {
                 return try await sendGeminiRequest(
                     model: model,
                     apiKey: apiKey,

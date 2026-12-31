@@ -345,7 +345,7 @@ final class CellularHTTPClient: @unchecked Sendable {
                     state.finish(with: .failure(NSError(
                         domain: "CellularHTTPClient",
                         code: NSURLErrorTimedOut,
-                        userInfo: [NSLocalizedDescriptionKey: "Hết thời gian chờ 4G (\(Int(timeout))s) — bấm Thử lại AI."]
+                        userInfo: [NSLocalizedDescriptionKey: "Hết thời gian chờ 4G (\(Int(timeout))s) — mạng yếu hoặc máy vừa khóa màn hình."]
                     )))
                 }
 

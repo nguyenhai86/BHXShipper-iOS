@@ -42,6 +42,24 @@ extension AppStore {
         }
     }
 
+    /// Xin iOS cấp thêm ~30s chạy nền khi người dùng vừa khóa màn hình / chuyển sang Zalo lúc đang đồng bộ hoặc up ảnh
+    private func runWithBackgroundTask<T>(named name: String, operation: () async -> T) async -> T {
+        var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+        bgTaskId = UIApplication.shared.beginBackgroundTask(withName: name) {
+            if bgTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskId)
+                bgTaskId = .invalid
+            }
+        }
+        defer {
+            if bgTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskId)
+                bgTaskId = .invalid
+            }
+        }
+        return await operation()
+    }
+
     func pullFromCloud(includeAllHistory: Bool = false) async {
         guard settings.isSupabaseConfigured else {
             showToast("Chưa bật Supabase trong Cài đặt")
@@ -54,12 +72,14 @@ extension AppStore {
         let now = Date()
         // Nếu người dùng bấm kéo thủ công: vẫn ưu tiên 7 ngày gần nhất (hoặc delta nếu đã đồng bộ gần đây) để tải siêu nhanh!
         let useDelta: Date? = includeAllHistory ? nil : savedDeltaSyncCursor
-        let summary = await SupabaseSyncService.shared.pullFromSupabase(
-            settings: settings,
-            deltaSince: useDelta,
-            recentOrdersDays: 7,
-            includeAllHistory: includeAllHistory
-        )
+        let summary = await runWithBackgroundTask(named: "BHXPullFromCloud") {
+            await SupabaseSyncService.shared.pullFromSupabase(
+                settings: settings,
+                deltaSince: useDelta,
+                recentOrdersDays: 7,
+                includeAllHistory: includeAllHistory
+            )
+        }
         if summary.totalRestored > 0 {
             reloadAll()
         }
@@ -314,7 +334,9 @@ extension AppStore {
         isSyncing = true
         defer { isSyncing = false }
 
-        let summary = await SupabaseSyncService.shared.syncAllPending(settings: settings)
+        let summary = await runWithBackgroundTask(named: "BHXSyncNow") {
+            await SupabaseSyncService.shared.syncAllPending(settings: settings)
+        }
         if summary.totalSynced > 0 || summary.failedCount > 0 {
             reloadAll()
         }
