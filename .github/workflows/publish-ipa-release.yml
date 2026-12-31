@@ -1,0 +1,101 @@
+name: Publish BHXShipper iOS IPA to Releases
+
+on:
+  workflow_run:
+    workflows: ["Build BHXShipper iOS IPA (SideStore)"]
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "GitHub Actions Run ID of Build BHXShipper iOS IPA"
+        required: true
+        type: string
+      release_notes:
+        description: "Optional custom release notes"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-release:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download & extract BHXShipper.ipa from workflow run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          RUN_ID="${INPUT_RUN_ID:-$WORKFLOW_RUN_ID}"
+          if [ -z "$RUN_ID" ]; then
+            echo "Missing run_id"
+            exit 1
+          fi
+          echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+
+          META=$(gh run view "$RUN_ID" --repo "${{ github.repository }}" --json headSha,displayTitle,url)
+          HEAD_SHA=$(echo "$META" | jq -r '.headSha')
+          SHORT_SHA="${HEAD_SHA:0:7}"
+          DISPLAY_TITLE=$(echo "$META" | jq -r '.displayTitle')
+          RUN_URL=$(echo "$META" | jq -r '.url')
+
+          echo "HEAD_SHA=$HEAD_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+          echo "DISPLAY_TITLE=$DISPLAY_TITLE" >> "$GITHUB_ENV"
+          echo "RUN_URL=$RUN_URL" >> "$GITHUB_ENV"
+
+          mkdir -p /tmp/ipa-release
+          gh run download "$RUN_ID" \
+            --repo "${{ github.repository }}" \
+            --name "BHXShipper-iOS-SideStore" \
+            --dir /tmp/ipa-release
+
+          IPA_FILE=$(find /tmp/ipa-release -name "*.ipa" | head -n 1)
+          if [ -z "$IPA_FILE" ] || [ ! -f "$IPA_FILE" ]; then
+            echo "BHXShipper.ipa not found in downloaded artifact!"
+            ls -la /tmp/ipa-release
+            exit 1
+          fi
+
+          unzip -tq "$IPA_FILE"
+          cp "$IPA_FILE" /tmp/BHXShipper.ipa
+          ls -lh /tmp/BHXShipper.ipa
+
+      - name: Publish BHXShipper.ipa to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          TAG="v1.0.0-${SHORT_SHA}"
+          TITLE="BHXShipper iOS v1.0.0 (${SHORT_SHA})"
+
+          if [ -n "$CUSTOM_NOTES" ]; then
+            NOTES="$CUSTOM_NOTES"
+          else
+            NOTES=$(printf "Bản build iOS Unsigned IPA (dùng cho SideStore / LiveContainer / Sideloadly) được giải nén sẵn từ GitHub Actions.\n\n- **Commit**: \`%s\` — %s\n- **Build Run**: %s\n- **Link tải trực tiếp file \`.ipa\` mới nhất**: https://github.com/%s/releases/latest/download/BHXShipper.ipa\n" \
+              "$SHORT_SHA" "$DISPLAY_TITLE" "$RUN_URL" "${{ github.repository }}")
+          fi
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" /tmp/BHXShipper.ipa \
+              --repo "${{ github.repository }}" \
+              --clobber
+            gh release edit "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          else
+            gh release create "$TAG" /tmp/BHXShipper.ipa \
+              --repo "${{ github.repository }}" \
+              --target "$HEAD_SHA" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          fi
