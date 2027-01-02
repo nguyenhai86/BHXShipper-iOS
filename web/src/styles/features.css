@@ -1,108 +1,101 @@
 /* ============================================================
-   V8 CYBER SCANNER HUD, NEON CHARTS & LUMINOUS CASH COUNTER
+   APPLE × TIDE — SCANNER, CHARTS & CASH COUNTER
    ============================================================ */
 .scan-dropzone {
   position: relative;
   overflow: hidden;
-  border: 2px dashed var(--cyan-border);
+  border: 1.5px dashed var(--border-strong);
   border-radius: var(--radius-xl);
-  padding: 40px 26px;
+  padding: 44px 28px;
   text-align: center;
-  background:
-    radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--cyan-soft) 95%, transparent), transparent 64%),
-    radial-gradient(circle at 50% 100%, color-mix(in srgb, var(--brand-soft) 75%, transparent), transparent 62%),
-    color-mix(in srgb, var(--bg) 75%, var(--surface));
+  background: color-mix(in srgb, var(--surface-solid) 72%, var(--bg));
   cursor: pointer;
-  transition: border-color 0.24s ease, background 0.24s ease, transform 0.24s var(--ease-spring),
-    box-shadow 0.24s ease;
+  transition: border-color 0.28s var(--ease-apple), background 0.28s var(--ease-apple),
+    transform 0.32s var(--ease-spring), box-shadow 0.28s var(--ease-apple);
 }
 
-/* Futuristic 4-Corner HUD Targeting Reticle Brackets */
 .hud-corner {
   position: absolute;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   border-color: var(--cyan);
   border-style: solid;
   pointer-events: none;
-  opacity: 0.72;
-  transition: transform 0.24s var(--ease-spring), opacity 0.24s ease, border-color 0.24s ease;
+  opacity: 0.45;
+  transition: transform 0.32s var(--ease-spring), opacity 0.25s var(--ease-apple);
 }
 .hud-corner.tl {
-  top: 14px;
-  left: 14px;
-  border-width: 2.5px 0 0 2.5px;
+  top: 16px;
+  left: 16px;
+  border-width: 2px 0 0 2px;
   border-top-left-radius: 6px;
 }
 .hud-corner.tr {
-  top: 14px;
-  right: 14px;
-  border-width: 2.5px 2.5px 0 0;
+  top: 16px;
+  right: 16px;
+  border-width: 2px 2px 0 0;
   border-top-right-radius: 6px;
 }
 .hud-corner.bl {
-  bottom: 14px;
-  left: 14px;
-  border-width: 0 0 2.5px 2.5px;
+  bottom: 16px;
+  left: 16px;
+  border-width: 0 0 2px 2px;
   border-bottom-left-radius: 6px;
 }
 .hud-corner.br {
-  bottom: 14px;
-  right: 14px;
-  border-width: 0 2.5px 2.5px 0;
+  bottom: 16px;
+  right: 16px;
+  border-width: 0 2px 2px 0;
   border-bottom-right-radius: 6px;
 }
 
 .scan-dropzone:hover .hud-corner,
 .scan-dropzone.drag-over .hud-corner,
 .scan-dropzone.scanning .hud-corner {
-  opacity: 1;
-  border-color: var(--brand-bright);
-  transform: scale(1.16);
+  opacity: 0.9;
+  transform: scale(1.1);
 }
 
 .scan-dropzone:hover {
   border-color: var(--cyan);
-  transform: translateY(-3px);
-  box-shadow: 0 18px 42px -12px var(--cyan-glow);
+  background: var(--surface-elevated);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
 }
 
 .scan-dropzone.drag-over,
 .scan-dropzone.scanning {
-  border-color: var(--brand-bright);
-  box-shadow: 0 20px 48px -10px var(--brand-glow), inset 0 0 36px -12px var(--cyan-glow);
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--cyan) 14%, transparent);
 }
 
-/* Always-subtle laser scan sweep on hover, full intensity on drag / scan */
 .scan-dropzone::after {
   content: '';
   position: absolute;
-  left: 5%;
-  right: 5%;
-  height: 3px;
+  left: 8%;
+  right: 8%;
+  height: 2px;
   border-radius: 999px;
-  background: linear-gradient(90deg, transparent, #00e5ff, #00ffb3, #f472b6, #00e5ff, transparent);
-  box-shadow: 0 0 22px 4px rgba(0, 229, 255, 0.65);
+  background: linear-gradient(90deg, transparent, var(--cyan), var(--tide-coral), transparent);
   pointer-events: none;
   opacity: 0;
 }
 
-.scan-dropzone:hover::after,
 .scan-dropzone.drag-over::after,
 .scan-dropzone.scanning::after {
-  animation: scanBeamSweep 2.1s ease-in-out infinite;
+  animation: scanBeamSweep 2.2s var(--ease-apple) infinite;
 }
 
 .scan-icon-orb {
-  width: 66px;
-  height: 66px;
-  border-radius: 20px;
-  background: linear-gradient(135deg, #00ffb3 0%, #06b6d4 55%, #3b82f6 100%);
-  color: #021c18;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--tide-peach) 0%, var(--tide-coral) 100%);
+  color: #ffffff;
   display: grid;
   place-items: center;
-  box-shadow: 0 0 30px rgba(0, 229, 255, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.55);
-  animation: floatGentle 3.2s ease-in-out infinite, orbPulse 4s ease-in-out infinite;
+  box-shadow: 0 12px 28px rgba(238, 110, 128, 0.30);
+  animation: floatGentle 3.8s ease-in-out infinite;
 }
 
 .cash-note-row {
@@ -110,36 +103,32 @@
   grid-template-columns: 66px auto minmax(0, 1fr);
   align-items: center;
   gap: 11px;
-  padding: 9.5px 12px;
-  border-radius: 13px;
+  padding: 10px 13px;
+  border-radius: 14px;
   border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg-subtle) 65%, var(--surface));
+  background: color-mix(in srgb, var(--surface-solid) 68%, transparent);
   min-width: 0;
-  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s var(--ease-spring),
-    box-shadow 0.18s ease;
+  transition: background 0.22s var(--ease-apple), border-color 0.22s var(--ease-apple);
 }
 
 .cash-note-row:hover {
-  border-color: var(--cyan-border);
+  border-color: var(--border-strong);
   background: var(--surface-elevated);
-  transform: translateX(3px);
 }
 
 .cash-note-row.has-count {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--brand-soft) 72%, var(--surface)), var(--surface-elevated));
-  border-color: var(--brand-bright);
-  box-shadow: 0 0 18px -6px var(--brand-glow);
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
 }
 
 .banknote-tag {
   font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
   color: #ffffff;
   text-align: center;
   padding: 6px 6px;
-  border-radius: 9px;
-  box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  border-radius: 999px;
 }
 
 .stepper {
@@ -152,37 +141,37 @@
   width: 30px;
   height: 30px;
   padding: 0;
-  border-radius: 9px;
+  border-radius: 50%;
 }
 
 .stepper input {
   width: 56px;
   text-align: center;
   font-family: var(--font-mono);
-  font-weight: 800;
+  font-weight: 700;
   padding: 5px 4px;
-  border-radius: 9px;
+  border-radius: 10px;
   border: 1px solid var(--border);
-  background: var(--surface-elevated);
+  background: var(--surface-solid);
 }
 
 .stepper input:focus {
   outline: none;
   border-color: var(--cyan);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cyan) 22%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cyan) 16%, transparent);
 }
 
 /* ============================================================
-   LUMINOUS NEON BAR CHART & TIME-OF-DAY SHIFT BARS
+   CLEAN APPLE HEALTH / TIDE BAR CHARTS
    ============================================================ */
 .bar-chart {
   display: flex;
   align-items: flex-end;
-  gap: 9px;
+  gap: 10px;
   height: 206px;
-  padding: 18px 8px 6px;
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--bg) 65%, var(--surface));
+  padding: 18px 10px 8px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--bg-subtle) 50%, transparent);
   border: 1px solid var(--border);
 }
 
@@ -209,94 +198,82 @@
 }
 
 .bar-fill {
-  width: 72%;
-  max-width: 40px;
-  border-radius: 10px 10px 3px 3px;
-  background: linear-gradient(180deg, #00ffb3 0%, #10b981 55%, #059669 100%);
-  box-shadow: 0 0 22px -3px rgba(0, 255, 179, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  width: 68%;
+  max-width: 38px;
+  border-radius: 999px 999px 6px 6px;
+  background: linear-gradient(180deg, var(--tide-peach) 0%, var(--tide-coral) 100%);
   transform-origin: bottom;
-  animation: barRise 0.55s var(--ease-spring) both;
-  transition: transform 0.22s var(--ease-spring), filter 0.2s ease, box-shadow 0.2s ease;
+  animation: barRise 0.6s var(--ease-spring) both;
+  transition: transform 0.28s var(--ease-spring), opacity 0.22s var(--ease-apple);
   min-height: 8px;
 }
 
 .bar-fill.past {
-  background: linear-gradient(180deg, #67e8f9 0%, #0ea5e9 55%, #2563eb 100%);
-  box-shadow: 0 0 18px -4px rgba(14, 165, 233, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--cyan) 72%, white) 0%, var(--cyan) 100%);
 }
 
 .bar-fill.zero {
   min-height: 4px;
   height: 4px !important;
   background: var(--border-strong);
-  box-shadow: none;
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 .bar-col:hover .bar-fill:not(.zero) {
-  transform: scaleY(1.06) scaleX(1.1);
-  filter: brightness(1.15);
+  transform: scaleY(1.04);
 }
 
 .bar-val {
   font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--text);
   line-height: 1;
-  transition: transform 0.18s var(--ease-spring), color 0.18s ease;
+  transition: transform 0.22s var(--ease-spring), color 0.22s var(--ease-apple);
 }
 
 .bar-col:hover .bar-val {
-  transform: translateY(-3px) scale(1.14);
+  transform: translateY(-2px);
   color: var(--cyan);
 }
 
 .bar-label {
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-muted);
   white-space: nowrap;
 }
 
 .bar-label.today {
-  color: var(--brand-bright);
-  font-weight: 800;
+  color: var(--tide-coral);
+  font-weight: 700;
 }
 
 .progress-track {
-  height: 10px;
+  height: 8px;
   border-radius: 999px;
   background: var(--bg-subtle);
   overflow: hidden;
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.14);
 }
 
 .progress-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #10b981 0%, #00ffb3 45%, #06b6d4 100%);
-  background-size: 200% 100%;
-  animation: progressShimmer 4s linear infinite;
-  box-shadow: 0 0 12px rgba(16, 185, 129, 0.55);
-  transition: width 0.5s var(--ease-spring);
+  background: var(--brand);
+  transition: width 0.6s var(--ease-spring);
 }
 
 .progress-fill.shift-morning {
-  background: linear-gradient(90deg, #f59e0b 0%, #fde047 100%);
-  box-shadow: 0 0 12px rgba(245, 158, 11, 0.55);
+  background: linear-gradient(90deg, #f3a45b 0%, #f79b78 100%);
 }
 .progress-fill.shift-noon {
-  background: linear-gradient(90deg, #ea580c 0%, #fb7185 100%);
-  box-shadow: 0 0 12px rgba(249, 115, 22, 0.55);
+  background: linear-gradient(90deg, #f07b6b 0%, #ee6e80 100%);
 }
 .progress-fill.shift-afternoon {
-  background: linear-gradient(90deg, #0284c7 0%, #22d3ee 100%);
-  box-shadow: 0 0 12px rgba(6, 182, 212, 0.55);
+  background: linear-gradient(90deg, #4b7cf0 0%, #2997ff 100%);
 }
 .progress-fill.shift-evening {
-  background: linear-gradient(90deg, #0d9488 0%, #34d399 100%);
-  box-shadow: 0 0 12px rgba(45, 212, 191, 0.55);
+  background: linear-gradient(90deg, #2ca58d 0%, #4b7cf0 100%);
 }
 
 .empty-state {
@@ -329,26 +306,23 @@
 }
 
 .reconcile-banner {
-  padding: 18px 19px;
+  padding: 18px 20px;
   border-radius: var(--radius-lg);
-  border: 1.5px solid var(--border);
-  transition: background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+  border: 1px solid var(--border);
+  transition: background 0.28s var(--ease-apple), border-color 0.28s var(--ease-apple);
 }
 
 .reconcile-banner.emerald {
-  background: linear-gradient(135deg, var(--brand-soft), color-mix(in srgb, var(--cyan-soft) 65%, var(--surface)));
-  border-color: var(--brand-bright);
-  box-shadow: 0 0 28px -6px var(--brand-glow);
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
 }
 
 .reconcile-banner.blue {
-  background: linear-gradient(135deg, var(--blue-soft), color-mix(in srgb, var(--cyan-soft) 50%, var(--surface)));
-  border-color: var(--cyan);
-  box-shadow: 0 0 28px -6px var(--cyan-glow);
+  background: var(--blue-soft);
+  border-color: var(--blue-border);
 }
 
 .reconcile-banner.red {
-  background: linear-gradient(135deg, var(--red-soft), color-mix(in srgb, var(--pink-soft) 45%, var(--surface)));
-  border-color: var(--red-bright);
-  box-shadow: 0 0 28px -6px var(--red-glow);
+  background: var(--red-soft);
+  border-color: var(--red-border);
 }

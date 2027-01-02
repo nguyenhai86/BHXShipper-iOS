@@ -301,7 +301,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }, 350)
   }, [db])
 
-  const activeVibe: VisualVibe = settings.vibe ?? 'cyber'
+  const activeVibe: VisualVibe = settings.vibe ?? 'aurora'
   const liteMode = Boolean(settings.liteMode)
 
   useEffect(() => {
@@ -615,8 +615,8 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const cycleVibe = useCallback(() => {
     setSettings((prev) => {
-      const cur: VisualVibe = prev.vibe ?? 'cyber'
-      const next: VisualVibe = cur === 'cyber' ? 'hyper' : cur === 'hyper' ? 'aurora' : 'cyber'
+      const cur: VisualVibe = prev.vibe ?? 'aurora'
+      const next: VisualVibe = cur === 'aurora' ? 'cyber' : cur === 'cyber' ? 'hyper' : 'aurora'
       return {
         ...prev,
         vibe: next,
@@ -634,7 +634,7 @@ export const ShipperStoreProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const toggleTheme = useCallback(() => {
     setSettings((prev) => {
-      const isCurrentlyLight = (prev.vibe ?? 'cyber') === 'aurora'
+      const isCurrentlyLight = (prev.vibe ?? 'aurora') === 'aurora'
       const nextVibe: VisualVibe = isCurrentlyLight ? 'cyber' : 'aurora'
       return {
         ...prev,

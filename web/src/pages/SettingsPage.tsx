@@ -27,7 +27,6 @@ import {
   Trash2,
   Upload,
   Wallet,
-  Zap,
 } from 'lucide-react'
 import { useShipperStore } from '../store/useShipperStore'
 import type { GeminiAPIKeyEntry, VisualVibe, ZaloQuickTemplate, ZaloTemplateCategory } from '../domain'
@@ -343,28 +342,27 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
 
   return (
     <div className="col-stack" style={{ gap: 18 }}>
-      {/* Holographic System Control Deck Banner */}
+      {/* System Banner */}
       <div className="page-hero-banner banner-pink">
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <div className="banner-orb">
-            <Sparkles size={24} />
+            <Sparkles size={22} />
           </div>
           <div>
-            <div className="banner-kicker">Bảng điều khiển hệ thống &amp; giao diện</div>
-            <h2 className="banner-title">Đồng bộ Cloud, API Key &amp; Giao diện Ảo Ma</h2>
-            <div className="banner-sub">Tùy biến hiệu ứng Cực Quang Hologram, cấu hình Cloudflare KV, Supabase, Gemini/ChatGPT &amp; Nhật ký lỗi</div>
+            <div className="banner-kicker">Cài đặt hệ thống</div>
+            <h2 className="banner-title">Giao diện, Cloud &amp; AI Key</h2>
           </div>
         </div>
         <div className="banner-metrics">
           <div className="banner-metric-chip">
             <span className="banner-metric-label">Cloud Sync</span>
-            <span className="banner-metric-val" style={{ color: kvAvailable ? '#6ee7b7' : '#fde68a' }}>
+            <span className="banner-metric-val">
               {kvAvailable ? 'KV Online' : 'Cục bộ'}
             </span>
           </div>
           <div className="banner-metric-chip">
             <span className="banner-metric-label">AI Keys</span>
-            <span className="banner-metric-val" style={{ color: '#67e8f9' }}>
+            <span className="banner-metric-val">
               {settings.geminiKeyEntries.filter((k) => k.isEnabled).length} bật
             </span>
           </div>
@@ -375,24 +373,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
             onClick={() => logsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
           >
             <span className="banner-metric-label">Log lỗi</span>
-            <span className="banner-metric-val" style={{ color: errorOnlyCount > 0 ? '#fca5a5' : '#6ee7b7' }}>
+            <span className="banner-metric-val">
               {errorOnlyCount > 0 ? `${errorOnlyCount} lỗi` : 'Sạch'}
             </span>
           </button>
         </div>
       </div>
 
-      {/* Interactive 3-Vibe Holographic Mode Selector */}
+      {/* TIDE × Apple 3-Theme Selector */}
       <div className="card col-stack" style={{ gap: 14 }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
             <span className="icon-badge pink">
               <Sparkles size={17} />
             </span>
-            <div>
-              <h3 className="card-title">Chế độ giao diện Ảo Ma (Hyper-Aurora V8)</h3>
-              <div className="card-subtitle">Nền cực quang sống 60fps + hạt sao tương tác theo chuột + viền Hologram xoay 360°</div>
-            </div>
+            <h3 className="card-title">Giao diện</h3>
           </div>
         </div>
 
@@ -400,25 +395,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
           {(
             [
               {
+                id: 'aurora' as VisualVibe,
+                title: 'Sáng',
+                swatch: 'linear-gradient(135deg, #f5f5f7 0%, #eef2ff 48%, #fdece8 100%)',
+                icon: <Sun size={15} color="#0071e3" />,
+              },
+              {
                 id: 'cyber' as VisualVibe,
-                title: 'Cyber Ảo Ma',
-                desc: 'Nền tối vũ trụ kính mờ + Cực quang Xanh Ngọc / Cyan / Hồng cực nét',
-                swatch: 'linear-gradient(135deg, #031518 0%, #059669 45%, #06b6d4 75%, #ec4899 100%)',
-                icon: <Sparkles size={15} color="#22d3ee" />,
+                title: 'Đêm',
+                swatch: 'linear-gradient(135deg, #0c0f17 0%, #1d2d57 55%, #294f7a 100%)',
+                icon: <Moon size={15} color="#5cb0ff" />,
               },
               {
                 id: 'hyper' as VisualVibe,
-                title: 'Hyper Neon (Max)',
-                desc: 'Tăng tối đa độ rực rỡ Neon, tia sáng mạnh & hiệu ứng Hologram siêu ngầu',
-                swatch: 'linear-gradient(135deg, #020814 0%, #00ffb3 36%, #00e5ff 64%, #ff2e93 100%)',
-                icon: <Zap size={15} color="#00ffb3" />,
-              },
-              {
-                id: 'aurora' as VisualVibe,
-                title: 'Pha Lê Sáng',
-                desc: 'Kính pha lê sáng trong veo nổi trên dải cực quang rực rỡ, chữ siêu rõ',
-                swatch: 'linear-gradient(135deg, #ecfeff 0%, #6ee7b7 38%, #7dd3fc 70%, #f9a8d4 100%)',
-                icon: <Sun size={15} color="#f59e0b" />,
+                title: 'Hoàng Hôn',
+                swatch: 'linear-gradient(135deg, #f79b78 0%, #ee6e80 54%, #5e3866 100%)',
+                icon: <Sparkles size={15} color="#f79b78" />,
               },
             ]
           ).map((item) => {
@@ -432,13 +424,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
               >
                 <div className="vibe-swatch" style={{ background: item.swatch }} />
                 <div className="row-stack" style={{ justifyContent: 'space-between' }}>
-                  <span className="row-stack" style={{ gap: 6, fontWeight: 800, fontSize: 14 }}>
+                  <span className="row-stack" style={{ gap: 6, fontWeight: 700, fontSize: 14 }}>
                     {item.icon} {item.title}
                   </span>
                   {isSel && <span className="badge emerald">Đang bật</span>}
-                </div>
-                <div className="field-hint" style={{ fontSize: 12 }}>
-                  {item.desc}
                 </div>
               </button>
             )

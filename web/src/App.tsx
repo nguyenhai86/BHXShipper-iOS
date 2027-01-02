@@ -21,7 +21,6 @@ import {
   Truck,
   Users,
   X,
-  Zap,
 } from 'lucide-react'
 import { ShipperStoreProvider, useShipperStore, useShipperToasts } from './store/useShipperStore'
 import type { Customer, VisualVibe } from './domain'
@@ -88,9 +87,9 @@ type TabKey = 'dashboard' | 'orders' | 'scan' | 'customers' | 'sales' | 'reconci
 type NavAccent = 'emerald' | 'blue' | 'teal' | 'amber' | 'sky' | 'orange' | 'slate'
 
 const VIBE_LABELS: Record<VisualVibe, { label: string; color: string }> = {
-  cyber: { label: 'Cyber Ảo Ma', color: '#22d3ee' },
-  hyper: { label: 'Hyper Neon', color: '#00ffb3' },
-  aurora: { label: 'Pha Lê Sáng', color: '#0ea5e9' },
+  aurora: { label: 'Sáng', color: '#0071e3' },
+  cyber: { label: 'Đêm', color: '#5cb0ff' },
+  hyper: { label: 'Hoàng Hôn', color: '#f79b78' },
 }
 
 const PAGE_META: Record<
@@ -229,7 +228,7 @@ const AppShell: React.FC = () => {
             </div>
             <div>
               <div className="brand-title">BHX Shipper</div>
-              <div className="brand-sub">Hyper-Aurora V8.0</div>
+              <div className="brand-sub">v{__APP_VERSION__}</div>
             </div>
           </div>
 
@@ -421,10 +420,12 @@ const AppShell: React.FC = () => {
               <button
                 className="vibe-pill"
                 onClick={cycleVibe}
-                title="Đổi chế độ Ảo Ma: Cyber Ảo Ma → Hyper Neon → Pha Lê Sáng"
+                title="Đổi giao diện: Sáng → Đêm → Hoàng Hôn"
               >
-                {activeVibe === 'hyper' ? (
-                  <Zap size={14} color={vibeMeta.color} />
+                {activeVibe === 'aurora' ? (
+                  <Sun size={14} color={vibeMeta.color} />
+                ) : activeVibe === 'cyber' ? (
+                  <Moon size={14} color={vibeMeta.color} />
                 ) : (
                   <Sparkles size={14} color={vibeMeta.color} />
                 )}
@@ -435,17 +436,12 @@ const AppShell: React.FC = () => {
                 className={`btn btn-sm ${liteMode ? 'btn-primary' : ''}`}
                 onClick={() => {
                   toggleLiteMode()
-                  notify(
-                    !liteMode
-                      ? 'Đã bật Chế độ Siêu Nhẹ (tắt nền cực quang & blur để siêu mượt, tiết kiệm pin)!'
-                      : 'Đã tắt Siêu Nhẹ — khôi phục hiệu ứng Hyper-Aurora V8!',
-                    'info'
-                  )
+                  notify(!liteMode ? 'Đã bật Chế độ Siêu Nhẹ' : 'Đã tắt Chế độ Siêu Nhẹ', 'info')
                 }}
-                title="Bật/tắt Chế độ Siêu Nhẹ (tắt nền cực quang & blur cho laptop yếu / tiết kiệm pin)"
+                title="Chế độ Siêu Nhẹ"
               >
                 <BatteryCharging size={14} />
-                <span className="vibe-label-text">{liteMode ? 'Siêu nhẹ: Bật' : 'Siêu nhẹ'}</span>
+                <span className="vibe-label-text">{liteMode ? 'Siêu nhẹ' : 'Siêu nhẹ'}</span>
               </button>
 
               {hasSupabase && (
@@ -453,7 +449,7 @@ const AppShell: React.FC = () => {
                   <button
                     className="btn btn-sm"
                     onClick={() => void handleCopyQuickLink()}
-                    title="Copy Link Riêng mở trên mọi máy không cần đăng nhập hay nhập lại Key"
+                    title="Copy Link 1 chạm"
                   >
                     <Link2 size={14} />
                     <span>Link 1 chạm</span>
@@ -462,7 +458,7 @@ const AppShell: React.FC = () => {
                     className="btn btn-sm btn-primary"
                     disabled={isSyncing}
                     onClick={() => void syncTwoWay()}
-                    title="Đồng bộ 2 chiều với Supabase"
+                    title="Đồng bộ Cloud"
                   >
                     {isSyncing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
                     <span>Sync</span>
@@ -473,12 +469,12 @@ const AppShell: React.FC = () => {
               <button
                 className="btn btn-icon"
                 onClick={toggleTheme}
-                title={activeVibe === 'aurora' ? 'Chuyển sang Cyber Ảo Ma (Tối)' : 'Chuyển sang Pha Lê Sáng'}
+                title={activeVibe === 'aurora' ? 'Chuyển sang Đêm' : 'Chuyển sang Sáng'}
               >
                 {activeVibe === 'aurora' ? (
-                  <Moon size={16} color="#0284c7" />
+                  <Moon size={16} color="var(--text-secondary)" />
                 ) : (
-                  <Sun size={16} color="#fbbf24" />
+                  <Sun size={16} color="#f79b78" />
                 )}
               </button>
             </div>
