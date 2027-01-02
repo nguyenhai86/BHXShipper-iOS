@@ -29,6 +29,18 @@ struct SettingsView: View {
     @State private var webSyncStatusIsError = false
     @State private var showCloudSyncPin = false
 
+    private var appVersionString: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
+    }
+
+    private var appBuildString: String {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "2"
+    }
+
+    private var ipaPackageFileName: String {
+        "BHXShipper-v\(appVersionString).ipa"
+    }
+
     private var reminderTimeBinding: Binding<Date> {
         Binding(
             get: {
@@ -48,33 +60,33 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                // 0. Giao diện Hyper-Aurora V8 (3 phong cách đồng bộ bản Web Laptop)
-                Section {
-                    HStack(spacing: 8) {
+                // 0. Giao diện TIDE
+                Section("Giao diện") {
+                    HStack(spacing: 10) {
                         ForEach(VisualVibeOption.allCases) { option in
                             let isSelected = draftSettings.visualVibe == option
                             Button {
                                 BHXHaptic.light()
-                                withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
                                     draftSettings.visualVibe = option
                                 }
                                 saveSettings()
                             } label: {
-                                VStack(spacing: 6) {
+                                VStack(spacing: 7) {
                                     ZStack {
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                                             .fill(vibePreviewGradient(for: option))
-                                            .frame(height: 44)
+                                            .frame(height: 48)
                                             .overlay(
                                                 Image(systemName: option.iconName)
-                                                    .font(.subheadline.weight(.bold))
-                                                    .foregroundColor(option == .aurora ? BHXTheme.deepEmerald : .white)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundColor(option == .aurora ? BHXTheme.tideSlate : .white)
                                             )
                                             .overlay(
-                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                RoundedRectangle(cornerRadius: 14, style: .continuous)
                                                     .strokeBorder(
-                                                        isSelected ? BHXTheme.accentColor(for: option) : Color.primary.opacity(0.12),
-                                                        lineWidth: isSelected ? 2.0 : 0.8
+                                                        isSelected ? BHXTheme.accentColor(for: option) : Color.primary.opacity(0.08),
+                                                        lineWidth: isSelected ? 2.0 : 0.7
                                                     )
                                             )
 
@@ -85,8 +97,8 @@ struct SettingsView: View {
                                                     Image(systemName: "checkmark.circle.fill")
                                                         .font(.caption.weight(.bold))
                                                         .foregroundColor(BHXTheme.accentColor(for: option))
-                                                        .background(Circle().fill(Color.black.opacity(0.6)))
-                                                        .padding(4)
+                                                        .background(Circle().fill(Color.white.opacity(0.85)))
+                                                        .padding(5)
                                                 }
                                                 Spacer()
                                             }
@@ -94,8 +106,8 @@ struct SettingsView: View {
                                     }
 
                                     Text(option.shortLabel)
-                                        .font(.caption.weight(isSelected ? .heavy : .semibold))
-                                        .foregroundColor(isSelected ? BHXTheme.accentColor(for: option) : .primary)
+                                        .font(.caption.weight(isSelected ? .bold : .medium))
+                                        .foregroundColor(isSelected ? BHXTheme.accentColor(for: option) : .secondary)
                                         .lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity)
@@ -107,24 +119,18 @@ struct SettingsView: View {
                     .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
 
                     Toggle(isOn: $draftSettings.liteModeEnabled) {
-                        Label("Chế độ Siêu Nhẹ (Tiết kiệm pin)", systemImage: "bolt.batteryblock.fill")
+                        Label("Chế độ Siêu Nhẹ", systemImage: "bolt.batteryblock.fill")
                     }
                     .onChange(of: draftSettings.liteModeEnabled) { _ in
                         BHXHaptic.light()
                         saveSettings()
                     }
-                } header: {
-                    Text("Giao diện Hyper-Aurora V8")
-                } footer: {
-                    Text(draftSettings.liteModeEnabled
-                         ? "Đang bật Siêu Nhẹ: tắt nền cực quang, blur & bóng đổ để máy cực mát và tiết kiệm pin suốt ca giao."
-                         : draftSettings.visualVibe.subtitle)
                 }
 
-                // 1. Mạng 4G & AI Đọc Hóa Đơn (Hỗ trợ cả Google Gemini & OpenAI ChatGPT xoay vòng tự động)
-                Section {
+                // 1. Mạng & AI
+                Section("Mạng & AI") {
                     Toggle(isOn: $draftSettings.forceCellularOnly) {
-                        Label("Chỉ dùng 4G/5G (chặn Wi-Fi)", systemImage: "antenna.radiowaves.left.and.right")
+                        Label("Chỉ dùng 4G/5G", systemImage: "antenna.radiowaves.left.and.right")
                     }
                     .onChange(of: draftSettings.forceCellularOnly) { _ in
                         saveSettings()
@@ -134,12 +140,12 @@ struct SettingsView: View {
                         GeminiKeysSettingsView(draftSettings: $draftSettings, onSave: saveSettings)
                     } label: {
                         HStack {
-                            Label("AI API Key (Gemini & ChatGPT)", systemImage: "key.fill")
+                            Label("AI API Key", systemImage: "key.fill")
                             Spacer()
                             let activeCount = draftSettings.activeGeminiKeyEntries.count
-                            Text(activeCount > 0 ? "\(activeCount) Key" : "Chưa có")
+                            Text(activeCount > 0 ? "\(activeCount) Key" : "Trống")
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(activeCount > 0 ? .green : .orange)
+                                .foregroundColor(activeCount > 0 ? BHXTheme.emerald : .orange)
                         }
                     }
 
@@ -147,44 +153,38 @@ struct SettingsView: View {
                         DiagnosticLogsView(settings: draftSettings)
                     } label: {
                         HStack {
-                            Label("Nhật ký lỗi hệ thống (Log)", systemImage: "doc.text.magnifyingglass")
+                            Label("Nhật ký lỗi", systemImage: "doc.text.magnifyingglass")
                             Spacer()
                             if logErrorCount > 0 {
                                 Text("\(logErrorCount) lỗi")
                                     .font(.caption.weight(.bold))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 2)
-                                    .background(Color.red.opacity(0.18))
+                                    .background(Color.red.opacity(0.14))
                                     .foregroundColor(.red)
                                     .clipShape(Capsule())
                             } else if logTotalCount > 0 {
-                                Text("\(logTotalCount) dòng")
+                                Text("\(logTotalCount)")
                                     .font(.caption.weight(.semibold))
                                     .foregroundColor(.orange)
                             } else {
                                 Text("Sạch")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundColor(.green)
+                                    .foregroundColor(BHXTheme.emerald)
                             }
                         }
                     }
-                } header: {
-                    Text("Mạng, AI & Nhật ký lỗi")
-                } footer: {
-                    Text(draftSettings.forceCellularOnly
-                         ? "App luôn đi 100% qua 4G/5G kể cả khi iPhone đang bắt Wi-Fi yếu. Mọi lỗi toàn phần mềm (AI, Mạng, Cloud, Camera, SQLite...) đều được lưu vào Nhật ký lỗi (tự che API Key) để xuất gửi kiểm tra."
-                         : "Đang dùng mạng mặc định của iPhone (Wi-Fi / 4G). Mọi lỗi toàn phần mềm đều tự động lưu vào Nhật ký lỗi để xuất gửi kiểm tra.")
                 }
 
-                // 1.2. Buồng lái, Mục tiêu ca & Mẫu tin nhắn Zalo công thức (V6.0)
-                Section {
+                // 1.2. Ca làm việc & Zalo
+                Section("Ca làm việc & Zalo") {
                     NavigationLink {
                         ZaloTemplatesEditorView(draftSettings: $draftSettings, onSave: saveSettings)
                     } label: {
                         HStack {
-                            Label("Mẫu tin nhắn Zalo", systemImage: "text.bubble.fill")
+                            Label("Mẫu tin Zalo", systemImage: "text.bubble.fill")
                             Spacer()
-                            Text("\(draftSettings.zaloTemplates.count) mẫu")
+                            Text("\(draftSettings.zaloTemplates.count)")
                                 .font(.caption.weight(.semibold))
                                 .monospacedDigit()
                                 .foregroundColor(BHXTheme.emerald)
@@ -203,7 +203,7 @@ struct SettingsView: View {
                     }
 
                     HStack {
-                        Label("Thưởng ước tính / đơn", systemImage: "sparkles")
+                        Label("Thưởng / đơn", systemImage: "sparkles")
                         Spacer()
                         TextField("0", value: $draftSettings.estimatedBonusPerOrder, format: .number)
                             .keyboardType(.numberPad)
@@ -227,10 +227,6 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                } header: {
-                    Text("Buồng lái & Mẫu Zalo")
-                } footer: {
-                    Text("Tự soạn mẫu Zalo dùng công thức {ten}, {tien}, {dia_chi}, {mon}...; Quỹ tiền lẻ đầu ca tự trừ ra khi đếm tờ tiền nộp thu ngân.")
                 }
 
                 // 1.3. Vị trí Siêu thị BHX gốc để tự động đo quãng đường thực tế (Apple MapKit miễn phí)
@@ -278,15 +274,15 @@ struct SettingsView: View {
                             } else {
                                 Image(systemName: "location.fill")
                             }
-                            Text(draftSettings.hasStoreLocation ? "Cập nhật GPS siêu thị tại đây" : "Lưu vị trí siêu thị tại đây (GPS)")
+                            Text(draftSettings.hasStoreLocation ? "Cập nhật GPS siêu thị" : "Lấy GPS siêu thị")
                                 .fontWeight(.semibold)
                         }
-                        .foregroundColor(BHXTheme.neonCyan)
+                        .foregroundColor(BHXTheme.tideSlate)
                     }
                     .disabled(isCapturingStoreGPS)
 
                     HStack(spacing: 8) {
-                        TextField("Hoặc dán link Google Maps / tọa độ...", text: $storeMapsLinkInput)
+                        TextField("Link Google Maps / tọa độ", text: $storeMapsLinkInput)
                             .font(.caption)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -300,9 +296,9 @@ struct SettingsView: View {
                                     storeMapsLinkInput = ""
                                     saveSettings()
                                     BHXHaptic.success()
-                                    store.showToast("Đã lấy tọa độ siêu thị từ link!")
+                                    store.showToast("Đã lưu tọa độ siêu thị")
                                 } else {
-                                    store.showToast("Không nhận diện được tọa độ trong link")
+                                    store.showToast("Không nhận diện được tọa độ")
                                 }
                             }
                         }
@@ -317,14 +313,12 @@ struct SettingsView: View {
                             saveSettings()
                             store.showToast("Đã xóa tọa độ siêu thị")
                         } label: {
-                            Label("Xóa tọa độ siêu thị", systemImage: "trash")
+                            Label("Xóa tọa độ", systemImage: "trash")
                                 .font(.caption)
                         }
                     }
                 } header: {
-                    Text("Vị trí Siêu thị BHX (Đo km lệch)")
-                } footer: {
-                    Text("Lưu 1 lần khi đứng ở siêu thị (hoặc dán link Google Maps siêu thị). Khi đi giao bấm 1 chạm là tự đo đường chạy thực tế (km) bằng Apple MapKit miễn phí.")
+                    Text("Vị trí siêu thị")
                 }
 
                 // 1.5. Thông báo nhắc nợ tiền & hẹn/nợ hàng (hằng ngày trên iPhone)
@@ -454,18 +448,18 @@ struct SettingsView: View {
 
                 }
 
-                // 2.5. Đồng bộ Cài đặt 2 chiều Web Laptop ↔ iPhone (Cloudflare KV & Mã BHXCFG1/2)
-                Section {
+                // 2.5. Đồng bộ Cài đặt Web ↔ iPhone
+                Section("Đồng bộ Web ↔ iPhone") {
                     HStack(spacing: 8) {
                         Image(systemName: "lock.shield.fill")
-                            .foregroundColor(.orange)
+                            .foregroundColor(BHXTheme.warmAmber)
                         if showCloudSyncPin {
-                            TextField("Mã PIN đồng bộ Cloudflare (nhập 1 lần)", text: $draftSettings.cloudSyncPin)
+                            TextField("Mã PIN Cloudflare", text: $draftSettings.cloudSyncPin)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.subheadline.monospaced())
                         } else {
-                            SecureField("Mã PIN đồng bộ Cloudflare (nhập 1 lần)", text: $draftSettings.cloudSyncPin)
+                            SecureField("Mã PIN Cloudflare", text: $draftSettings.cloudSyncPin)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.subheadline.monospaced())
@@ -489,14 +483,9 @@ struct SettingsView: View {
                                 Image(systemName: "arrow.down.circle.fill")
                                     .foregroundColor(BHXTheme.emerald)
                             }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(isPullingWebConfig ? "Đang tải cài đặt từ Web..." : "Tải cài đặt từ Web về iPhone")
-                                    .fontWeight(.bold)
-                                    .foregroundColor(BHXTheme.emerald)
-                                Text("1 chạm nạp hết Supabase + AI Key + Mẫu Zalo từ Cloudflare")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
+                            Text(isPullingWebConfig ? "Đang tải từ Web..." : "Tải cài đặt từ Web")
+                                .fontWeight(.semibold)
+                                .foregroundColor(BHXTheme.emerald)
                         }
                     }
                     .disabled(isPullingWebConfig || isPushingWebConfig)
@@ -509,11 +498,11 @@ struct SettingsView: View {
                                 ProgressView()
                             } else {
                                 Image(systemName: "arrow.up.circle")
-                                    .foregroundColor(.blue)
+                                    .foregroundColor(BHXTheme.tideSlate)
                             }
-                            Text(isPushingWebConfig ? "Đang đẩy cài đặt lên Web..." : "Đẩy cài đặt iPhone lên Web (Cloudflare)")
+                            Text(isPushingWebConfig ? "Đang đẩy lên Web..." : "Đẩy cài đặt lên Web")
                                 .fontWeight(.semibold)
-                                .foregroundColor(.blue)
+                                .foregroundColor(BHXTheme.tideSlate)
                         }
                     }
                     .disabled(isPullingWebConfig || isPushingWebConfig)
@@ -522,7 +511,7 @@ struct SettingsView: View {
                         importCodeInput = ""
                         showImportCodeSheet = true
                     } label: {
-                        Label("Dán mã BHXCFG / Link từ Web", systemImage: "doc.on.clipboard")
+                        Label("Dán mã BHXCFG / Link", systemImage: "doc.on.clipboard")
                             .fontWeight(.medium)
                     }
 
@@ -530,10 +519,10 @@ struct SettingsView: View {
                         saveSettings()
                         if let link = draftSettings.makeWebMagicLink() {
                             UIPasteboard.general.string = link
-                            store.showToast("Đã copy Link 1 chạm Web Laptop — gửi qua Zalo rồi mở trên máy tính!")
+                            store.showToast("Đã copy Link sang Web")
                         }
                     } label: {
-                        Label("Copy Link chuyển Key sang Web Laptop", systemImage: "laptopcomputer.and.iphone")
+                        Label("Copy Link sang Web", systemImage: "laptopcomputer.and.iphone")
                             .fontWeight(.medium)
                             .foregroundColor(.secondary)
                     }
@@ -543,10 +532,6 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundColor(webSyncStatusIsError ? .red : BHXTheme.emerald)
                     }
-                } header: {
-                    Text("Đồng bộ Cài đặt Web ↔ iPhone")
-                } footer: {
-                    Text("Cài mới app trên iPhone chỉ cần bấm 'Tải cài đặt từ Web về iPhone' là tự nhận toàn bộ AI Key (Gemini, OpenRouter, ChatGPT), Supabase & Mẫu Zalo mà không cần nhập tay.")
                 }
 
                 // 3. Dữ liệu & Thu ngân (6 bảng chuẩn V4.0)
@@ -647,6 +632,39 @@ struct SettingsView: View {
                     } label: {
                         Label("Nhập từ JSON", systemImage: "square.and.arrow.down")
                     }
+                }
+
+                // Thông tin phiên bản ứng dụng
+                Section {
+                    Button {
+                        UIPasteboard.general.string = "BHXShipper v\(appVersionString) (Build \(appBuildString))"
+                        BHXHaptic.light()
+                        store.showToast("Đã sao chép phiên bản v\(appVersionString) (Build \(appBuildString))")
+                    } label: {
+                        HStack {
+                            Label("Phiên bản", systemImage: "info.circle.fill")
+                                .foregroundColor(.primary)
+                            Spacer()
+                            Text("v\(appVersionString) (Build \(appBuildString))")
+                                .font(.caption.weight(.bold).monospacedDigit())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(BHXTheme.emerald.opacity(0.16))
+                                .foregroundColor(BHXTheme.emerald)
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    HStack {
+                        Label("File cài đặt", systemImage: "shippingbox.fill")
+                        Spacer()
+                        Text(ipaPackageFileName)
+                            .font(.caption.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                } header: {
+                    Text("Thông tin ứng dụng")
                 }
 
                 Section {
@@ -818,12 +836,22 @@ struct SettingsView: View {
 
     private func vibePreviewGradient(for option: VisualVibeOption) -> LinearGradient {
         switch option {
+        case .aurora:
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.94, green: 0.96, blue: 1.00),
+                    Color(red: 0.97, green: 0.94, blue: 0.98),
+                    Color(red: 0.99, green: 0.92, blue: 0.91)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         case .cyber:
             return LinearGradient(
                 colors: [
-                    Color(red: 0.03, green: 0.14, blue: 0.28),
-                    Color(red: 0.06, green: 0.42, blue: 0.48),
-                    Color(red: 0.24, green: 0.14, blue: 0.52)
+                    Color(red: 0.10, green: 0.16, blue: 0.30),
+                    Color(red: 0.18, green: 0.27, blue: 0.50),
+                    Color(red: 0.24, green: 0.35, blue: 0.62)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -831,19 +859,9 @@ struct SettingsView: View {
         case .hyper:
             return LinearGradient(
                 colors: [
-                    Color(red: 0.54, green: 0.10, blue: 0.48),
-                    Color(red: 0.28, green: 0.12, blue: 0.58),
-                    Color(red: 0.06, green: 0.38, blue: 0.62)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        case .aurora:
-            return LinearGradient(
-                colors: [
-                    Color(red: 0.86, green: 0.96, blue: 1.00),
-                    Color(red: 0.92, green: 0.90, blue: 1.00),
-                    Color(red: 0.85, green: 0.99, blue: 0.93)
+                    Color(red: 0.96, green: 0.61, blue: 0.48),
+                    Color(red: 0.90, green: 0.44, blue: 0.54),
+                    Color(red: 0.48, green: 0.28, blue: 0.48)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -900,9 +918,7 @@ private struct WebConfigCodeImportSheet: View {
                             .foregroundColor(BHXTheme.emerald)
                     }
                 } header: {
-                    Text("Nạp nhanh 1 chạm")
-                } footer: {
-                    Text("Trên Web Laptop vào Cài đặt → bấm 'Copy mã nén' (BHXCFG2) hoặc 'Copy Link Riêng', gửi qua Zalo sang iPhone rồi copy và bấm nút trên.")
+                    Text("Clipboard")
                 }
 
                 Section("Hoặc dán thủ công vào ô dưới") {
@@ -1084,8 +1100,6 @@ private struct GeminiKeysSettingsView: View {
                 }
             } header: {
                 Text("Key đang bật (\(draftSettings.activeGeminiKeyEntries.count)/\(draftSettings.geminiKeyEntries.count))")
-            } footer: {
-                Text("Hỗ trợ xoay vòng đều 100% qua Gemini, OpenRouter (Free), Groq (Free) và ChatGPT. Nếu 1 Key dính bất kỳ lỗi nào sẽ lập tức chuyển sang Key khác cứu đơn.")
             }
 
             if !draftSettings.activeGeminiKeyEntries.isEmpty {
@@ -1542,8 +1556,6 @@ private struct CashiersManagerView: View {
                 }
             } header: {
                 Text("Đang làm việc (\(store.activeCashiers.count))")
-            } footer: {
-                Text("Khi có thu ngân bị cắt/nghỉ việc, bấm 'Nghỉ việc' để ẩn khỏi bảng Nộp tiền (tránh bấm nhầm) mà vẫn giữ nguyên 100% lịch sử nộp tiền cũ. Sau đó thêm thu ngân mới ở ô trên.")
             }
 
             if !store.archivedCashiers.isEmpty {
@@ -1557,7 +1569,7 @@ private struct CashiersManagerView: View {
                                 Text(cashier.name)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundColor(.secondary)
-                                Text(batchCount > 0 ? "Đã nghỉ • \(batchCount) đợt lịch sử" : "Đã nghỉ")
+                                Text(batchCount > 0 ? "Đã nghỉ • \(batchCount) đợt" : "Đã nghỉ")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                             }
@@ -1570,7 +1582,7 @@ private struct CashiersManagerView: View {
                                     .font(.caption2.weight(.bold))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
-                                    .background(BHXTheme.emerald.opacity(0.16))
+                                    .background(BHXTheme.emerald.opacity(0.14))
                                     .foregroundColor(BHXTheme.emerald)
                                     .clipShape(Capsule())
                             }
@@ -1593,7 +1605,7 @@ private struct CashiersManagerView: View {
                         }
                     }
                 } header: {
-                    Text("Đã nghỉ — Lưu lịch sử (\(store.archivedCashiers.count))")
+                    Text("Đã nghỉ (\(store.archivedCashiers.count))")
                 }
             }
         }
@@ -1612,8 +1624,6 @@ private struct CashiersManagerView: View {
                 editingCashier = nil
             }
             Button("Hủy", role: .cancel) { editingCashier = nil }
-        } message: {
-            Text("Chỉ dùng để sửa lỗi chính tả. Nếu thay thu ngân mới, hãy bấm 'Nghỉ việc' người cũ rồi thêm người mới để không làm đổi tên các đợt nộp cũ!")
         }
     }
 }
@@ -1954,9 +1964,7 @@ private struct DiagnosticLogsView: View {
                 }
                 .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             } header: {
-                Text("Xuất báo cáo chẩn đoán")
-            } footer: {
-                Text("Tự động ghi mọi lỗi toàn hệ thống (AI Gemini/ChatGPT, Mạng 4G/5G, Cloud Supabase, Camera, Vision OCR, SQLite, Ổ đĩa, GPS/Danh bạ, Crash). Mọi API Key & Token đều được TỰ ĐỘNG CHE AN TOÀN trước khi lưu và xuất.")
+                Text("Xuất log")
             }
 
             // Bộ lọc

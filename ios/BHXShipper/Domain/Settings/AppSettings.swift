@@ -183,43 +183,37 @@ struct GeminiAPIKeyEntry: Identifiable, Codable, Equatable {
     }
 }
 
-/// 3 phong cách giao diện Hyper-Aurora V8 đồng bộ thẩm mỹ với bản Web Laptop
+/// 3 phong cách giao diện tối giản TIDE (giữ nguyên rawValue để tương thích ngược dữ liệu cũ)
 enum VisualVibeOption: String, CaseIterable, Identifiable, Codable {
+    case aurora = "aurora"
     case cyber = "cyber"
     case hyper = "hyper"
-    case aurora = "aurora"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .cyber: return "Cyber Ảo Ma"
-        case .hyper: return "Hyper Neon"
-        case .aurora: return "Pha Lê Sáng"
+        case .aurora: return "Sáng"
+        case .cyber: return "Đêm"
+        case .hyper: return "Hoàng Hôn"
         }
     }
 
     var shortLabel: String {
         switch self {
-        case .cyber: return "Cyber"
-        case .hyper: return "Hyper"
-        case .aurora: return "Pha Lê"
+        case .aurora: return "Sáng"
+        case .cyber: return "Đêm"
+        case .hyper: return "Hoàng Hôn"
         }
     }
 
-    var subtitle: String {
-        switch self {
-        case .cyber: return "Vũ trụ cực quang Cyan · Emerald · Violet"
-        case .hyper: return "Đêm Neon Hồng Tím · Viền Hologram rực rỡ"
-        case .aurora: return "Kính Pha Lê sáng rõ nét ngoài trời nắng"
-        }
-    }
+    var subtitle: String { "" }
 
     var iconName: String {
         switch self {
-        case .cyber: return "sparkles"
-        case .hyper: return "flame.fill"
         case .aurora: return "sun.max.fill"
+        case .cyber: return "moon.stars.fill"
+        case .hyper: return "sunset.fill"
         }
     }
 
@@ -229,9 +223,9 @@ enum VisualVibeOption: String, CaseIterable, Identifiable, Codable {
 
     var next: VisualVibeOption {
         switch self {
+        case .aurora: return .cyber
         case .cyber: return .hyper
         case .hyper: return .aurora
-        case .aurora: return .cyber
         }
     }
 }
@@ -280,8 +274,8 @@ struct AppSettings: Codable, Equatable {
     var openingChangeFund: Int = 0
     var zaloTemplates: [ZaloQuickTemplate] = ZaloQuickTemplate.defaults
 
-    // V8.0: Giao diện Hyper-Aurora (Cyber Ảo Ma / Hyper Neon / Pha Lê Sáng) & Chế độ Siêu Nhẹ tiết kiệm pin
-    var visualVibe: VisualVibeOption = .cyber
+    // Giao diện TIDE (Sáng / Đêm / Hoàng Hôn) & Chế độ Siêu Nhẹ tiết kiệm pin
+    var visualVibe: VisualVibeOption = .aurora
     var liteModeEnabled: Bool = false
 
     // V8.1: Tọa độ siêu thị BHX để tự động đo quãng đường thực tế bằng Apple MapKit (phản ánh lệch km)
@@ -335,7 +329,7 @@ struct AppSettings: Codable, Equatable {
         } else {
             zaloTemplates = ZaloQuickTemplate.defaults
         }
-        visualVibe = (try? c.decodeIfPresent(VisualVibeOption.self, forKey: .visualVibe)) ?? .cyber
+        visualVibe = (try? c.decodeIfPresent(VisualVibeOption.self, forKey: .visualVibe)) ?? .aurora
         liteModeEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .liteModeEnabled)) ?? false
         storeName = (try? c.decodeIfPresent(String.self, forKey: .storeName)) ?? ""
         storeLatitude = try? c.decodeIfPresent(Double.self, forKey: .storeLatitude)

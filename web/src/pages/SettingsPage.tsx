@@ -1452,6 +1452,36 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ focusSection }) => {
           </div>
         )}
       </div>
+
+      {/* Thông tin phiên bản ứng dụng */}
+      <div className="panel" style={{ padding: '16px 20px' }}>
+        <div
+          className="row-stack"
+          style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}
+        >
+          <div className="col-stack" style={{ gap: 4 }}>
+            <div className="row-stack" style={{ gap: 8, alignItems: 'center' }}>
+              <ShieldCheck size={17} style={{ color: 'var(--emerald)' }} />
+              <strong style={{ fontSize: 15 }}>Thông tin ứng dụng</strong>
+              <span className="badge green mono">v{__APP_VERSION__}</span>
+            </div>
+            <span className="field-hint">
+              BHX Shipper Web Laptop • Đồng bộ mã phiên bản với bản cài đặt iOS (<code>BHXShipper-v{__APP_VERSION__}.ipa</code>)
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={async () => {
+              const label = `BHXShipper Web v${__APP_VERSION__}`
+              await copyTextReliable(label)
+              notify(`Đã sao chép ${label}`)
+            }}
+          >
+            <Copy size={14} /> Sao chép phiên bản
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

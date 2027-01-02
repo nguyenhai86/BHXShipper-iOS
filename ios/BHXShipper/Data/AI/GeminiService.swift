@@ -1295,13 +1295,19 @@ final class GeminiService {
     /// Bộ điều phối đa luồng an toàn: chia tải đều qua TẤT CẢ API Key (Gemini, OpenRouter, Groq, ChatGPT)
     /// và ghi nhớ tạm (cooldown) các cặp (key, model) vừa dính lỗi để tự động chuyển sang Key khỏe ngay lập tức!
     private actor KeyModelPool {
-        private var roundRobinCursor: Int = 0
+        private var primaryCursor: Int = 0
+        private var fallbackCursor: Int = 0
         private var cooldownUntil: [String: Date] = [:]
 
-        func nextStartIndex(keyCount: Int) -> Int {
+        func nextStartIndex(keyCount: Int, isFallbackTier: Bool = false) -> Int {
             guard keyCount > 0 else { return 0 }
-            let idx = roundRobinCursor % keyCount
-            roundRobinCursor = (roundRobinCursor + 1) % max(1, keyCount * 1000)
+            if isFallbackTier {
+                let idx = fallbackCursor % keyCount
+                fallbackCursor = (fallbackCursor + 1) % max(1, keyCount * 1000)
+                return idx
+            }
+            let idx = primaryCursor % keyCount
+            primaryCursor = (primaryCursor + 1) % max(1, keyCount * 1000)
             return idx
         }
 
@@ -1398,11 +1404,17 @@ final class GeminiService {
         return text
     }
 
-    /// Động cơ Failover 100% + Xoay vòng đều tuyệt đối (Fix #1 & Fix #2):
-    /// - Fix #1: MỌI lỗi trên 1 Key (400, 401, 403, 404, 429, 500/502/503/504, timeout mạng, JSON hỏng/rỗng)
-    ///   đều được ghi vào Nhật ký lỗi + cooldown + TỰ ĐỘNG chuyển ngay sang các Key còn lại (cả Gemini lẫn ChatGPT)!
-    /// - Fix #2: KHÔNG đẩy bản `-lite` (15 RPM / 500 RPD) xuống sau bản Flash thường (5 RPM / 20 RPD).
-    ///   Chia đều round-robin 1→2→3→4→5 theo đúng cấu hình Key của người dùng.
+    /// Phân loại các Key OpenRouter Free làm lớp dự phòng (chỉ chạy khi toàn bộ Key Gemini/chính lỗi hoặc hết hạn mức)
+    private func isFallbackOnlyKeyEntry(_ entry: GeminiKeyEntry) -> Bool {
+        guard entry.provider == .openRouter else { return false }
+        let m = entry.effectiveModel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return m.isEmpty || m == "openrouter/free" || m.hasSuffix(":free")
+    }
+
+    /// Động cơ Failover 100% + Xoay vòng phân tầng ưu tiên:
+    /// - MỌI lỗi trên 1 Key (400, 401, 403, 404, 429, 500/502/503/504, timeout mạng, JSON hỏng/rỗng) đều ghi log + cooldown + tự nhảy Key khác.
+    /// - Tầng 1 (Chính — Gemini...): Xoay vòng đều 100% qua các Key chính (Lượt 1 model chính → Lượt 2 model dự phòng Gemini).
+    /// - Tầng 2 (Dự phòng — OpenRouter Free): Chỉ kích hoạt khi toàn bộ Tầng 1 lỗi/hết lượt (hoặc người dùng không bật Key chính nào).
     private func sendGeminiRequestWithFallbackInfo(
         settings: AppSettings,
         body: [String: Any],
@@ -1415,87 +1427,41 @@ final class GeminiService {
         // Tổng thời gian tối đa cho 1 hóa đơn qua tất cả các lượt xoay vòng Key/Model (tránh treo vô hạn)
         let jobDeadline = Date().addingTimeInterval(50)
 
-        // Chia đều tuyệt đối lượt khởi điểm qua tất cả các Key đang bật (KHÔNG dồn tải vào 1 nhóm model)
-        let startIdx = await keyModelPool.nextStartIndex(keyCount: entries.count)
-        let rotatedEntries = (0..<entries.count).map { entries[(startIdx + $0) % entries.count] }
+        // Tách 2 tầng ưu tiên và xoay vòng độc lập từng tầng
+        let primaryRaw = entries.filter { !isFallbackOnlyKeyEntry($0) }
+        let fallbackRaw = entries.filter { isFallbackOnlyKeyEntry($0) }
+
+        var tiers: [(name: String, entries: [GeminiKeyEntry])] = []
+        if !primaryRaw.isEmpty {
+            let startIdx = await keyModelPool.nextStartIndex(keyCount: primaryRaw.count, isFallbackTier: false)
+            let rotated = (0..<primaryRaw.count).map { primaryRaw[(startIdx + $0) % primaryRaw.count] }
+            tiers.append((name: "primary", entries: rotated))
+        }
+        if !fallbackRaw.isEmpty {
+            let startIdx = await keyModelPool.nextStartIndex(keyCount: fallbackRaw.count, isFallbackTier: true)
+            let rotated = (0..<fallbackRaw.count).map { fallbackRaw[(startIdx + $0) % fallbackRaw.count] }
+            tiers.append((name: "fallback", entries: rotated))
+        }
 
         var lastError: Error = GeminiError.httpError(429, "Tất cả API Key & Model đang tạm hết hạn mức.")
         var triedSlots = Set<String>()
         var attemptsCount = 0
 
-        // Lượt 1: Chạy đúng Model mà người dùng cấu hình trên từng Key (xoay đều qua 100% các Key)
-        for entry in rotatedEntries {
-            try Task.checkCancellation()
-            let remaining = jobDeadline.timeIntervalSinceNow
-            if remaining < 5 { break }
-
-            let model = entry.effectiveModel
-            let key = entry.cleanedKey
-            let slot = "\(model)|\(key.suffix(8))"
-            triedSlots.insert(slot)
-
-            if await keyModelPool.isCoolingDown(model: model, key: key) {
-                continue
-            }
-
-            attemptsCount += 1
-            let startedAt = Date()
-            do {
-                let reply = try await sendProviderRequest(
-                    entry: entry,
-                    model: model,
-                    apiKey: key,
-                    body: body,
-                    timeoutInterval: min(22, remaining)
-                )
-                try validateReplyIfNeeded(reply, body: body)
-                return (reply, model, entry.displayName)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                lastError = error
-                let statusCode = extractHTTPStatus(from: error)
-                let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
-                await keyModelPool.markCooldown(model: model, key: key, statusCode: statusCode)
-                AppErrorLogger.shared.log(
-                    level: .warn,
-                    category: .ai,
-                    source: "AI.Failover(\(entry.providerLabel))",
-                    message: "Key \(entry.displayName) [\(model)] lỗi -> tự chuyển Key khác",
-                    detail: error.localizedDescription,
-                    httpStatus: statusCode,
-                    durationMs: ms,
-                    metadata: [
-                        "provider": entry.providerLabel,
-                        "keyName": entry.displayName,
-                        "keyTail": "•••\(key.suffix(4))",
-                        "model": model,
-                        "pass": "1",
-                        "attempt": "\(attemptsCount)"
-                    ]
-                )
-                continue
-            }
-        }
-
-        // Lượt 2: Nếu tất cả Model chính của các Key đều lỗi/hết lượt -> xoay vòng Model dự phòng tương ứng từng hãng!
         let maxBackupDepth = max(
             settings.fallbackModelChain.count,
             max(settings.openRouterFallbackModelChain.count, max(settings.groqFallbackModelChain.count, settings.openAIFallbackModelChain.count))
         )
 
-        outerBackup: for depth in 0..<maxBackupDepth {
-            for entry in rotatedEntries {
+        outerTier: for tier in tiers {
+            // Lượt 1 trong tầng: Chạy đúng Model người dùng cấu hình trên từng Key
+            for entry in tier.entries {
                 try Task.checkCancellation()
                 let remaining = jobDeadline.timeIntervalSinceNow
-                if remaining < 5 { break outerBackup }
+                if remaining < 5 { break outerTier }
 
-                let providerBackups = settings.fallbackModels(for: entry.provider)
-                guard depth < providerBackups.count else { continue }
-                let model = providerBackups[depth]
+                let model = entry.effectiveModel
                 let key = entry.cleanedKey
                 let slot = "\(model)|\(key.suffix(8))"
-                if triedSlots.contains(slot) { continue }
                 triedSlots.insert(slot)
 
                 if await keyModelPool.isCoolingDown(model: model, key: key) {
@@ -1524,21 +1490,83 @@ final class GeminiService {
                     AppErrorLogger.shared.log(
                         level: .warn,
                         category: .ai,
-                        source: "AI.Backup(\(entry.providerLabel))",
-                        message: "Dự phòng \(entry.displayName) [\(model)] lỗi -> thử tiếp",
+                        source: "AI.Failover(\(entry.providerLabel))",
+                        message: "Key \(entry.displayName) [\(model)] lỗi -> tự chuyển Key khác",
                         detail: error.localizedDescription,
                         httpStatus: statusCode,
                         durationMs: ms,
                         metadata: [
                             "provider": entry.providerLabel,
+                            "tier": tier.name,
                             "keyName": entry.displayName,
                             "keyTail": "•••\(key.suffix(4))",
                             "model": model,
-                            "pass": "2",
+                            "pass": "1",
                             "attempt": "\(attemptsCount)"
                         ]
                     )
                     continue
+                }
+            }
+
+            // Lượt 2 trong tầng: Nếu toàn bộ Model chính trong tầng này lỗi/hết lượt -> xoay vòng Model dự phòng tương ứng từng hãng!
+            for depth in 0..<maxBackupDepth {
+                for entry in tier.entries {
+                    try Task.checkCancellation()
+                    let remaining = jobDeadline.timeIntervalSinceNow
+                    if remaining < 5 { break outerTier }
+
+                    let providerBackups = settings.fallbackModels(for: entry.provider)
+                    guard depth < providerBackups.count else { continue }
+                    let model = providerBackups[depth]
+                    let key = entry.cleanedKey
+                    let slot = "\(model)|\(key.suffix(8))"
+                    if triedSlots.contains(slot) { continue }
+                    triedSlots.insert(slot)
+
+                    if await keyModelPool.isCoolingDown(model: model, key: key) {
+                        continue
+                    }
+
+                    attemptsCount += 1
+                    let startedAt = Date()
+                    do {
+                        let reply = try await sendProviderRequest(
+                            entry: entry,
+                            model: model,
+                            apiKey: key,
+                            body: body,
+                            timeoutInterval: min(22, remaining)
+                        )
+                        try validateReplyIfNeeded(reply, body: body)
+                        return (reply, model, entry.displayName)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        lastError = error
+                        let statusCode = extractHTTPStatus(from: error)
+                        let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+                        await keyModelPool.markCooldown(model: model, key: key, statusCode: statusCode)
+                        AppErrorLogger.shared.log(
+                            level: .warn,
+                            category: .ai,
+                            source: "AI.Backup(\(entry.providerLabel))",
+                            message: "Dự phòng \(entry.displayName) [\(model)] lỗi -> thử tiếp",
+                            detail: error.localizedDescription,
+                            httpStatus: statusCode,
+                            durationMs: ms,
+                            metadata: [
+                                "provider": entry.providerLabel,
+                                "tier": tier.name,
+                                "keyName": entry.displayName,
+                                "keyTail": "•••\(key.suffix(4))",
+                                "model": model,
+                                "pass": "2",
+                                "attempt": "\(attemptsCount)"
+                            ]
+                        )
+                        continue
+                    }
                 }
             }
         }

@@ -674,6 +674,14 @@ function fallbackModelsForProvider(provider: AIProviderType): string[] {
   return GEMINI_FALLBACK_MODELS
 }
 
+function isFallbackOnlyKeyEntry(entry: GeminiAPIKeyEntry): boolean {
+  const model = resolveEffectiveModel(entry).trim().toLowerCase()
+  const provider = detectAIProvider(entry.apiKey, model)
+  return provider === 'openrouter' && (model === '' || model === 'openrouter/free' || model.endsWith(':free'))
+}
+
+let fallbackRoundRobinCursor = 0
+
 export async function analyzeReceiptWithGemini(
   base64Jpeg: string,
   keyEntries: GeminiAPIKeyEntry[],
@@ -684,77 +692,50 @@ export async function analyzeReceiptWithGemini(
     throw new Error('Chưa có AI API Key (Gemini / OpenRouter / Groq / ChatGPT) nào được bật. Vui lòng vào Cài đặt để thêm Key.')
   }
 
-  // Fix #2: Round-robin chia đều 100% qua TẤT CẢ Key đang bật (Gemini, OpenRouter Free, Groq Free, ChatGPT)
-  const startIdx = roundRobinCursor % activeKeys.length
-  roundRobinCursor = (roundRobinCursor + 1) % 100_000
-  const orderedKeys = [...activeKeys.slice(startIdx), ...activeKeys.slice(0, startIdx)]
+  // Tách 2 tầng ưu tiên: Tầng 1 xoay vòng đều các Key chính (Gemini...), Tầng 2 dự phòng (OpenRouter Free) chỉ chạy khi toàn bộ Tầng 1 lỗi/hết lượt
+  const primaryRaw = activeKeys.filter((k) => !isFallbackOnlyKeyEntry(k))
+  const fallbackRaw = activeKeys.filter((k) => isFallbackOnlyKeyEntry(k))
+
+  const tiers: Array<{ tierName: 'primary' | 'fallback'; keys: GeminiAPIKeyEntry[] }> = []
+  if (primaryRaw.length > 0) {
+    const startIdx = roundRobinCursor % primaryRaw.length
+    roundRobinCursor = (roundRobinCursor + 1) % 100_000
+    tiers.push({
+      tierName: 'primary',
+      keys: [...primaryRaw.slice(startIdx), ...primaryRaw.slice(0, startIdx)],
+    })
+  }
+  if (fallbackRaw.length > 0) {
+    const startIdx = fallbackRoundRobinCursor % fallbackRaw.length
+    fallbackRoundRobinCursor = (fallbackRoundRobinCursor + 1) % 100_000
+    tiers.push({
+      tierName: 'fallback',
+      keys: [...fallbackRaw.slice(startIdx), ...fallbackRaw.slice(0, startIdx)],
+    })
+  }
 
   const errors: string[] = []
   const triedSlots = new Set<string>()
   let attempts = 0
 
-  // Lượt 1: Chạy ĐÚNG model người dùng cấu hình trên từng Key (Fix #1: MỌI lỗi đều tự chuyển Key khác)
-  for (const entry of orderedKeys) {
-    const model = resolveEffectiveModel(entry)
-    const provider = detectAIProvider(entry.apiKey, model)
-    const label = providerDisplayLabel(provider)
-    const slot = cooldownSlotKey(model, entry.apiKey)
-    triedSlots.add(slot)
-    if (isSlotCoolingDown(model, entry.apiKey)) {
-      continue
-    }
-
-    attempts += 1
-    const startedAt = Date.now()
-    try {
-      const result =
-        provider === 'gemini'
-          ? await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
-          : await callOpenAICompatibleVisionOnce(provider, entry.apiKey, model, base64Jpeg, qrVerifiedOV)
-      return { result, usedKeyName: entry.name || label, usedModel: model }
-    } catch (err) {
-      const status = (err as { status?: number })?.status
-      const msg = err instanceof Error ? err.message : String(err)
-      errors.push(`${entry.name || label}/${model}: ${msg}`)
-      markSlotCooldown(model, entry.apiKey, status)
-      logAppError({
-        level: 'WARN',
-        category: 'AI',
-        source: `AI.Failover(${label})`,
-        message: `Key ${entry.name || label} [${model}] lỗi -> tự chuyển Key khác`,
-        detail: msg,
-        httpStatus: status,
-        durationMs: Date.now() - startedAt,
-        metadata: {
-          provider: label,
-          keyName: entry.name || label,
-          keyTail: `•••${entry.apiKey.trim().slice(-4)}`,
-          model,
-          pass: '1',
-          attempt: String(attempts),
-        },
-      })
-    }
-  }
-
-  // Lượt 2: Xoay vòng model dự phòng theo đúng từng hãng
   const maxDepth = Math.max(
     GEMINI_FALLBACK_MODELS.length,
     OPENROUTER_FALLBACK_MODELS.length,
     GROQ_FALLBACK_MODELS.length,
     OPENAI_FALLBACK_MODELS.length
   )
-  for (let depth = 0; depth < maxDepth; depth += 1) {
-    for (const entry of orderedKeys) {
-      const provider = detectAIProvider(entry.apiKey, entry.model)
+
+  for (const tier of tiers) {
+    // Lượt 1 trong tầng: Chạy ĐÚNG model người dùng cấu hình trên từng Key
+    for (const entry of tier.keys) {
+      const model = resolveEffectiveModel(entry)
+      const provider = detectAIProvider(entry.apiKey, model)
       const label = providerDisplayLabel(provider)
-      const backups = fallbackModelsForProvider(provider)
-      if (depth >= backups.length) continue
-      const model = backups[depth]
       const slot = cooldownSlotKey(model, entry.apiKey)
-      if (triedSlots.has(slot)) continue
       triedSlots.add(slot)
-      if (isSlotCoolingDown(model, entry.apiKey)) continue
+      if (isSlotCoolingDown(model, entry.apiKey)) {
+        continue
+      }
 
       attempts += 1
       const startedAt = Date.now()
@@ -772,20 +753,69 @@ export async function analyzeReceiptWithGemini(
         logAppError({
           level: 'WARN',
           category: 'AI',
-          source: `AI.Backup(${label})`,
-          message: `Dự phòng ${entry.name || label} [${model}] lỗi -> thử tiếp`,
+          source: `AI.Failover(${label})`,
+          message: `Key ${entry.name || label} [${model}] lỗi -> tự chuyển Key khác`,
           detail: msg,
           httpStatus: status,
           durationMs: Date.now() - startedAt,
           metadata: {
             provider: label,
+            tier: tier.tierName,
             keyName: entry.name || label,
             keyTail: `•••${entry.apiKey.trim().slice(-4)}`,
             model,
-            pass: '2',
+            pass: '1',
             attempt: String(attempts),
           },
         })
+      }
+    }
+
+    // Lượt 2 trong tầng: Xoay vòng model dự phòng theo đúng từng hãng (chạy hết dự phòng Gemini trước khi chạm OpenRouter Free)
+    for (let depth = 0; depth < maxDepth; depth += 1) {
+      for (const entry of tier.keys) {
+        const provider = detectAIProvider(entry.apiKey, entry.model)
+        const label = providerDisplayLabel(provider)
+        const backups = fallbackModelsForProvider(provider)
+        if (depth >= backups.length) continue
+        const model = backups[depth]
+        const slot = cooldownSlotKey(model, entry.apiKey)
+        if (triedSlots.has(slot)) continue
+        triedSlots.add(slot)
+        if (isSlotCoolingDown(model, entry.apiKey)) continue
+
+        attempts += 1
+        const startedAt = Date.now()
+        try {
+          const result =
+            provider === 'gemini'
+              ? await callGeminiVisionOnce(entry.apiKey, model, base64Jpeg, qrVerifiedOV)
+              : await callOpenAICompatibleVisionOnce(provider, entry.apiKey, model, base64Jpeg, qrVerifiedOV)
+          return { result, usedKeyName: entry.name || label, usedModel: model }
+        } catch (err) {
+          const status = (err as { status?: number })?.status
+          const msg = err instanceof Error ? err.message : String(err)
+          errors.push(`${entry.name || label}/${model}: ${msg}`)
+          markSlotCooldown(model, entry.apiKey, status)
+          logAppError({
+            level: 'WARN',
+            category: 'AI',
+            source: `AI.Backup(${label})`,
+            message: `Dự phòng ${entry.name || label} [${model}] lỗi -> thử tiếp`,
+            detail: msg,
+            httpStatus: status,
+            durationMs: Date.now() - startedAt,
+            metadata: {
+              provider: label,
+              tier: tier.tierName,
+              keyName: entry.name || label,
+              keyTail: `•••${entry.apiKey.trim().slice(-4)}`,
+              model,
+              pass: '2',
+              attempt: String(attempts),
+            },
+          })
+        }
       }
     }
   }

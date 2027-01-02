@@ -221,69 +221,46 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Image(systemName: BHXTheme.shiftIconName)
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(BHXTheme.neonAmber)
-                    Text(BHXTheme.shiftGreeting)
                         .font(.caption.weight(.semibold))
+                        .foregroundColor(BHXTheme.tidePeach)
+                    Text(BHXTheme.shiftGreeting)
+                        .font(.caption.weight(.medium))
                         .foregroundColor(.secondary)
                     if store.settings.forceCellularOnly {
                         Text("4G")
-                            .font(.system(size: 9, weight: .heavy))
+                            .font(.system(size: 9, weight: .bold))
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
-                            .background(BHXTheme.neonEmerald.opacity(0.18))
-                            .foregroundColor(vibe.isDark ? BHXTheme.neonEmerald : BHXTheme.deepEmerald)
+                            .background(BHXTheme.emerald.opacity(0.14))
+                            .foregroundColor(BHXTheme.emerald)
                             .clipShape(Capsule())
                     }
                 }
                 Text("BHX Shipper")
-                    .font(.title2.weight(.heavy))
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
                     .foregroundStyle(BHXTheme.titleGradient(for: vibe))
             }
 
             Spacer()
 
-            HStack(spacing: 7) {
-                // Nút đổi giao diện Hyper-Aurora V8 1 chạm (Cyber -> Hyper -> Pha Lê)
+            HStack(spacing: 8) {
                 Button {
                     BHXHaptic.light()
                     var nextSettings = store.settings
                     nextSettings.visualVibe = vibe.next
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
                         store.updateSettings(nextSettings)
                     }
-                    store.showToast("Giao diện: \(nextSettings.visualVibe.displayName)")
+                    store.showToast(nextSettings.visualVibe.displayName)
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: vibe.iconName)
-                            .font(.caption.weight(.bold))
-                        Text(vibe.shortLabel)
-                            .font(.caption2.weight(.heavy))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .foregroundColor(accent)
-                    .bhxModernCard(cornerRadius: 19)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Đổi phong cách giao diện")
-
-                // Nút 1 chạm bật/tắt Chế độ Siêu Nhẹ (tiết kiệm pin tối đa khi đi giao cả ngày)
-                Button {
-                    BHXHaptic.light()
-                    var nextSettings = store.settings
-                    nextSettings.liteModeEnabled.toggle()
-                    store.updateSettings(nextSettings)
-                    store.showToast(nextSettings.liteModeEnabled ? "Đã bật Chế độ Siêu Nhẹ (tiết kiệm pin)" : "Đã tắt Siêu Nhẹ — bật hiệu ứng Cực Quang")
-                } label: {
-                    Image(systemName: store.settings.liteModeEnabled ? "bolt.batteryblock.fill" : "bolt.batteryblock")
+                    Image(systemName: vibe.iconName)
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 36, height: 36)
-                        .foregroundColor(store.settings.liteModeEnabled ? BHXTheme.neonEmerald : .secondary)
-                        .bhxModernCard(cornerRadius: 18)
+                        .frame(width: 38, height: 38)
+                        .foregroundColor(accent)
+                        .bhxModernCard(cornerRadius: 19)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Bật/tắt Chế độ Siêu Nhẹ")
+                .accessibilityLabel("Giao diện")
 
                 Button {
                     BHXHaptic.light()
@@ -292,12 +269,12 @@ struct DashboardView: View {
                 } label: {
                     Image(systemName: "map.fill")
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 36, height: 36)
-                        .foregroundColor(BHXTheme.neonCyan)
-                        .bhxModernCard(cornerRadius: 18)
+                        .frame(width: 38, height: 38)
+                        .foregroundColor(BHXTheme.tideSlate)
+                        .bhxModernCard(cornerRadius: 19)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Bản đồ địa bàn")
+                .accessibilityLabel("Bản đồ")
 
                 Button {
                     BHXHaptic.light()
@@ -305,15 +282,15 @@ struct DashboardView: View {
                 } label: {
                     Image(systemName: "chart.bar.xaxis")
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 36, height: 36)
-                        .foregroundColor(BHXTheme.neonEmerald)
-                        .bhxModernCard(cornerRadius: 18)
+                        .frame(width: 38, height: 38)
+                        .foregroundColor(BHXTheme.emerald)
+                        .bhxModernCard(cornerRadius: 19)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Thống kê biểu đồ")
+                .accessibilityLabel("Thống kê")
             }
         }
-        .padding(.top, 2)
+        .padding(.top, 4)
     }
 
     private var quickSearchRow: some View {
@@ -324,17 +301,17 @@ struct DashboardView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(BHXTheme.accentColor(for: store.settings.visualVibe))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.secondary)
                     Text("Tìm tên, SĐT, mã OV...")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                     Spacer()
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 10)
-                .bhxModernCard(cornerRadius: 13)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .bhxModernCard(cornerRadius: 20)
             }
             .buttonStyle(.plain)
 
@@ -344,16 +321,16 @@ struct DashboardView: View {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "shippingbox.fill")
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 42, height: 40)
-                        .foregroundColor(store.openPromises.isEmpty ? .indigo : .purple)
-                        .bhxModernCard(cornerRadius: 13)
+                        .frame(width: 42, height: 42)
+                        .foregroundColor(store.openPromises.isEmpty ? .secondary : BHXTheme.neonViolet)
+                        .bhxModernCard(cornerRadius: 21)
                     if !store.openPromises.isEmpty {
                         Text("\(store.openPromises.count)")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundColor(.white)
-                            .padding(.horizontal, 4.5)
+                            .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Color.purple)
+                            .background(BHXTheme.tideCoral)
                             .clipShape(Capsule())
                             .offset(x: 4, y: -4)
                     }
@@ -368,12 +345,12 @@ struct DashboardView: View {
             } label: {
                 Image(systemName: "person.text.rectangle")
                     .font(.subheadline.weight(.semibold))
-                    .frame(width: 42, height: 40)
-                    .foregroundColor(BHXTheme.neonEmerald)
-                    .bhxModernCard(cornerRadius: 13)
+                    .frame(width: 42, height: 42)
+                    .foregroundColor(BHXTheme.emerald)
+                    .bhxModernCard(cornerRadius: 21)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Tìm khách hàng")
+            .accessibilityLabel("Khách hàng")
         }
     }
 
@@ -398,21 +375,16 @@ struct DashboardView: View {
         let accent = BHXTheme.accentColor(for: store.settings.visualVibe)
         return Button(action: action) {
             Text(title)
-                .font(.caption.weight(.bold))
-                .padding(.horizontal, 13)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .background(
-                    active
-                        ? AnyShapeStyle(BHXTheme.captureOrbGradient(for: store.settings.visualVibe))
-                        : AnyShapeStyle(Color.clear)
-                )
-                .foregroundColor(active ? .white : .primary)
+                .background(active ? accent : Color.clear)
+                .foregroundColor(active ? .white : .secondary)
                 .clipShape(Capsule())
                 .overlay(
                     Capsule()
-                        .strokeBorder(active ? Color.white.opacity(0.35) : Color.primary.opacity(0.14), lineWidth: 0.9)
+                        .strokeBorder(active ? Color.clear : Color.primary.opacity(0.10), lineWidth: 0.8)
                 )
-                .shadow(color: active ? accent.opacity(0.40) : .clear, radius: 6, y: 2)
         }
         .buttonStyle(.plain)
     }
@@ -422,14 +394,14 @@ struct DashboardView: View {
         let handoverRatio: Double = totalShiftCash > 0 ? min(1.0, Double(handedOverToday) / Double(totalShiftCash)) : 1.0
         let rec = store.shiftCashReconciliation
 
-        return VStack(alignment: .leading, spacing: 11) {
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Image(systemName: cashHoldingToday > 0 ? "banknote.fill" : "checkmark.seal.fill")
-                    Text(cashHoldingToday > 0 ? "Tiền cần nộp shop" : "Đã nộp đủ hôm nay")
+                    Text(cashHoldingToday > 0 ? "Tiền cần nộp" : "Đã nộp đủ")
                 }
-                .font(.subheadline.weight(.bold))
-                .foregroundColor(.white.opacity(0.94))
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white.opacity(0.92))
 
                 Spacer()
 
@@ -442,54 +414,52 @@ struct DashboardView: View {
                         Image(systemName: "equal.circle.fill")
                         Text("Đối soát")
                     }
-                    .font(.caption.weight(.bold))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.22))
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4.5)
+                    .background(Color.white.opacity(0.20))
                     .foregroundColor(.white)
                     .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
 
                 Text("\(pendingDayOrders.count) đơn")
-                    .font(.caption.weight(.bold))
+                    .font(.caption.weight(.semibold))
                     .monospacedDigit()
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.22))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
+                    .background(Color.white.opacity(0.20))
                     .foregroundColor(.white)
                     .clipShape(Capsule())
             }
 
             Text(cashHoldingToday.vndFormatted)
-                .font(.system(size: 34, weight: .heavy, design: .rounded))
+                .font(.system(size: 36, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundColor(.white)
 
-            // Thanh tiến độ nộp tiền ca hiện tại
             if totalShiftCash > 0 {
-                VStack(spacing: 4) {
+                VStack(spacing: 5) {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.22))
-                            Capsule().fill(Color.white)
+                            Capsule().fill(Color.white.opacity(0.20))
+                            Capsule().fill(Color.white.opacity(0.92))
                                 .frame(width: max(6, geo.size.width * handoverRatio))
                         }
                     }
                     .frame(height: 5)
 
                     HStack {
-                        Text("Đã nộp: \(handedOverToday.vndFormatted)")
+                        Text("Đã nộp \(handedOverToday.vndFormatted)")
                         Spacer()
                         Text("\(Int((handoverRatio * 100).rounded()))%")
                     }
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
-                    .foregroundColor(.white.opacity(0.88))
+                    .foregroundColor(.white.opacity(0.85))
                 }
             }
 
-            // Dải tách 3 nguồn tiền nhỏ gọn bên trong thẻ Hero
             if rec.totalPendingToShop > 0 {
                 HStack(spacing: 6) {
                     heroMiniPill(icon: "banknote", text: "TM \(compactVND(rec.cashInPocketExpected))")
@@ -506,15 +476,15 @@ struct DashboardView: View {
             if cashHoldingAll > cashHoldingToday {
                 HStack {
                     Text("Gồm đơn cũ: \(cashHoldingAll.vndFormatted) (\(allPendingOrders.count))")
-                        .font(.caption2.weight(.semibold))
+                        .font(.caption2.weight(.medium))
                         .monospacedDigit()
-                        .foregroundColor(.white.opacity(0.95))
+                        .foregroundColor(.white.opacity(0.90))
                     Spacer()
                     Button("Nộp hết") {
                         handoverAllPending = true
                         showHandoverSheet = true
                     }
-                    .font(.caption2.weight(.heavy))
+                    .font(.caption2.weight(.bold))
                     .foregroundColor(.white)
                     .underline()
                 }
@@ -527,12 +497,12 @@ struct DashboardView: View {
                     showHandoverSheet = true
                 } label: {
                     Label("Nộp tiền", systemImage: "banknote.fill")
-                        .font(.subheadline.weight(.bold))
+                        .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Color.white)
-                        .foregroundColor(cashHoldingToday > 0 ? BHXTheme.deepAmber : .gray)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.vertical, 11)
+                        .background(Color.white.opacity(0.96))
+                        .foregroundColor(cashHoldingToday > 0 ? BHXTheme.deepAmber : .secondary)
+                        .clipShape(Capsule())
                 }
                 .disabled(pendingDayOrders.isEmpty)
 
@@ -542,12 +512,12 @@ struct DashboardView: View {
                     showCashReconcileSheet = true
                 } label: {
                     Label("Đếm tiền", systemImage: "square.grid.3x3.fill")
-                        .font(.subheadline.weight(.bold))
+                        .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Color.white.opacity(0.22))
+                        .padding(.vertical, 11)
+                        .background(Color.white.opacity(0.20))
                         .foregroundColor(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(Capsule())
                 }
 
                 Button {
@@ -558,37 +528,37 @@ struct DashboardView: View {
                         Text("\(collageEligibleDayOrders.count)")
                             .monospacedDigit()
                     }
-                    .font(.subheadline.weight(.bold))
+                    .font(.subheadline.weight(.semibold))
                     .frame(width: 68)
-                    .padding(.vertical, 10)
-                    .background(Color.white.opacity(0.22))
+                    .padding(.vertical, 11)
+                    .background(Color.white.opacity(0.20))
                     .foregroundColor(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipShape(Capsule())
                 }
                 .disabled(collageEligibleDayOrders.isEmpty)
-                .accessibilityLabel("Ghép ảnh tổng hợp")
+                .accessibilityLabel("Ghép ảnh")
             }
         }
-        .padding(16)
+        .padding(20)
         .background(BHXTheme.heroGradient(for: store.settings.visualVibe, pendingCash: cashHoldingToday > 0))
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .bhxHoloBorder(cornerRadius: 20, lineWidth: 1.8)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .bhxHoloBorder(cornerRadius: 24, lineWidth: 0.8)
         .shadow(
-            color: (cashHoldingToday > 0 ? BHXTheme.neonAmber : BHXTheme.accentColor(for: store.settings.visualVibe)).opacity(0.36),
-            radius: 16,
-            y: 7
+            color: (cashHoldingToday > 0 ? BHXTheme.tideCoral : BHXTheme.tideSlate).opacity(0.24),
+            radius: 18,
+            y: 8
         )
     }
 
     private func heroMiniPill(icon: String, text: String) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 10, weight: .bold))
+                .font(.system(size: 10, weight: .semibold))
             Text(text)
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 9)
         .padding(.vertical, 4)
         .background(Color.white.opacity(0.18))
         .foregroundColor(.white)
@@ -602,38 +572,38 @@ struct DashboardView: View {
             BHXHaptic.light()
             showDistanceComplaintsSheet = true
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Image(systemName: "flag.fill")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(BHXTheme.neonAmber)
-                    .frame(width: 34, height: 34)
-                    .background(BHXTheme.neonAmber.opacity(0.18))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(BHXTheme.warmAmber)
+                    .frame(width: 36, height: 36)
+                    .background(BHXTheme.warmAmber.opacity(0.12))
+                    .clipShape(Circle())
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Phản ánh lệch km cuối tháng")
-                        .font(.subheadline.weight(.bold))
+                    Text("Phản ánh lệch km")
+                        .font(.subheadline.weight(.semibold))
                         .foregroundColor(.primary)
-                    let kmPart = totalMissingKm > 0 ? String(format: " • Thiếu +%.1f km", totalMissingKm) : ""
-                    Text("\(pending.count) đơn chờ gửi cấp trên\(kmPart)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(BHXTheme.neonAmber)
+                    let kmPart = totalMissingKm > 0 ? String(format: " • +%.1f km", totalMissingKm) : ""
+                    Text("\(pending.count) đơn\(kmPart)")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(BHXTheme.warmAmber)
                 }
 
                 Spacer()
 
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
+                    .font(.caption.weight(.semibold))
                     .foregroundColor(.secondary)
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 10)
-            .bhxModernCard(cornerRadius: 15, accentStrip: BHXTheme.neonAmber)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .bhxModernCard(cornerRadius: 20)
         }
         .buttonStyle(.plain)
     }
 
-    /// Thẻ Chuyến Đi Giao & Bản đồ Địa bàn V6.0 (lối vào 1 chạm ngay trên Tổng quan)
+    /// Thẻ Chuyến Đi Giao & Bản đồ
     private var deliveryMissionCard: some View {
         let run = store.activeDeliveryRunOrders
         let done = run.filter { store.isOrderDeliveredInRun($0.id) }.count
@@ -641,44 +611,44 @@ struct DashboardView: View {
         let leftCash = leftOrders.reduce(0) { $0 + ($1.status == .paidOnline ? 0 : $1.collectAmount) }
         let gpsCustomersCount = store.customers.filter { $0.hasCoordinates }.count
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
                 ZStack {
                     BHXTheme.cockpitGradient
                     Image(systemName: "bicycle")
-                        .font(.title3.weight(.bold))
+                        .font(.headline.weight(.semibold))
                         .foregroundColor(.white)
                 }
                 .frame(width: 42, height: 42)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(Circle())
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(run.isEmpty ? "Buồng lái Đi giao & Bản đồ" : "Chuyến giao hôm nay")
-                            .font(.subheadline.weight(.bold))
+                        Text(run.isEmpty ? "Chuyến đi giao" : "Đang giao")
+                            .font(.subheadline.weight(.semibold))
                         if !run.isEmpty {
                             Text("\(done)/\(run.count)")
-                                .font(.caption2.weight(.heavy))
+                                .font(.caption2.weight(.bold))
                                 .monospacedDigit()
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(leftOrders.isEmpty ? Color.green.opacity(0.16) : BHXTheme.emerald.opacity(0.14))
-                                .foregroundColor(leftOrders.isEmpty ? .green : BHXTheme.emerald)
+                                .background(BHXTheme.emerald.opacity(0.12))
+                                .foregroundColor(BHXTheme.emerald)
                                 .clipShape(Capsule())
                         }
                     }
 
                     if run.isEmpty {
-                        Text("Địa bàn có \(gpsCustomersCount) nhà đã lưu GPS • Chạm để mở bản đồ")
+                        Text("\(gpsCustomersCount) nhà có GPS")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     } else if leftOrders.isEmpty {
-                        Text("Đã giao xong toàn bộ \(run.count) điểm — sẵn sàng nộp thu ngân!")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.green)
+                        Text("Hoàn tất \(run.count)/\(run.count) điểm")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(BHXTheme.emerald)
                     } else {
-                        Text("Còn \(leftOrders.count) điểm • Thu thêm \(leftCash.vndFormatted)")
+                        Text("Còn \(leftOrders.count) điểm • \(leftCash.vndFormatted)")
                             .font(.caption.weight(.medium))
                             .monospacedDigit()
                             .foregroundColor(.secondary)
@@ -690,7 +660,7 @@ struct DashboardView: View {
 
             if !run.isEmpty {
                 ProgressView(value: Double(done), total: Double(max(1, run.count)))
-                    .tint(leftOrders.isEmpty ? .green : BHXTheme.emerald)
+                    .tint(BHXTheme.emerald)
             }
 
             HStack(spacing: 8) {
@@ -699,13 +669,13 @@ struct DashboardView: View {
                     deliveryCockpitInitialTab = .cockpit
                     showDeliveryCockpit = true
                 } label: {
-                    Label(leftOrders.isEmpty && !run.isEmpty ? "Xem chuyến giao" : "Vào Buồng lái", systemImage: "play.fill")
-                        .font(.caption.weight(.bold))
+                    Label("Chuyến giao", systemImage: "play.fill")
+                        .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(BHXTheme.emerald)
                         .foregroundColor(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
 
@@ -714,19 +684,19 @@ struct DashboardView: View {
                     deliveryCockpitInitialTab = .map
                     showDeliveryCockpit = true
                 } label: {
-                    Label("Bản đồ tuyến", systemImage: "map.fill")
-                        .font(.caption.weight(.bold))
+                    Label("Bản đồ", systemImage: "map.fill")
+                        .font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(Color.blue.opacity(0.14))
-                        .foregroundColor(.blue)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .background(BHXTheme.tideSlate.opacity(0.12))
+                        .foregroundColor(BHXTheme.tideSlate)
+                        .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(13)
-        .bhxModernCard(cornerRadius: 18, accentStrip: BHXTheme.emerald)
+        .padding(16)
+        .bhxModernCard(cornerRadius: 20)
     }
 
     /// Thanh tiến độ Mục tiêu đơn trong ngày & Ước tính thưởng
@@ -775,12 +745,12 @@ struct DashboardView: View {
             }
             .frame(height: 6)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .bhxModernCard(cornerRadius: 14)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .bhxModernCard(cornerRadius: 20)
     }
 
-    /// Cảnh báo gom toàn bộ đơn khách chưa trả tiền (cả hôm nay + những ngày hôm trước)
+    /// Cảnh báo gom toàn bộ đơn khách chưa trả tiền
     private var unpaidCustomerDebtCard: some View {
         let count = store.unpaidCustomerOrders.count
         let totalOwed = store.totalCustomerOwedAmount
@@ -789,12 +759,12 @@ struct DashboardView: View {
         return Button {
             showUnpaidDebtSheet = true
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 ZStack {
-                    Color.red.opacity(0.14)
+                    BHXTheme.tideCoral.opacity(0.13)
                     Image(systemName: "bell.badge.fill")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundColor(.red)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(BHXTheme.tideCoral)
                 }
                 .frame(width: 38, height: 38)
                 .clipShape(Circle())
@@ -802,12 +772,12 @@ struct DashboardView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text("Khách chưa trả (\(count))")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundColor(.red)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(BHXTheme.tideCoral)
                         if olderCount > 0 {
                             Text("• \(olderCount) cũ")
-                                .font(.caption2.weight(.bold))
-                                .foregroundColor(.orange)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(BHXTheme.warmAmber)
                         }
                     }
                     Text(totalOwed.vndFormatted)
@@ -819,16 +789,11 @@ struct DashboardView: View {
                 Spacer()
 
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
+                    .font(.caption.weight(.semibold))
                     .foregroundColor(.secondary)
             }
-            .padding(12)
-            .background(Color.red.opacity(0.08))
-            .overlay(
-                RoundedRectangle(cornerRadius: 13)
-                    .stroke(Color.red.opacity(0.32), lineWidth: 1)
-            )
-            .cornerRadius(13)
+            .padding(14)
+            .bhxModernCard(cornerRadius: 20)
         }
         .buttonStyle(.plain)
     }
@@ -844,16 +809,16 @@ struct DashboardView: View {
             if let c = store.customer(forPromise: p), !c.name.isEmpty { return c.name }
             return p.customerNameSnapshot
         }()
-        let tint: Color = owedCount > 0 ? .purple : .indigo
+        let tint: Color = owedCount > 0 ? BHXTheme.neonViolet : BHXTheme.tideSlate
 
         return Button {
             showPromisesSheet = true
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 ZStack {
-                    tint.opacity(0.14)
+                    tint.opacity(0.12)
                     Image(systemName: owedCount > 0 ? "shippingbox.fill" : "megaphone.fill")
-                        .font(.subheadline.weight(.bold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundColor(tint)
                 }
                 .frame(width: 38, height: 38)
@@ -862,11 +827,11 @@ struct DashboardView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text("Hẹn / Nợ hàng (\(open.count))")
-                            .font(.subheadline.weight(.bold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundColor(tint)
                         if owedCount > 0 && restockCount > 0 {
                             Text("• \(owedCount) nợ, \(restockCount) hẹn")
-                                .font(.caption2.weight(.semibold))
+                                .font(.caption2.weight(.medium))
                                 .foregroundColor(.secondary)
                         }
                     }
@@ -882,16 +847,11 @@ struct DashboardView: View {
                 Spacer()
 
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
+                    .font(.caption.weight(.semibold))
                     .foregroundColor(.secondary)
             }
-            .padding(12)
-            .background(tint.opacity(0.08))
-            .overlay(
-                RoundedRectangle(cornerRadius: 13)
-                    .stroke(tint.opacity(0.32), lineWidth: 1)
-            )
-            .cornerRadius(13)
+            .padding(14)
+            .bhxModernCard(cornerRadius: 20)
         }
         .buttonStyle(.plain)
     }

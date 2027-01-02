@@ -208,6 +208,7 @@ export function buildWebDiagnosticReport(params: {
   const lines: string[] = [
     '=== BHX SHIPPER WEB LAPTOP — BÁO CÁO LOG LỖI CHẨN ĐOÁN ===',
     `Thời điểm xuất: ${new Date().toLocaleString('vi-VN')}`,
+    `Phiên bản Web: v${typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0'}`,
     `Origin: ${url} • Trạng thái mạng: ${online}`,
     `Trình duyệt: ${ua}`,
     `Cloudflare KV: ${kvAvailable ? 'BẬT' : 'Tắt'} • Supabase: ${settings.supabaseUrl ? 'Đã cấu hình' : 'Chưa bật'}`,

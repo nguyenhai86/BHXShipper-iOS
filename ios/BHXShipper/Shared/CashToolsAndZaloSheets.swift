@@ -476,8 +476,6 @@ struct CashDenominationCounterView: View {
                 store.updateSettings(updated)
             }
             Button("Hủy", role: .cancel) {}
-        } message: {
-            Text("Số tiền lẻ cá nhân bạn tự mang đầu ca sẽ được tự trừ ra khi so khớp tiền hàng.")
         }
     }
 }
@@ -714,14 +712,12 @@ struct ZaloTemplatesEditorView: View {
                 }
                 .padding(.vertical, 4)
             } header: {
-                Text("Công thức tham số tự điền")
-            } footer: {
-                Text("Khi soạn mẫu bên dưới, chèn các công thức này — lúc gửi cho khách app sẽ tự thay bằng Tên, Tiền thu, Địa chỉ, Món hàng thật của đơn.")
+                Text("Tham số tự điền")
             }
 
             Section {
                 if draftSettings.zaloTemplates.isEmpty {
-                    Text("Chưa có mẫu nào — bấm \"Thêm mẫu tin mới\" bên dưới để tự tạo.")
+                    Text("Chưa có mẫu")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {

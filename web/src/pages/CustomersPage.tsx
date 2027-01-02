@@ -4,6 +4,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Edit3,
+  FileText,
   Image as ImageIcon,
   Loader2,
   MapPin,
@@ -646,24 +647,50 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
                     <Plus size={13} /> Thêm hẹn
                   </button>
                 </div>
-                {activePromises.map((p) => (
-                  <div
-                    key={p.id}
-                    className="row-stack"
-                    style={{
-                      justifyContent: 'space-between',
-                      padding: '9px 12px',
-                      borderRadius: 10,
-                      border: '1px solid var(--border)',
-                      background: 'var(--bg)',
-                    }}
-                  >
-                    <span style={{ textDecoration: p.isCompleted ? 'line-through' : 'none' }}>{p.itemName}</span>
-                    <button className="btn btn-sm" onClick={() => togglePromiseCompleted(p.id)}>
-                      <CheckCircle2 size={13} /> {p.isCompleted ? 'Mở lại' : 'Xong'}
-                    </button>
-                  </div>
-                ))}
+                {activePromises.map((p) => {
+                  const linkedOrder = p.orderId ? db.orders.find((o) => o.id === p.orderId) : null
+                  const linkedCode = linkedOrder
+                    ? linkedOrder.invoiceCode || linkedOrder.deliveryCode || linkedOrder.id.slice(0, 8)
+                    : null
+                  return (
+                    <div
+                      key={p.id}
+                      className="row-stack"
+                      style={{
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: 8,
+                        padding: '9px 12px',
+                        borderRadius: 10,
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg)',
+                      }}
+                    >
+                      <div className="row-stack" style={{ gap: 6, flexWrap: 'wrap' }}>
+                        <span className={`badge ${p.kind === 'NO_HANG' ? 'red' : 'amber'}`}>
+                          {p.kind === 'NO_HANG' ? 'Nợ hàng' : 'Hẹn hàng'}
+                        </span>
+                        <span style={{ textDecoration: p.isCompleted ? 'line-through' : 'none', fontWeight: 600 }}>
+                          {p.itemName}
+                        </span>
+                      </div>
+                      <div className="row-stack" style={{ gap: 6 }}>
+                        {linkedOrder && linkedCode && (
+                          <button
+                            className="btn btn-sm"
+                            style={{ color: 'var(--emerald)', borderColor: 'rgba(16, 185, 129, 0.35)' }}
+                            onClick={() => onOpenOrder(linkedOrder.id)}
+                          >
+                            <FileText size={13} /> Xem đơn <span className="mono">{linkedCode}</span>
+                          </button>
+                        )}
+                        <button className="btn btn-sm" onClick={() => togglePromiseCompleted(p.id)}>
+                          <CheckCircle2 size={13} /> {p.isCompleted ? 'Mở lại' : 'Xong'}
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
               </div>
             )}
 

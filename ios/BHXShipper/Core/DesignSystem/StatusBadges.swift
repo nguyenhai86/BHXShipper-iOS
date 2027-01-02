@@ -10,9 +10,9 @@ struct OrderStatusBadge: View {
             Text(status.displayName)
                 .font(.caption2.weight(.semibold))
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(status.color.opacity(0.14))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(status.color.opacity(0.11))
         .foregroundColor(status.color)
         .clipShape(Capsule())
     }
@@ -28,18 +28,18 @@ struct PaymentBadge: View {
             Text(method.shortLabel)
                 .font(.caption2.weight(.semibold))
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(color.opacity(0.14))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(color.opacity(0.11))
         .foregroundColor(color)
         .clipShape(Capsule())
     }
 
     private var color: Color {
         switch method {
-        case .cash: return .green
-        case .bankTransferStore: return .blue
-        case .bankTransferShipper: return .purple
+        case .cash: return BHXTheme.emerald
+        case .bankTransferStore: return BHXTheme.tideSlate
+        case .bankTransferShipper: return BHXTheme.neonViolet
         }
     }
 }
@@ -69,9 +69,9 @@ struct CustomerSeverityBadge: View {
             Text(severity.shortName)
                 .font(.caption2.weight(.semibold))
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(severity.color.opacity(0.15))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(severity.color.opacity(0.12))
         .foregroundColor(severity.color)
         .clipShape(Capsule())
     }
@@ -90,7 +90,7 @@ struct CircleIconButton: View {
             Image(systemName: systemName)
                 .font(.system(size: size * 0.42, weight: .semibold))
                 .frame(width: size, height: size)
-                .background(tint.opacity(0.14))
+                .background(tint.opacity(0.11))
                 .foregroundColor(tint)
                 .clipShape(Circle())
         }
@@ -99,7 +99,7 @@ struct CircleIconButton: View {
     }
 }
 
-/// Khung cảnh báo khách hàng (gọn, nổi bật màu Đỏ / Cam / Xanh)
+/// Khung cảnh báo khách hàng tối giản
 struct CustomerWarningBanner: View {
     let customer: Customer
 
@@ -109,7 +109,7 @@ struct CustomerWarningBanner: View {
                 Image(systemName: customer.severity.iconName)
                     .foregroundColor(customer.severity.color)
                 Text(customer.name.isEmpty ? "Khách hàng" : customer.name)
-                    .font(.subheadline.weight(.bold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundColor(customer.severity.color)
                     .lineLimit(1)
                 Spacer()
@@ -118,7 +118,7 @@ struct CustomerWarningBanner: View {
 
             if !customer.aiWarningSummary.isEmpty {
                 Text(customer.aiWarningSummary)
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.medium))
                     .foregroundColor(.primary)
             }
 
@@ -135,9 +135,9 @@ struct CustomerWarningBanner: View {
                         ForEach(customer.tags, id: \.self) { tag in
                             Text(tag)
                                 .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 7)
+                                .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(customer.severity.color.opacity(0.16))
+                                .background(customer.severity.color.opacity(0.12))
                                 .foregroundColor(customer.severity.color)
                                 .clipShape(Capsule())
                         }
@@ -145,12 +145,12 @@ struct CustomerWarningBanner: View {
                 }
             }
         }
-        .padding(10)
-        .background(customer.severity.color.opacity(0.08))
+        .padding(12)
+        .background(customer.severity.color.opacity(0.07))
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(customer.severity.color.opacity(0.38), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(customer.severity.color.opacity(0.24), lineWidth: 0.8)
         )
-        .cornerRadius(12)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }

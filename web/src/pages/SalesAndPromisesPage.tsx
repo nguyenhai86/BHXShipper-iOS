@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react'
 import {
   CalendarClock,
   CheckCircle2,
+  FileText,
   MessageCircle,
   Plus,
   Sparkles,
@@ -15,9 +16,10 @@ import type { ZaloModalContext } from '../components/modals'
 
 interface SalesAndPromisesPageProps {
   onOpenZalo: (ctx: ZaloModalContext) => void
+  onOpenOrder: (orderId: string) => void
 }
 
-export const SalesAndPromisesPage: React.FC<SalesAndPromisesPageProps> = ({ onOpenZalo }) => {
+export const SalesAndPromisesPage: React.FC<SalesAndPromisesPageProps> = ({ onOpenZalo, onOpenOrder }) => {
   const {
     db,
     upsertPromise,
@@ -251,6 +253,10 @@ export const SalesAndPromisesPage: React.FC<SalesAndPromisesPageProps> = ({ onOp
           <div className="col-stack" style={{ gap: 8 }}>
             {filteredPromises.map((p) => {
               const c = p.customerId ? db.customers.find((x) => x.id === p.customerId) : null
+              const linkedOrder = p.orderId ? db.orders.find((o) => o.id === p.orderId) : null
+              const linkedCode = linkedOrder
+                ? linkedOrder.invoiceCode || linkedOrder.deliveryCode || linkedOrder.id.slice(0, 8)
+                : null
               return (
                 <div
                   key={p.id}
@@ -261,8 +267,8 @@ export const SalesAndPromisesPage: React.FC<SalesAndPromisesPageProps> = ({ onOp
                     background: 'var(--bg)',
                   }}
                 >
-                  <div className="row-stack" style={{ justifyContent: 'space-between' }}>
-                    <div className="row-stack">
+                  <div className="row-stack" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                    <div className="row-stack" style={{ flexWrap: 'wrap', gap: 6 }}>
                       <span className={`badge ${p.kind === 'NO_HANG' ? 'red' : 'amber'}`}>
                         {p.kind === 'NO_HANG' ? 'Nợ hàng' : 'Hẹn có hàng'}
                       </span>
@@ -271,6 +277,16 @@ export const SalesAndPromisesPage: React.FC<SalesAndPromisesPageProps> = ({ onOp
                       </strong>
                     </div>
                     <div className="row-stack" style={{ gap: 5 }}>
+                      {linkedOrder && linkedCode && (
+                        <button
+                          className="btn btn-sm"
+                          title={`Mở chi tiết hóa đơn ${linkedCode}`}
+                          style={{ color: 'var(--emerald)', borderColor: 'rgba(16, 185, 129, 0.35)' }}
+                          onClick={() => onOpenOrder(linkedOrder.id)}
+                        >
+                          <FileText size={13} /> Xem đơn <span className="mono">{linkedCode}</span>
+                        </button>
+                      )}
                       <button
                         className="btn btn-sm"
                         title="Báo khách qua Zalo"

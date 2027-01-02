@@ -446,26 +446,56 @@ struct CustomerDetailView: View {
                         if !customerPromises.isEmpty {
                             VStack(spacing: 6) {
                                 ForEach(customerPromises.prefix(5)) { p in
+                                    let linkedOrder = store.order(forPromise: p)
                                     HStack(spacing: 8) {
                                         Image(systemName: p.isCompleted ? "checkmark.circle.fill" : p.kind.iconName)
                                             .font(.caption)
                                             .foregroundColor(p.isCompleted ? .green : p.kind.color)
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(p.itemName)
-                                                .font(.caption.weight(.bold))
-                                                .strikethrough(p.isCompleted, color: .secondary)
-                                                .foregroundColor(p.isCompleted ? .secondary : .primary)
-                                                .lineLimit(1)
-                                            if !p.note.isEmpty {
-                                                Text(p.note)
-                                                    .font(.caption2)
-                                                    .foregroundColor(.secondary)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(p.itemName)
+                                                    .font(.caption.weight(.bold))
+                                                    .strikethrough(p.isCompleted, color: .secondary)
+                                                    .foregroundColor(p.isCompleted ? .secondary : .primary)
                                                     .lineLimit(1)
+                                                if !p.note.isEmpty {
+                                                    Text(p.note)
+                                                        .font(.caption2)
+                                                        .foregroundColor(.secondary)
+                                                        .lineLimit(1)
+                                                }
                                             }
-                                        }
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            editingPromise = p
+                                            .contentShape(Rectangle())
+                                            .onTapGesture {
+                                                editingPromise = p
+                                            }
+
+                                            if let ord = linkedOrder {
+                                                let codeLabel: String = {
+                                                    if !ord.invoiceCode.isEmpty { return ord.invoiceCode }
+                                                    if !ord.deliveryCode.isEmpty { return ord.deliveryCode }
+                                                    return String(ord.id.prefix(8))
+                                                }()
+                                                NavigationLink {
+                                                    OrderDetailView(orderId: ord.id)
+                                                } label: {
+                                                    HStack(spacing: 3) {
+                                                        Image(systemName: "doc.text.fill")
+                                                            .font(.system(size: 10))
+                                                        Text("Xem đơn \(codeLabel)")
+                                                            .font(.caption2.weight(.bold).monospaced())
+                                                            .lineLimit(1)
+                                                        Image(systemName: "chevron.right")
+                                                            .font(.system(size: 8, weight: .bold))
+                                                    }
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 2.5)
+                                                    .background(BHXTheme.emerald.opacity(0.14))
+                                                    .foregroundColor(BHXTheme.emerald)
+                                                    .clipShape(Capsule())
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
                                         }
                                         Spacer()
                                         CircleIconButton(

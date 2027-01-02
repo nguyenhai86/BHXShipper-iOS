@@ -19,6 +19,7 @@ struct CustomerPromisesSheet: View {
     @State private var searchText: String = ""
     @State private var showAddSheet = false
     @State private var editingPromise: CustomerPromise? = nil
+    @State private var viewingOrderId: String? = nil
 
     private var filteredPromises: [CustomerPromise] {
         let base: [CustomerPromise]
@@ -120,6 +121,14 @@ struct CustomerPromisesSheet: View {
             .sheet(item: $editingPromise) { promise in
                 PromiseFormSheet(existingPromise: promise)
             }
+            .navigationDestination(isPresented: Binding(
+                get: { viewingOrderId != nil },
+                set: { if !$0 { viewingOrderId = nil } }
+            )) {
+                if let oid = viewingOrderId {
+                    OrderDetailView(orderId: oid)
+                }
+            }
         }
     }
 
@@ -204,54 +213,77 @@ struct CustomerPromisesSheet: View {
             .frame(width: 36, height: 36)
             .clipShape(Circle())
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Text(promise.itemName)
-                        .font(.subheadline.weight(.bold))
-                        .strikethrough(promise.isCompleted, color: .secondary)
-                        .foregroundColor(promise.isCompleted ? .secondary : .primary)
-                        .lineLimit(2)
-                    Spacer(minLength: 4)
-                }
+            VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(promise.itemName)
+                            .font(.subheadline.weight(.bold))
+                            .strikethrough(promise.isCompleted, color: .secondary)
+                            .foregroundColor(promise.isCompleted ? .secondary : .primary)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                    }
 
-                HStack(spacing: 6) {
-                    Text(displayName)
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(displayName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
 
-                    Text(promise.kind.shortLabel)
-                        .font(.caption2.weight(.bold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(promise.kind.color.opacity(0.14))
-                        .foregroundColor(promise.kind.color)
-                        .clipShape(Capsule())
+                        Text(promise.kind.shortLabel)
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(promise.kind.color.opacity(0.14))
+                            .foregroundColor(promise.kind.color)
+                            .clipShape(Capsule())
 
-                    if let due = promise.dueDate {
-                        Text(due.shortDateVN)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.orange)
+                        if let due = promise.dueDate {
+                            Text(due.shortDateVN)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(.orange)
+                        }
+                    }
+
+                    if !promise.note.isEmpty {
+                        Text(promise.note)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
                     }
                 }
-
-                if let ov = linkedOrder?.invoiceCode, !ov.isEmpty {
-                    Text("OV: \(ov)")
-                        .font(.caption2.monospaced())
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    editingPromise = promise
                 }
 
-                if !promise.note.isEmpty {
-                    Text(promise.note)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .lineLimit(2)
+                if let ord = linkedOrder {
+                    let codeLabel: String = {
+                        if !ord.invoiceCode.isEmpty { return ord.invoiceCode }
+                        if !ord.deliveryCode.isEmpty { return ord.deliveryCode }
+                        return String(ord.id.prefix(8))
+                    }()
+                    Button {
+                        BHXHaptic.light()
+                        viewingOrderId = ord.id
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.text.fill")
+                                .font(.caption2)
+                            Text("Xem đơn \(codeLabel)")
+                                .font(.caption2.weight(.bold).monospaced())
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(BHXTheme.emerald.opacity(0.14))
+                        .foregroundColor(BHXTheme.emerald)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                editingPromise = promise
             }
 
             HStack(spacing: 6) {
@@ -276,9 +308,8 @@ struct CustomerPromisesSheet: View {
                 }
             }
         }
-        .padding(11)
-        .background(Color(.secondarySystemGroupedBackground))
-        .cornerRadius(13)
+        .padding(13)
+        .bhxModernCard(cornerRadius: 18)
     }
 }
 
@@ -386,13 +417,27 @@ struct PromiseFormSheet: View {
                     }
 
                     if let ord = prefillOrder ?? existingPromise.flatMap({ store.order(forPromise: $0) }) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "doc.text.fill")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Text("Đơn: \(ord.invoiceCode.isEmpty ? String(ord.id.prefix(8)) : ord.invoiceCode)")
-                                .font(.caption.monospaced())
-                                .foregroundColor(.secondary)
+                        let codeLabel: String = {
+                            if !ord.invoiceCode.isEmpty { return ord.invoiceCode }
+                            if !ord.deliveryCode.isEmpty { return ord.deliveryCode }
+                            return String(ord.id.prefix(8))
+                        }()
+                        NavigationLink {
+                            OrderDetailView(orderId: ord.id)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "doc.text.fill")
+                                    .font(.subheadline)
+                                    .foregroundColor(BHXTheme.emerald)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Xem hóa đơn liên kết")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.primary)
+                                    Text("\(codeLabel) • \(ord.collectAmount.vndFormatted)")
+                                        .font(.caption.monospaced())
+                                        .foregroundColor(BHXTheme.emerald)
+                                }
+                            }
                         }
                     }
                 }

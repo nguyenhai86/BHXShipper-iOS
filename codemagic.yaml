@@ -29,19 +29,22 @@ workflows:
             CODE_SIGN_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             build
-      - name: Package Unsigned BHXShipper.ipa
+      - name: Package Unsigned Versioned IPA
         script: |
           cd ios
+          APP_VERSION=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([^"[:space:]]+)"?.*$/\1/p' project.yml | head -n 1)
+          APP_VERSION="${APP_VERSION:-1.0.0}"
+          IPA_NAME="BHXShipper-v${APP_VERSION}.ipa"
           APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -name "BHXShipper.app" -maxdepth 2 | head -n 1)
           if [ -z "$APP_PATH" ]; then
             echo "Error: BHXShipper.app not found!"
             exit 1
           fi
-          rm -rf build/ipa BHXShipper.ipa
+          rm -rf build/ipa BHXShipper*.ipa
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/BHXShipper.app
           cd build/ipa
-          zip -qry ../../BHXShipper.ipa Payload
-          ls -lh ../../BHXShipper.ipa
+          zip -qry "../../${IPA_NAME}" Payload
+          ls -lh "../../${IPA_NAME}"
     artifacts:
-      - ios/BHXShipper.ipa
+      - ios/BHXShipper-v*.ipa

@@ -86,32 +86,26 @@ struct QuickDistanceComplaintSheet: View {
                         }
 
                         if !store.settings.hasStoreLocation {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Chưa lưu tọa độ Siêu thị BHX. Bạn có thể vào Cài đặt lưu khi đứng ở siêu thị, hoặc bấm nút bên dưới nếu đang đứng tại siêu thị:")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-
-                                Button {
-                                    saveCurrentLocationAsStore()
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        if isSavingStoreGPS {
-                                            ProgressView().scaleEffect(0.75)
-                                        } else {
-                                            Image(systemName: "building.2.fill")
-                                        }
-                                        Text("Lưu vị trí hiện tại làm Siêu thị BHX")
-                                            .font(.caption.weight(.bold))
+                            Button {
+                                saveCurrentLocationAsStore()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if isSavingStoreGPS {
+                                        ProgressView().scaleEffect(0.75)
+                                    } else {
+                                        Image(systemName: "building.2.fill")
                                     }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 9)
-                                    .background(BHXTheme.neonEmerald.opacity(0.18))
-                                    .foregroundColor(BHXTheme.neonEmerald)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    Text("Lưu vị trí hiện tại làm Siêu thị")
+                                        .font(.caption.weight(.semibold))
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(isSavingStoreGPS)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(BHXTheme.emerald.opacity(0.14))
+                                .foregroundColor(BHXTheme.emerald)
+                                .clipShape(Capsule())
                             }
+                            .buttonStyle(.plain)
+                            .disabled(isSavingStoreGPS)
                         } else {
                             let storeTitle = store.settings.storeName.isEmpty ? "Siêu thị BHX" : store.settings.storeName
                             Text("Điểm gốc: \(storeTitle) (\(store.settings.storeCoordinateDisplay))")

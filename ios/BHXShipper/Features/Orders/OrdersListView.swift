@@ -176,25 +176,25 @@ struct OrdersListView: View {
                             }
                         } label: {
                             Text(tab.rawValue)
-                                .font(.caption.weight(isActive ? .bold : .semibold))
+                                .font(.caption.weight(isActive ? .semibold : .medium))
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
+                                .padding(.vertical, 8)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    Capsule()
                                         .fill(isActive ? BHXTheme.accentColor(for: store.settings.visualVibe) : Color.clear)
                                 )
-                                .foregroundColor(isActive ? .white : .primary)
+                                .foregroundColor(isActive ? .white : .secondary)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(3)
-                .bhxModernCard(cornerRadius: 11)
+                .padding(4)
+                .bhxModernCard(cornerRadius: 20)
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
                 .padding(.bottom, 2)
 
-                // Status chips (Icon-first)
+                // Status chips
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
                         statusChip("Tất cả (\(dateScopedOrders.count))", icon: nil, active: filterStatus == nil && !filterOnlyUnpaidByCustomer && !filterOnlyDistanceComplaints) {
@@ -216,10 +216,10 @@ struct OrdersListView: View {
                                 Text(unpaidCount > 0 ? "Khách nợ (\(unpaidCount))" : "Khách nợ")
                                     .font(.caption.weight(.semibold))
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(filterOnlyUnpaidByCustomer ? Color.red : (unpaidCount > 0 ? Color.red.opacity(0.14) : Color.primary.opacity(0.08)))
-                            .foregroundColor(filterOnlyUnpaidByCustomer ? .white : (unpaidCount > 0 ? .red : .primary))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6.5)
+                            .background(filterOnlyUnpaidByCustomer ? BHXTheme.tideCoral : (unpaidCount > 0 ? BHXTheme.tideCoral.opacity(0.12) : Color.primary.opacity(0.06)))
+                            .foregroundColor(filterOnlyUnpaidByCustomer ? .white : (unpaidCount > 0 ? BHXTheme.tideCoral : .secondary))
                             .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
@@ -238,10 +238,10 @@ struct OrdersListView: View {
                                 Text(complaintCount > 0 ? "Phản ánh km (\(complaintCount))" : "Phản ánh km")
                                     .font(.caption.weight(.semibold))
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(filterOnlyDistanceComplaints ? BHXTheme.neonAmber : (complaintCount > 0 ? BHXTheme.neonAmber.opacity(0.16) : Color.primary.opacity(0.08)))
-                            .foregroundColor(filterOnlyDistanceComplaints ? .white : (complaintCount > 0 ? BHXTheme.neonAmber : .primary))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6.5)
+                            .background(filterOnlyDistanceComplaints ? BHXTheme.warmAmber : (complaintCount > 0 ? BHXTheme.warmAmber.opacity(0.12) : Color.primary.opacity(0.06)))
+                            .foregroundColor(filterOnlyDistanceComplaints ? .white : (complaintCount > 0 ? BHXTheme.warmAmber : .secondary))
                             .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)

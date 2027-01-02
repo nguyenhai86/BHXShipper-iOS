@@ -554,23 +554,19 @@ struct DistanceComplaintsView: View {
     private var emptyStateCard: some View {
         VStack(spacing: 10) {
             Image(systemName: "flag.checkered")
-                .font(.system(size: 36))
-                .foregroundColor(BHXTheme.neonAmber)
-            Text("Chưa có đơn phản ánh lệch km")
-                .font(.subheadline.weight(.bold))
-            Text("Mở bất kỳ đơn hàng nào rồi tích mục \"Phản ánh lệch km cuối tháng\" để tự động gom vào đây.")
-                .font(.caption)
+                .font(.system(size: 34))
+                .foregroundColor(BHXTheme.warmAmber.opacity(0.75))
+            Text("Chưa có đơn phản ánh")
+                .font(.subheadline.weight(.semibold))
                 .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 12)
 
             if selectedMonthKey != "ALL" && !store.distanceComplaintOrders.isEmpty {
                 Button {
                     selectedMonthKey = "ALL"
                     statusScope = .all
                 } label: {
-                    Label("Xem tất cả tháng (\(store.distanceComplaintOrders.count) đơn)", systemImage: "tray.full")
-                        .font(.caption.weight(.bold))
+                    Label("Xem tất cả (\(store.distanceComplaintOrders.count) đơn)", systemImage: "tray.full")
+                        .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -578,7 +574,7 @@ struct DistanceComplaintsView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 32)
         .padding(.horizontal, 16)
-        .bhxModernCard(cornerRadius: 16)
+        .bhxModernCard(cornerRadius: 20)
     }
 
     // MARK: - Helpers

@@ -53,37 +53,53 @@ jobs:
           mkdir -p /tmp/ipa-release
           gh run download "$RUN_ID" \
             --repo "${{ github.repository }}" \
-            --name "BHXShipper-iOS-SideStore" \
             --dir /tmp/ipa-release
 
           IPA_FILE=$(find /tmp/ipa-release -name "*.ipa" | head -n 1)
           if [ -z "$IPA_FILE" ] || [ ! -f "$IPA_FILE" ]; then
-            echo "BHXShipper.ipa not found in downloaded artifact!"
-            ls -la /tmp/ipa-release
+            echo "BHXShipper IPA not found in downloaded artifact!"
+            find /tmp/ipa-release -maxdepth 3 -ls
             exit 1
           fi
 
           unzip -tq "$IPA_FILE"
-          cp "$IPA_FILE" /tmp/BHXShipper.ipa
-          ls -lh /tmp/BHXShipper.ipa
+
+          read -r APP_VERSION APP_BUILD < <(python3 - "$IPA_FILE" <<'PY'
+          import plistlib, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              plist_name = next((n for n in zf.namelist() if n.endswith(".app/Info.plist")), None)
+              data = plistlib.loads(zf.read(plist_name)) if plist_name else {}
+          ver = str(data.get("CFBundleShortVersionString") or "1.0.0").strip()
+          bld = str(data.get("CFBundleVersion") or "1").strip()
+          print(ver, bld)
+          PY
+          )
+          IPA_NAME="BHXShipper-v${APP_VERSION}.ipa"
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+          echo "APP_BUILD=${APP_BUILD}" >> "$GITHUB_ENV"
+          echo "IPA_NAME=${IPA_NAME}" >> "$GITHUB_ENV"
+
+          cp "$IPA_FILE" "/tmp/${IPA_NAME}"
+          ls -lh "/tmp/${IPA_NAME}"
 
       - name: Publish BHXShipper.ipa to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CUSTOM_NOTES: ${{ inputs.release_notes }}
         run: |
-          TAG="v1.0.0-${SHORT_SHA}"
-          TITLE="BHXShipper iOS v1.0.0 (${SHORT_SHA})"
+          TAG="v${APP_VERSION}-${SHORT_SHA}"
+          TITLE="BHXShipper iOS v${APP_VERSION} (Build ${APP_BUILD} • ${SHORT_SHA})"
+          ASSET_PATH="/tmp/${IPA_NAME}"
 
           if [ -n "$CUSTOM_NOTES" ]; then
             NOTES="$CUSTOM_NOTES"
           else
-            NOTES=$(printf "Bản build iOS Unsigned IPA (dùng cho SideStore / LiveContainer / Sideloadly) được giải nén sẵn từ GitHub Actions.\n\n- **Commit**: \`%s\` — %s\n- **Build Run**: %s\n- **Link tải trực tiếp file \`.ipa\` mới nhất**: https://github.com/%s/releases/latest/download/BHXShipper.ipa\n" \
-              "$SHORT_SHA" "$DISPLAY_TITLE" "$RUN_URL" "${{ github.repository }}")
+            NOTES=$(printf "Bản build iOS Unsigned IPA (dùng cho SideStore / LiveContainer / Sideloadly) được giải nén sẵn từ GitHub Actions.\n\n- **Phiên bản**: \`v%s (Build %s)\`\n- **File cài đặt**: \`%s\`\n- **Commit**: \`%s\` — %s\n- **Build Run**: %s\n- **Link tải trực tiếp**: https://github.com/%s/releases/download/%s/%s\n" \
+              "$APP_VERSION" "$APP_BUILD" "$IPA_NAME" "$SHORT_SHA" "$DISPLAY_TITLE" "$RUN_URL" "${{ github.repository }}" "$TAG" "$IPA_NAME")
           fi
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" /tmp/BHXShipper.ipa \
+            gh release upload "$TAG" "$ASSET_PATH" \
               --repo "${{ github.repository }}" \
               --clobber
             gh release edit "$TAG" \
@@ -92,7 +108,7 @@ jobs:
               --notes "$NOTES" \
               --latest
           else
-            gh release create "$TAG" /tmp/BHXShipper.ipa \
+            gh release create "$TAG" "$ASSET_PATH" \
               --repo "${{ github.repository }}" \
               --target "$HEAD_SHA" \
               --title "$TITLE" \

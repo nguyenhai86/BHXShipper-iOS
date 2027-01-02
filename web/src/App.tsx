@@ -513,7 +513,9 @@ const AppShell: React.FC = () => {
                   onOpenZalo={setZaloContext}
                 />
               )}
-              {activeTab === 'sales' && <SalesAndPromisesPage onOpenZalo={setZaloContext} />}
+              {activeTab === 'sales' && (
+                <SalesAndPromisesPage onOpenZalo={setZaloContext} onOpenOrder={setSelectedOrderId} />
+              )}
               {activeTab === 'reconcile' && (
                 <ReconcilePage
                   onOpenHandover={setHandoverOrderIds}

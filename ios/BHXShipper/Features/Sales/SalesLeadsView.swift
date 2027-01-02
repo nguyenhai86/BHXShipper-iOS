@@ -535,16 +535,10 @@ struct SalesLeadsView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.secondary)
             if searchText.isEmpty {
-                Text("Lưu món khách hay mua (sữa chua, mì Hảo Hảo...) để khi có hàng gọi mời nhanh.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 36)
-
                 Button {
                     showAddSheet = true
                 } label: {
-                    Label("Thêm khách tiềm năng", systemImage: "plus")
+                    Label("Thêm khách", systemImage: "plus")
                         .font(.subheadline.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)

@@ -295,18 +295,13 @@ struct DeliveryCockpitView: View {
                 Image(systemName: "bicycle.circle.fill")
                     .font(.system(size: 56))
                     .foregroundColor(BHXTheme.emerald.opacity(0.65))
-                Text("Chưa có đơn giao hàng hôm nay")
+                Text("Chưa có đơn trong chuyến")
                     .font(.headline)
-                Text("Hãy quét hóa đơn mới hoặc chọn đơn sẵn có để bắt đầu chuyến đi giao.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 36)
                 Button {
                     showAddOrdersSheet = true
                 } label: {
-                    Label("Chọn đơn vào chuyến", systemImage: "checklist")
-                        .font(.subheadline.weight(.bold))
+                    Label("Chọn đơn", systemImage: "checklist")
+                        .font(.subheadline.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(BHXTheme.emerald)
@@ -1109,11 +1104,12 @@ struct DeliveryCockpitView: View {
                         }
                     }
                 } else if pins.isEmpty {
-                    Text("Chưa có đơn nào trong chuyến gắn tọa độ GPS — hãy lưu GPS khi giao để hiện ghim trên bản đồ.")
-                        .font(.caption.weight(.semibold))
-                        .padding(10)
+                    Text("Chưa có ghim GPS")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
                         .background(.ultraThinMaterial)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(Capsule())
                 }
             }
             .padding(.horizontal, 14)
